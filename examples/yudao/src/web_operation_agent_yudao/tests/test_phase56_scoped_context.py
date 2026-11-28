@@ -808,6 +808,74 @@ class Phase56ScopedContextTests(unittest.TestCase):
         self.assertEqual(res.error_code, "cross_module_ambiguous")
         self.assertEqual(len(res.input_options), 2)
 
+    def test_p56_integrated_skills_only_load_skill_precheck_and_wrong_row_guard(self):
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+        from web_operation_agent.execution.list_order import OrdinalResolution, DeliveredListItem
+        from web_operation_agent_yudao.executor.domain_toolpacks import YUDAO_DOMAIN_PACKS, format_domain_contract
+        from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
+
+        # 1. Opt 1: _precheck_load_skill intercepts ambiguous /index create BEFORE loading Skill schema
+        loop = object.__new__(YudaoTurnExecutor)
+        loop._earlier_words = ()
+        loop.goal_port = SimpleNamespace(data=None)
+        loop.knowledge = SimpleNamespace(turn_targets=None)
+        fake_writes = SimpleNamespace(
+            catalog=lambda: [(
+                SimpleNamespace(
+                    skill_id="erp-warehouse-maintenance",
+                    name="erp-warehouse-maintenance",
+                    write_operations=("erp_warehouse_create", "erp_warehouse_update"),
+                ),
+                (SimpleNamespace(name="erp_warehouse_create"), SimpleNamespace(name="erp_warehouse_update")),
+            )]
+        )
+        s_hub = SimpleNamespace(
+            obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=()),
+            message=SimpleNamespace(text="帮我新建一个仓库，名称叫「华南仓」，排序 10"),
+            ledger=SimpleNamespace(append=lambda *a, **kw: None),
+        )
+        blocked = loop._precheck_load_skill(s_hub, fake_writes, "erp-warehouse-maintenance", {})
+        self.assertIsInstance(blocked, LoopToolResult)
+        self.assertEqual(blocked.state, "needs_input")
+        self.assertEqual(blocked.error_code, "cross_module_ambiguous")
+        self.assertEqual(len(blocked.input_options), 2)
+
+        # Explicit ERP cue proceeds cleanly without blocking load_skill
+        s_explicit = SimpleNamespace(
+            obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=()),
+            message=SimpleNamespace(text="帮我新建一个 ERP 仓库「华南仓」"),
+            ledger=SimpleNamespace(append=lambda *a, **kw: None),
+        )
+        self.assertIsNone(loop._precheck_load_skill(s_explicit, fake_writes, "erp-warehouse-maintenance", {}))
+
+        # 2. Opt 2: skills_only domain contracts have zero residual compiled-write names
+        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "skills_only"}):
+            for pack in YUDAO_DOMAIN_PACKS:
+                rendered = format_domain_contract(pack, writes_enabled=True, docs=_sample_openapi())
+                for legacy_tool in ("create_record", "update_record", "toggle_record_status", "assign_record_relations"):
+                    self.assertNotIn(legacy_tool, rendered)
+
+        # 3. Opt 3: _ordinal_wrong_row_target catches mismatched native edit form record_id
+        loop._ctx = lambda: SimpleNamespace(
+            ordinal_binding=SimpleNamespace(
+                status="bound",
+                resolved_position=1,
+                item=DeliveredListItem(position=1, record_id="12", display="评论12"),
+            )
+        )
+        bad_turn = {
+            "submit_targets": {
+                "dialog:form": {"kind": "form", "mode": "update", "record_id": "13"},
+            }
+        }
+        self.assertEqual(loop._ordinal_wrong_row_target(bad_turn), ("12", "13"))
+        good_turn = {
+            "submit_targets": {
+                "dialog:form": {"kind": "form", "mode": "update", "record_id": "12"},
+            }
+        }
+        self.assertIsNone(loop._ordinal_wrong_row_target(good_turn))
+
 
 if __name__ == "__main__":
     unittest.main()

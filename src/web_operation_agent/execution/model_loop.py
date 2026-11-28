@@ -1058,13 +1058,17 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         writes = turn.get("writes")
         if writes is not None:
             if name == "load_skill":
-                self._note(s, stage="tool", tool="load_skill", arguments={"skill": args["skill"]})
-                text = self._load_skill(s, writes, args["skill"], turn)
-                loaded = self._skill_id(writes, args["skill"]) in turn["skills"]
+                skill_arg = str(args.get("skill") or "")
+                self._note(s, stage="tool", tool="load_skill", arguments={"skill": skill_arg})
+                precheck = self._precheck_load_skill(s, writes, skill_arg, turn)
+                if precheck is not None:
+                    return precheck
+                text = self._load_skill(s, writes, skill_arg, turn)
+                loaded = self._skill_id(writes, skill_arg) in turn["skills"]
                 if not loaded:
                     resolver = getattr(getattr(self, "profile", None), "resolve_unknown_skill", None)
                     if callable(resolver):
-                        resolved = resolver(str(args.get("skill") or ""), s, turn)
+                        resolved = resolver(skill_arg, s, turn)
                         if resolved:
                             return LoopToolResult(resolved, kind="metadata", state="completed")
                 return LoopToolResult(text, kind="metadata", state="completed" if loaded else "unavailable")
@@ -2848,6 +2852,10 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         """The person's own words in this conversation, oldest first: the earlier turns
         the conversation state holds, then this turn's."""
         return [*self._earlier_words, prompt]
+
+    def _precheck_load_skill(self, s, writes, skill_name: str, turn: dict) -> LoopToolResult | None:
+        """Hook for subclasses to inspect `load_skill` before returning module-specific schemas."""
+        return None
 
     def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
         """Hook for subclasses to inspect write proposals before schema validation."""

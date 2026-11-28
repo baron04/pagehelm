@@ -272,7 +272,6 @@ def structured_write_routing_rules(
     if ops_available:
         if direct_skill_operations and cap.compiled_api_writes and cap.has_compiled_create_update:
             lines.append(
-            lines.append(
                 "- 路 1（API 写入优先，严禁未请求预填时滑向网页表单）：当前编译写目录与专用 Skill 已覆盖的实体"
                 "（见末尾激活业务域契约、或用 search_api 查写入契约 / entity_rules 核对规则）"
                 "优先调用常驻编译写（create_record / update_record / toggle_record_status / assign_record_relations）"
@@ -284,7 +283,6 @@ def structured_write_routing_rules(
                 "关联外键允许绑定本轮同账号已核实读取的目标实体记录（确切业务名称、父名称/第N期 或已读候选ID）；"
                 "非外键标量属性严禁跨记录借用；前置父记录（如回款计划、合同）缺失或无权时如实说明或追问，**严禁在未获请求时擅自代建前置实体（如登记回款时不得调 crm_receivable_plan_create）**；"
                 "只问流程或仅要求预填时不提写入提案。"
-            )
             )
         elif direct_skill_operations and cap.compiled_api_writes:
             lines.append(
@@ -304,8 +302,6 @@ def structured_write_routing_rules(
             )
         else:
             lines.append("- 路 1（Skill API 写入）：先 load_skill 再用已安装操作提案，经批准并回读。")
-    if cap.inline_row_status_submit:
-        lines.append(
     if cap.inline_row_status_submit:
         lines.append(
             "- 路 2（单据审批与表格行内无表单按钮）：ERP 业务单据审批/反审批用 propose_operation('erp_document_status', ...)；"

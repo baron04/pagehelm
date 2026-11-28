@@ -1537,3 +1537,29 @@ class FormHandoffSettlementTests(unittest.TestCase):
             self.assertEqual(seen_calls, [("warehouse_create", {"name": "华南仓"})])
             self.assertEqual(res.state, "needs_input")
             self.assertEqual(res.error_code, "cross_module_ambiguous")
+
+    def test_precheck_load_skill_runs_before_skill_loading(self):
+        loaded = []
+
+        class LoadPrecheckFixture(LoopFixture):
+            def _precheck_load_skill(self, s, writes, skill_name, turn):
+                return LoopToolResult(
+                    f"blocked:{skill_name}",
+                    kind="write",
+                    state="needs_input",
+                    error_code="cross_module_ambiguous",
+                )
+
+            def _load_skill(self, s, writes, name, turn):
+                loaded.append(name)
+                return "should_not_load"
+
+        fx = LoadPrecheckFixture([], lambda *_: None)
+        fx.profile = None
+        fx.turn["writes"] = NS()
+        fx.turn["skills"] = set()
+        res = ModelDrivenTurnExecutor._tool(fx, fx.state, "load_skill", {"skill": "demo-skill"}, fx.turn)
+        self.assertEqual(loaded, [])
+        self.assertEqual(res.state, "needs_input")
+        self.assertEqual(res.error_code, "cross_module_ambiguous")
+        self.assertEqual(res.feedback, "blocked:demo-skill")

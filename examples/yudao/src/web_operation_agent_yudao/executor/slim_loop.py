@@ -1037,8 +1037,34 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     return _draft_form_binding(past_obs, carrier)
         return _draft_form_binding(observation, carrier or target)
 
+    def _ordinal_wrong_row_target(self, turn) -> tuple[str, str] | None:
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        binding = getattr(ctx, "ordinal_binding", None) if ctx is not None else None
+        if binding is None or getattr(binding, "status", "") != "bound" or getattr(binding, "item", None) is None:
+            return None
+        bound_id = str(getattr(binding.item, "record_id", "") or "").strip()
+        if not bound_id or not isinstance(turn, dict):
+            return None
+        for target in (turn.get("submit_targets") or {}).values():
+            if not isinstance(target, dict):
+                continue
+            kind = str(target.get("kind") or "")
+            if kind == "form" and target.get("mode") != "update":
+                continue
+            if kind not in {"form", "row"}:
+                continue
+            actual_id = str(target.get("record_id") or "").strip()
+            if actual_id and actual_id != bound_id:
+                return (bound_id, actual_id)
+        return None
+
     def _default_handoff(self, s, turn) -> str:
         """A filled business form that nothing submitted gets its submit control marked by the program."""
+        mismatch = self._ordinal_wrong_row_target(turn)
+        if mismatch is not None:
+            turn["wrong_row_handoff_reason"] = mismatch
+            s.ledger.append("wrong_row_handoff_blocked", bound_id=mismatch[0], actual_id=mismatch[1])
+            return ""
         fill = getattr(getattr(self, "procedures", None), "form_fill", None)
         if not fill or s.obs is None or turn.get("submit_handoff_blocked"):
             return ""
@@ -1057,6 +1083,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         labels = {e.name.strip() for e in buttons}
         if len(labels) != 1:
             return ""
+        chosen_label = next(iter(labels))
         context = self._procedure_context(s, "default_handoff", page_actions=True)
         before = fill["before"]
         restored = turn.get("restored_form_labels", ())
@@ -1066,7 +1093,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 if _control_name(e) in restored and field_identity(e) in now else e for e in before.elements])
         try:
             expected = product_price_readback(context, before, fill["expected"], self.goal_port.data)
-            result = handoff_draft(context, before, expected, next(iter(labels)),
+            result = handoff_draft(context, before, expected, chosen_label,
                                    blocked=turn.get("unrestorable_forms"))
         except Exception as exc:  # noqa: BLE001 -- the reply then says it was not done
             s.ledger.append("default_handoff_failed", error_type=type(exc).__name__)
@@ -1160,6 +1187,17 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 and plain(element.name) in SUBMIT_WORDS
                 and not turn.get("submit_handoff_blocked")
                 and getattr(getattr(self, "procedures", None), "form_fill", None) is not None):
+            mismatch = self._ordinal_wrong_row_target(turn)
+            if mismatch is not None:
+                turn["wrong_row_handoff_reason"] = mismatch
+                s.ledger.append("wrong_row_handoff_blocked", bound_id=mismatch[0], actual_id=mismatch[1])
+                return LoopToolResult(
+                    f"当前打开的编辑表单对应记录编号 #{mismatch[1]} 与用户指定序号绑定的目标记录 #{mismatch[0]} 不一致，"
+                    "未标出提交按钮；请返回列表重新定位并打开目标记录后再试。",
+                    kind="page",
+                    state="refused",
+                    error_code="wrong_row_binding",
+                )
             label = self._default_handoff(s, turn)
             if label:
                 return LoopToolResult(
@@ -1169,7 +1207,12 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     state="completed",
                     marked=label,
                 )
-        return super()._request_submit(s, args, turn)
+        res = super()._request_submit(s, args, turn)
+        mismatch = self._ordinal_wrong_row_target(turn)
+        if mismatch is not None and getattr(res, "state", "") == "completed":
+            turn["wrong_row_handoff_reason"] = mismatch
+            s.ledger.append("wrong_row_handoff_blocked", bound_id=mismatch[0], actual_id=mismatch[1])
+        return res
 
     def _closing(self, s, turn, args):
         args = super()._closing(s, turn, args)
@@ -1471,6 +1514,14 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
     def _finish_feedback(self, s, turn, args):
         if not turn.get("submit_started") and not turn.get("written"):
             self._default_handoff(s, turn)
+        mismatch = turn.get("wrong_row_handoff_reason") or self._ordinal_wrong_row_target(turn)
+        if args.get("status") == "done" and mismatch is not None and not turn.get("wrong_row_bounced"):
+            turn["wrong_row_bounced"] = True
+            return DeliveryFeedback(
+                "wrong_row_binding",
+                f"当前表单或交接目标对应记录 #{mismatch[1]} 与用户指定序号绑定的目标记录 #{mismatch[0]} 不一致，"
+                "禁止交付或标出提交按钮；请返回列表核对并重新操作正确的目标记录。",
+            )
         entered = turn.get("draft_form_entries")
         if entered and turn.get("unrestorable_forms"):
             entered = {binding for binding in entered
@@ -1817,6 +1868,37 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
 
     def _with_not_executed(self, s, turn, answer):
         return self._clean_answer(super()._with_not_executed(s, turn, answer))
+
+    def _precheck_load_skill(self, s, writes, skill_name: str, turn: dict) -> LoopToolResult | None:
+        if writes is None or not str(skill_name or "").strip():
+            return None
+        token = str(skill_name).strip()
+        ops: list[str] = []
+        catalog = getattr(writes, "catalog", None)
+        if callable(catalog):
+            for skill, defs in catalog():
+                def_names = [getattr(d, "name", "") for d in (defs or ()) if getattr(d, "name", "")]
+                if token in (skill.name, skill.skill_id) or token in def_names:
+                    ops = def_names or list(getattr(skill, "write_operations", ()) or ())
+                    break
+        if not ops and hasattr(writes, "owner_for_operation"):
+            if writes.owner_for_operation(token) is not None:
+                ops = [token]
+        if not ops:
+            return None
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        req = str((ctx.current_request if ctx is not None else "") or getattr(getattr(s, "message", None), "text", "") or "")
+        is_create_req = bool(re.search(r"新建|新增|创建|添加|建立|发布|录[一]?[张条份笔]|登记", req))
+        prioritized = (
+            [op for op in ops if op.endswith("_create")]
+            if is_create_req and any(op.endswith("_create") for op in ops)
+            else ops
+        )
+        for op in prioritized:
+            amb = self._check_hub_write_ambiguity(s, op, {}, turn=turn)
+            if amb is not None:
+                return amb
+        return None
 
     def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
         return self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)

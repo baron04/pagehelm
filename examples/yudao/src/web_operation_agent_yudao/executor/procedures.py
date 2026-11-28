@@ -2068,7 +2068,6 @@ class YudaoProceduresBase:
 
     def prepare_read(self, name: str, arguments: dict, *, observation=None, operation=None):
         """Pure-read worker preparation; never mutates `TurnTables`, `ActorKnowledge`, or `SlimTurnContext`."""
-        del observation
         if name == "load_domain_guide":
             from ..rules.skill_packages import domain_playbooks
             domain = str(arguments.get("domain") or "").strip()

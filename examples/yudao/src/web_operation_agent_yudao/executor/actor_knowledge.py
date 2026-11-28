@@ -901,6 +901,15 @@ class ActorKnowledge:
                 f"【页面模块上下文：当前页面位于 {mod_lbl}（{clean_route}），"
                 f"用户未提及跨模块时直接优先使用本模块（{mod_lbl}）的页面与接口作答，无需跨模块穷举或反问模块】"
             )
+        elif (
+            page_route
+            and route_module(page_route) == "hub"
+            and (len(cand_page_mods) > 1 or len(cand_api_mods) > 1)
+            and re.search(r"新建|新增|创建|添加|发布|修改|编辑|更新|更改", said)
+        ):
+            out.append(
+                "【跨模块首页提示：当前位于应用首页且可能涉及跨模块同名实体，若用户未指明所属业务模块，请先通过 finish(status='need_input', options=[...]) 让用户点选模块，切勿直接代选某一模块的表单或索要该模块专属字段】"
+            )
         out.append("程序按字面先找到的（可能不全、也可能不是用户指的那个；不合适就用 search_menu / search_api 自己找）:")
         out += [f"页面 {m['path']}  {m['name']}" for m in pages]
         out += [self._api_line(op) for op in picked]
