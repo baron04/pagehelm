@@ -266,6 +266,29 @@ class TurnTablesTest(unittest.TestCase):
             executor._finish_feedback(polite_state, {}, {"status": "done", "answer": "已新建客户星河科技。"}).code,
             "delivery_write_unverified",
         )
+        # Status-report read answers must not trip _WRITE_CLAIMED or _WRITE_UNEXECUTED.
+        for read_q, read_ans in (
+            ("查询审批通过的合同详情", "当前状态为已审批通过，审批人张三。"),
+            ("统计已关闭订单和已停用账号", "共查到已关闭订单 2 条，已停用账号 1 个。"),
+            ("查一下未提交和尚未审核的报销单", "2026年10月有 3 张未提交、2 张尚未审核。"),
+        ):
+            executor.turn_context = SlimTurnContext(
+                turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+                write_intent=classify_write_intent(read_q),
+            )
+            st = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=read_q))
+            self.assertEqual(executor._finish_feedback(st, {"read_tables_used": True}, {"status": "done", "answer": read_ans}), "")
+        for real_w, fake_ans in (
+            ("帮我审批通过这张单据", "已为您审批通过该单据。"),
+            ("关闭秒杀活动A", "已关闭秒杀活动A。"),
+            ("帮我提交这张报销单", "尚未执行写入。"),
+        ):
+            executor.turn_context = SlimTurnContext(
+                turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+                write_intent=classify_write_intent(real_w),
+            )
+            st = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=real_w))
+            self.assertEqual(executor._finish_feedback(st, {}, {"status": "done", "answer": fake_ans}).code, "delivery_write_unverified")
 
     def test_unobserved_page_result_cannot_issue_a_page_state_receipt(self):
         from web_operation_agent.execution.model_loop_contracts import LoopToolResult

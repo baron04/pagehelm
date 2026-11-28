@@ -1969,7 +1969,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 s.model_calls = max(s.model_calls, taken)
             forced_at = turn.get("forced_summary_at")
             stalled_at = turn.get("stalled_summary_at")
-            if stalled_at and taken > stalled_at + 1:
+            if stalled_at and taken > stalled_at + 2:
                 record_check_fired(
                     s.ledger,
                     s=s,
@@ -2165,6 +2165,13 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
                     harness.set_stop_reason(s, "same_step_stalled", trace=trace)
                     return "同一步重复了几次都没有效果，本次没有完成。"
+                if (not stalled_summary and turn.get("stalled_summary_at") is not None
+                        and taken >= turn["stalled_summary_at"] and name != "finish"):
+                    unseen = unseen or name
+                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                                           "未执行：本轮操作已停滞，下一步只允许调用 finish 汇总已核实结果。"})
+                    position += 1
+                    continue
                 if (turn.get("forced_summary_at") and turn.get("forced_summary_kind") in {"read", "tools"}
                         and taken >= turn["forced_summary_at"] and name != "finish"):
                     unseen = unseen or name
