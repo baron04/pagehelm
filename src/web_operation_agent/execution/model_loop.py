@@ -38,26 +38,6 @@ def _normalize_compiled_inputs(op_name: str, raw: object) -> object:
     if op_name == "create_record":
         return normalize_create_arguments(raw)
     return raw
-
-
-def _selective_thinking_config() -> tuple[bool, int, str, int]:
-    """Read opt-in server policy bounds for selective recovery thinking."""
-    enabled = str(os.environ.get("WOA_SELECTIVE_THINKING") or "").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-    try:
-        max_calls = int(str(os.environ.get("WOA_SELECTIVE_THINKING_MAX_CALLS") or "2").strip())
-    except ValueError:
-        max_calls = 2
-    max_calls = max(0, min(4, max_calls))
-    raw_effort = str(os.environ.get("WOA_SELECTIVE_THINKING_EFFORT") or "low").strip().lower()
-    effort = raw_effort if raw_effort in {"low", "medium", "high"} else "low"
-    try:
-        max_tokens = int(str(os.environ.get("WOA_SELECTIVE_THINKING_MAX_TOKENS") or "2048").strip())
-    except ValueError:
-        max_tokens = 2048
-    max_tokens = max(256, min(4096, max_tokens))
-    return enabled, max_calls, effort, max_tokens
 from ..goal.ports import capabilities_of
 from ..goal.data import DataRefused
 from ..modeling.chat import require_chat_port
@@ -1679,8 +1659,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         if result.error_code:
             turn.setdefault("tool_error_codes", []).append(str(result.error_code))
             text += f"\nstate={result.state}; dispatch={result.dispatch}; error_code={result.error_code}"
-        if result.state in {"refused", "unverified", "unavailable"}:
-            turn["_st_step_failed"] = True
         outcomes_bucket = turn.setdefault("form_field_outcomes", {})
         for r in receipts:
             merge_receipt_form_outcomes(outcomes_bucket, r)
@@ -2105,43 +2083,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 )
                 if scenario != ReasoningScenario.ROUTINE:
                     call_kwargs["options"] = scenario_options(scenario)
-                else:
-                    st_enabled, st_max_calls, st_effort, st_max_tokens = _selective_thinking_config()
-                    if (
-                        st_enabled
-                        and taken > 1
-                        and turn.get("_st_used", 0) < st_max_calls
-                        and (taken - turn.get("_st_last_taken", -99)) >= 2
-                        and not stalled_summary
-                        and not (forced_at and taken > forced_at)
-                    ):
-                        st_reason = ""
-                        if turn.get("_st_step_failed"):
-                            st_reason = "recovery"
-                        elif (
-                            taken >= 4
-                            and not turn.get("written")
-                            and not turn.get("handoff")
-                            and not turn.get("_st_stagnation_fired")
-                        ):
-                            st_reason = "stagnation"
-                        if st_reason:
-                            call_kwargs["options"] = scenario_options(
-                                ReasoningScenario.SELECTIVE_RECOVERY, effort=st_effort
-                            )
-                            call_kwargs["max_tokens"] = st_max_tokens
-                            turn["_st_used"] = turn.get("_st_used", 0) + 1
-                            turn["_st_last_taken"] = taken
-                            if st_reason == "stagnation":
-                                turn["_st_stagnation_fired"] = True
-                            s.ledger.append(
-                                "selective_thinking_enabled",
-                                step=taken,
-                                reason=st_reason,
-                                effort=st_effort,
-                                max_tokens=st_max_tokens,
-                                used=turn["_st_used"],
-                            )
                 message = s.chat.complete_cancellable(wire, tools, s.run_id, **call_kwargs)
             except (ProviderError, TimeoutError) as exc:
                 s.ledger.append("slim_model_failed", error_type=type(exc).__name__)
@@ -2229,7 +2170,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     "不能引用未发送的‘上一条答复’；未核实或未完整交付的部分如实说明。"})
                 continue
             finish, changed_page, unwritten, unseen = None, False, False, ""
-            turn["_st_step_failed"] = False
             # A single model response may contain several independent read calls. The
             # first read refreshes the page; later reads can use that same observation
             # while it remains the latest receipt in this response. This preserves the
@@ -2328,7 +2268,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         if feedback:
                             corrected = self._delivery_correction(s, turn, args, feedback)
                             if corrected is None:
-                                turn["_st_step_failed"] = True
                                 message = feedback.message if isinstance(feedback, DeliveryFeedback) else feedback
                                 self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                                        "content": "没有结束：" + message})
@@ -2419,7 +2358,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                                                    "content":"本轮以未完成结束。"})
                             position += 1
                             continue
-                        turn["_st_step_failed"] = True
                         self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                             "content": "没有结束：结束参数不符合工具定义。" + (
                                 "已经请求列表交付时，done必须选择工具给出的read_answer且answer为空；"
@@ -2440,8 +2378,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                                                    "content":"本轮以未完成结束。"})
                             position += 1
                             continue
-                        turn["_st_step_failed"] = True
-                        turn["_st_step_failed"] = True
                         self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                             "content": "没有结束：source_conclusions 必须引用本轮同类型证据，support 必须是原文，"
                                        "statement 不得包含代码、路径或哈希。请核对工具结果。"

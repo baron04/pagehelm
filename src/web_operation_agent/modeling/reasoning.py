@@ -11,25 +11,17 @@ from urllib.parse import urlsplit
 class ReasoningScenario(StrEnum):
     ROUTINE = "routine"
     COMPLEX_PLAN = "complex_plan"
-    SELECTIVE_RECOVERY = "selective_recovery"
 
 
 _SCENARIO = "_woa_reasoning_scenario"
-_EFFORT = "_woa_reasoning_effort"
-_ALLOWED_EFFORTS = frozenset({"low", "medium", "high"})
-REASONING_FIELDS = frozenset({_SCENARIO, _EFFORT, "enable_thinking", "thinking_budget",
+REASONING_FIELDS = frozenset({_SCENARIO, "enable_thinking", "thinking_budget",
                               "thinking", "reasoning_effort"})
 
 
-def scenario_options(scenario: ReasoningScenario, *, effort: str | None = None) -> dict:
+def scenario_options(scenario: ReasoningScenario) -> dict:
     if not isinstance(scenario, ReasoningScenario):
         raise ValueError("reasoning scenario must be selected by the server")
-    if effort is not None and effort not in _ALLOWED_EFFORTS:
-        raise ValueError("reasoning effort must be low, medium, or high")
-    out = {_SCENARIO: scenario.value}
-    if effort is not None:
-        out[_EFFORT] = effort
-    return out
+    return {_SCENARIO: scenario.value}
 
 
 def request_options(model: str, endpoint: str, options: dict) -> dict:
@@ -42,11 +34,8 @@ def request_options(model: str, endpoint: str, options: dict) -> dict:
         scenario = ReasoningScenario(options.get(_SCENARIO, ReasoningScenario.ROUTINE))
     except (TypeError, ValueError):
         raise ValueError("unknown server reasoning scenario") from None
-    explicit_effort = options.get(_EFFORT)
-    if explicit_effort is not None and explicit_effort not in _ALLOWED_EFFORTS:
-        raise ValueError("unknown server reasoning effort")
     result = {key: value for key, value in options.items() if key not in REASONING_FIELDS}
-    enabled = scenario in {ReasoningScenario.COMPLEX_PLAN, ReasoningScenario.SELECTIVE_RECOVERY}
+    enabled = scenario == ReasoningScenario.COMPLEX_PLAN
     if model in {"qwen3.8-flash", "qwen3.8-max"}:
         result["enable_thinking"] = enabled
         if enabled:
@@ -61,10 +50,9 @@ def request_options(model: str, endpoint: str, options: dict) -> dict:
         else:
             return result
         if enabled:
-            result["reasoning_effort"] = explicit_effort or (
-                "low" if model in {"deepseek-v4.1-flash", "deepseek-flash"} else "high"
-            )
+            result["reasoning_effort"] = "low" if model in {
+                "deepseek-v4.1-flash", "deepseek-flash"} else "high"
     elif model.startswith("gpt-"):
         if enabled:
-            result["reasoning_effort"] = explicit_effort or "medium"
+            result["reasoning_effort"] = "medium"
     return result
