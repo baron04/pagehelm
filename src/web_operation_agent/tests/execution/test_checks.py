@@ -186,8 +186,10 @@ def _reply(*calls: dict) -> dict:
 class _ScriptedChat:
     def __init__(self, replies):
         self._replies = list(replies)
+        self.offered_tools: list[list[str]] = []
 
     def complete_cancellable(self, messages, tools, run_id, **kwargs):
+        self.offered_tools.append([t["function"]["name"] for t in (tools or ())])
         item = self._replies.pop(0)
         if isinstance(item, BaseException):
             raise item
@@ -527,6 +529,47 @@ class CoreCheckEmissionTests(unittest.TestCase):
                 handler=lambda *_: LoopToolResult("clicked", kind="page"),
             )
             answer = ex.run()
+            self.assertEqual(ex.state.chat.offered_tools[-1], ["finish"])
+            self.assertEqual(answer, "同一步重复了几次都没有效果，本次没有完成。")
+            self._assert_checks(
+                ex,
+                [{"check": "same_step_stalled", "outcome": "blocked", "attempt": 4, "answer_preserved": False}],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            step = _call("click", index=1)
+            ex = _CheckExecutor(
+                Path(tmp),
+                [
+                    _reply(step),
+                    _reply(step),
+                    _reply(step),
+                    _reply(step),
+                    _reply(_call("finish", status="cannot", answer="已核实库存 12 件；页面按钮连续点击无变化，未能切换视图。")),
+                ],
+                handler=lambda *_: LoopToolResult("clicked", kind="page"),
+            )
+            ex._tools = lambda turn: [
+                {"type": "function", "function": {"name": "click", "parameters": {"type": "object"}}},
+                FINISH_TOOL,
+            ]
+            answer = ex.run()
+            self.assertEqual(ex.state.chat.offered_tools[:4], [["click", "finish"]] * 4)
+            self.assertEqual(ex.state.chat.offered_tools[4], ["finish"])
+            self.assertEqual(answer, "已核实库存 12 件；页面按钮连续点击无变化，未能切换视图。")
+            self._assert_checks(ex, [])
+
+        # Non-finish tool (even an unrepeated one) on the stalled summary turn must block without executing.
+        with tempfile.TemporaryDirectory() as tmp:
+            step = _call("click", index=1)
+            called = []
+            ex = _CheckExecutor(
+                Path(tmp),
+                [_reply(step), _reply(step), _reply(step), _reply(step), _reply(_call("observe"))],
+                handler=lambda _ex, name, _a: called.append(name) or LoopToolResult("ok", kind="page"),
+            )
+            answer = ex.run()
+            self.assertEqual(called, ["click"])
             self.assertEqual(answer, "同一步重复了几次都没有效果，本次没有完成。")
             self._assert_checks(
                 ex,

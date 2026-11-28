@@ -1942,6 +1942,20 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
             if hasattr(s, "model_calls"):
                 s.model_calls = max(s.model_calls, taken)
             forced_at = turn.get("forced_summary_at")
+            stalled_at = turn.get("stalled_summary_at")
+            if stalled_at and taken > stalled_at + 1:
+                record_check_fired(
+                    s.ledger,
+                    s=s,
+                    trace=trace,
+                    check=SAME_STEP_STALLED_SPEC.name,
+                    outcome="blocked",
+                    attempt=turn.get("stalled", 3) + 1,
+                    answer_preserved=False,
+                )
+                s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
+                harness.set_stop_reason(s, "same_step_stalled", trace=trace)
+                return "同一步重复了几次都没有效果，本次没有完成。"
             if forced_at and taken > forced_at + 2:
                 if turn.get("forced_summary_kind") == "read":
                     s.terminal_reason, s.detail = "agent_refused", "empty reads exceeded the summary allowance"
@@ -1977,8 +1991,11 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
             if s.obs is not None and isinstance(turn, dict):
                 turn["obs"] = s.obs
             try:
-                tools = ([self._finish_tool(turn)] if forced_at and turn.get("forced_summary_kind") in {"read", "tools"}
-                         and taken > forced_at else self._tools(turn))
+                stalled_summary = bool(stalled_at and taken > stalled_at)
+                tools = ([self._finish_tool(turn)] if (
+                         (forced_at and turn.get("forced_summary_kind") in {"read", "tools"} and taken > forced_at)
+                         or stalled_summary
+                         ) else self._tools(turn))
                 message = s.chat.complete_cancellable(
                     wire, tools, s.run_id, cancelled=s.cancelled,
                     timeout_s=max(1.0, s.budget.remaining()))
@@ -2072,7 +2089,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
             read_observation_available = observation_delivered
             position = 0
             while position < len(calls):
-                batch_outcome = self._try_concurrent_read_batch(
+                batch_outcome = None if stalled_summary else self._try_concurrent_read_batch(
                     s, prompt, turn, calls, position, taken,
                     finish=finish, changed_page=changed_page, unwritten=unwritten,
                     unseen=unseen, observation_delivered=observation_delivered,
@@ -2105,6 +2122,20 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                                            "content": "未执行：工具参数必须是合法的 JSON 对象。"})
                     position += 1
                     continue
+                if stalled_summary and name != "finish":
+                    turn["stalled"] = turn.get("stalled", 3) + 1
+                    record_check_fired(
+                        s.ledger,
+                        s=s,
+                        trace=trace,
+                        check=SAME_STEP_STALLED_SPEC.name,
+                        outcome="blocked",
+                        attempt=turn["stalled"],
+                        answer_preserved=False,
+                    )
+                    s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
+                    harness.set_stop_reason(s, "same_step_stalled", trace=trace)
+                    return "同一步重复了几次都没有效果，本次没有完成。"
                 if (turn.get("forced_summary_at") and turn.get("forced_summary_kind") in {"read", "tools"}
                         and taken >= turn["forced_summary_at"] and name != "finish"):
                     unseen = unseen or name
@@ -2328,9 +2359,16 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         harness.set_stop_reason(s, "same_step_stalled", trace=trace)
                         return "同一步重复了几次都没有效果，本次没有完成。"
                     unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                                           "未执行：这一步在同样的页面状态下已经做过，没有带来进展。换一种做法"
-                                           "（用 input 直接填值、用 select 选、先 scroll 找控件），或者如实说明做不到。"})
+                    if turn["stalled"] >= 3 and "stalled_summary_at" not in turn:
+                        turn["stalled_summary_at"] = taken
+                    stalled_msg = (
+                        "未执行：这一步在同样的页面状态下已经连续重复三次，没有带来进展。"
+                        "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"
+                        if turn["stalled"] >= 3 else
+                        "未执行：这一步在同样的页面状态下已经做过，没有带来进展。换一种做法"
+                        "（用 input 直接填值、用 select 选、先 scroll 找控件），或者如实说明做不到。"
+                    )
+                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": stalled_msg})
                     position += 1
                     continue
                 if acts:

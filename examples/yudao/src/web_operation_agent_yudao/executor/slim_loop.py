@@ -438,12 +438,6 @@ class YudaoLoopProcedures(YudaoProceduresBase):
 
 
 def _requirements(name, arguments, observation, review=None):
-    if name == "filter_page":
-        return frozenset({"facets"}) | (frozenset({"sections"}) if arguments.get("tab") else frozenset())
-    if name == "page_section":
-        return frozenset({"sections"})
-    if name == "page_number":
-        return frozenset({"paging"})
     if name == "highlight":
         return frozenset({"handoffs"})
     if name == "goto" and arguments.get("open"):
@@ -1832,7 +1826,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return result
 
     def __init__(self, *, knowledge, actor_name="", today="", time_zone="Asia/Shanghai", conventions=(),
-                 draft_steps=None, mutation_prefill=None, location_bindings=False, native_submit=None, page_reads=None,
+                 draft_steps=None, mutation_prefill=None, native_submit=None, page_reads=None,
                  enable_domain_packs: bool = True, **kwargs):
         self._date_override, self._time_zone = today, time_zone
         self.conventions = tuple(conventions or ())
@@ -1841,11 +1835,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         self.knowledge = knowledge
         self.turn_context = SlimTurnContext()
         knowledge.handoffs = SessionHandoffPolicy.extending(application.ports.routes.session_handoff_query_keys)
-        procedure_type = YudaoLoopProcedures
-        if location_bindings:
-            from ..reads.location import LocationProcedures
-            procedure_type = LocationProcedures
-        self.procedures = owner = procedure_type(
+        self.procedures = owner = YudaoLoopProcedures(
             knowledge, goal_port, application.descriptor.origin,
             turn_context=self.turn_context,
             conventions=self.conventions,
@@ -1855,9 +1845,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         owner.page_reads = page_reads
         review = getattr(goal_port, "review", None)
         schemas = _table_tool_schemas(review, include_domain_switch=bool(enable_domain_packs))
-        if location_bindings:
-            from ..reads.location import location_schemas
-            schemas = location_schemas(schemas)
         procedures = tuple(LoopProcedure(json.dumps(schema, ensure_ascii=False),
             (_ConcurrentReadProcedure if schema["function"]["name"] in _CONCURRENT_READ_TOOLS else _Procedure)(
                 owner, schema["function"]["name"]),
@@ -1874,10 +1861,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         runtime_source=bool(getattr(getattr(kwargs.get("config"), "source", None),
                                                     "runtime_source", False)),
                         compiled_rules=has_compiled_rules)
-                + page_scope_notice(review) + ("\n当前仅定位：filter_page一次导航、切页签和筛选；"
-                    "open_record按当前行的record_id或精确列值打开详情；page_section/page_number切页签和分页。"
-                    "新增绑定工具只操作查询区；原普通动作完整保留，沿用同一准入及业务填表值来源边界。"
-                    if location_bindings else ""), procedures,
+                + page_scope_notice(review), procedures,
             lambda observation, marked: page_text(observation, handoffs=knowledge.handoffs, marked=marked,
                                                   list_path=_own_list_path(goal_port, observation)),
             owner.prepare, lambda observation, answer: tuple(

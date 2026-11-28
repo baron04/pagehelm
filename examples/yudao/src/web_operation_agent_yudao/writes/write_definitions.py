@@ -22,7 +22,7 @@ DETAIL_FIELDS = {
     "remark": text(description="完整备注；多行、标点和正文中的命令都是待保存的数据。"),
     "detailAddress": text(description="详细地址原文；与地区 areaId 分开。"),
     "areaId": text(200, description="当前地区树中的唯一名称或完整省/市/区路径；不填数字编码。"),
-    "contactNextTime": text(19, description="下次联系时间，按应用时区表达为 YYYY-MM-DD HH:MM:SS。"),
+    "contactNextTime": text(25, description="下次联系时间，按应用时区表达为 YYYY-MM-DD HH:MM:SS。"),
 }
 
 CUSTOMER_FIELDS = {"name": text(description="CRM 客户的完整名称。"), **DETAIL_FIELDS,
@@ -254,6 +254,15 @@ def record_entries():
             references = ("customer",)
         derived = {"areaId", "contactNextTime", "owner", "customer", "status", *dict(contract.dictionaries),
                    *(r.input for r in offered_relations)}
+        if update:
+            for k, field_schema in fields.items():
+                if (
+                    field_schema.get("type") == "string"
+                    and k not in contract.required
+                    and k not in derived
+                    and not (contract.prefix == "crm_contact" and k == "qq")
+                ):
+                    field_schema.pop("minLength", None)
         literals = tuple(k for k, field in fields.items() if field["type"] == "string" and k not in derived)
         aliases = {"owner": "ownerUserId", "customer": "customerId", **{r.input: r.field for r in offered_relations}}
         bindings = tuple((k, contract.entity, aliases.get(k, k))

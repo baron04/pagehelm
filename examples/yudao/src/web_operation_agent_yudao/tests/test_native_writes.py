@@ -381,3 +381,89 @@ class NativeWriteTests(unittest.TestCase):
         with self.assertRaises(BusinessMutationIndeterminate) as caught:
             self.tools.execute_mutation("crm_customer_create", prepared.args, context=context())
         self.assertEqual(caught.exception.reconciliation["id"], 30)
+
+    def test_optional_text_clearing_and_iso_datetime_variants_are_enforced_safely(self):
+        import json
+        from types import SimpleNamespace as NS
+        from web_operation_agent.business.tools.registry import validate_input
+        from web_operation_agent.goal.skill_writes import SkillWrites
+
+        update_def = self.tools.get("crm_contact_update")
+        create_def = self.tools.get("crm_customer_create")
+        update_schema = json.loads(update_def.input_json)
+        create_schema = json.loads(create_def.input_json)
+
+        # Create still requires non-empty strings; update still requires non-empty required/numeric_qq fields.
+        with self.assertRaises(BusinessToolRequestError):
+            validate_input(create_schema, {"name": "合成海风", "remark": ""})
+        with self.assertRaises(BusinessToolRequestError):
+            validate_input(update_schema, {"target": "林舟", "changes": {"name": ""}})
+        with self.assertRaises(BusinessToolRequestError):
+            validate_input(update_schema, {"target": "林舟", "changes": {"qq": ""}})
+
+        # Optional plain text fields accept "" on update when user explicitly requested clearing.
+        clear_inputs = {"target": "林舟", "changes": {"mobile": "", "remark": ""}}
+        validate_input(update_schema, clear_inputs)
+        spec_clear = self.tools.prepare_mutation("crm_contact_update", clear_inputs, context=context())
+        expected_clear = update_def.effect_contract.project_inputs(clear_inputs)
+        spec_clear.effect_projection.require(expected_clear)
+        self.assertIn("13800000001 → （空字符串）", [d.text for d in spec_clear.details])
+
+        # Unrequested clearing of an existing non-empty value is blocked fail-closed,
+        # including multi-turn earlier-turn clear words and overly broad non-clear phrases.
+        for bad_texts in (
+            ("把林舟的职位改为总监",),
+            ("先删除旧草稿", "把林舟的职位改为总监"),
+            ("地址先不填，把职位改为总监",),
+            ("把备注为空的林舟职位改为总监",),
+            ("把备注改为客户已取消合作",),
+        ):
+            with self.subTest(bad_texts=bad_texts), self.assertRaises(BusinessToolRequestError):
+                SkillWrites._validate_prepared_update(
+                    update_def, clear_inputs, bad_texts, NS(effect_projection=spec_clear.effect_projection)
+                )
+        # Disambiguation follow-up after an explicit clear turn still succeeds.
+        SkillWrites._validate_prepared_update(
+            update_def, clear_inputs, ("把林舟的手机号和备注清空", "编号 10 那位"), NS(effect_projection=spec_clear.effect_projection)
+        )
+        SkillWrites._validate_prepared_update(
+            update_def, clear_inputs, ("把林舟的手机号和备注清空",), NS(effect_projection=spec_clear.effect_projection)
+        )
+        receipt = self.tools.execute_mutation("crm_contact_update", spec_clear.args, context=context())
+        self.assertTrue(receipt.content["verified"])
+        self.assertEqual(self.client.records[("crm/contact", 10)]["mobile"], "")
+        self.assertEqual(self.client.records[("crm/contact", 10)]["remark"], "")
+        self.assertEqual(self.client.records[("crm/contact", 10)]["email"], "lin@example.test")
+
+        # ISO datetime variants ('T', missing seconds, .000, date-only) normalize cleanly and match effect projection.
+        for raw_dt, expected_ms in (
+            ("2026-10-12T10:00:00", 1791770400000),
+            ("2026-10-12 10:00", 1791770400000),
+            ("2026-10-12T10:00", 1791770400000),
+            ("2026-10-12T10:00:00.000", 1791770400000),
+            ("2026-10-12", 1791734400000),
+        ):
+            fu_inputs = {
+                "entity": "crm/customer",
+                "target": "合成星河",
+                "type": "电话",
+                "content": "完整合成跟进内容",
+                "nextTime": raw_dt,
+            }
+            fu_def = self.tools.get("crm_follow_up_create")
+            validate_input(json.loads(fu_def.input_json), fu_inputs)
+            fu_spec = self.tools.prepare_mutation("crm_follow_up_create", fu_inputs, context=context())
+            fu_spec.effect_projection.require(fu_def.effect_contract.project_inputs(fu_inputs))
+            self.assertEqual(fu_spec.args["body"]["nextTime"], expected_ms)
+
+        # crm_receivable_plan_create with remindDays also normalizes ISO datetime variants without crashing.
+        from web_operation_agent_yudao.writes.write_special import SpecialEffects
+
+        plan_def = self.tools.get("crm_receivable_plan_create")
+        if plan_def is not None:
+            plan_schema = json.loads(plan_def.input_json)
+            self.assertEqual(plan_schema["properties"]["returnTime"]["maxLength"], 25)
+        proj = SpecialEffects("crm_receivable_plan_create").project_inputs({
+            "contract": "框架协议", "owner": "芋道源码", "returnTime": "2026-10-12T10:00:00.000", "price": 100, "remindDays": 3,
+        })
+        self.assertEqual(proj.values["returnTime"], "2026-10-12 10:00:00")

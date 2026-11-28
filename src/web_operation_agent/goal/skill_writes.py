@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from ..business.effects import canonical
 from ..business.errors import BusinessToolError, BusinessToolRequestError
@@ -22,6 +23,16 @@ from ..business.write_service import BusinessWriteService, OperationOutcome
 from ..execution.value_source import append_overwrites_existing
 from ..skills import SkillContext
 from .skill_literals import _existing_append_supplied, literal_supplied, require_literal_inputs
+
+
+_CLEAR_INTENT_RE = re.compile(
+    r"清空|置空|留空|(?:设|改|置|变|填)为空|清除|清掉|抹掉|抹除|擦掉|"
+    r"删除|删掉|去掉|拿掉|移除|空字符串|"
+    r'""|\'\'|“”|‘’|「」|『』|'
+    r"\b(?:clear|empty|blank|unset|wipe|erase|remove|delete|null|none)\b",
+    re.I,
+)
+_NEW_MUTATION_REQUEST_RE = re.compile(r"改成|改为|修改为|设为|更新为|新增|新建|创建")
 
 
 class SkillWrites:
@@ -133,6 +144,12 @@ class SkillWrites:
             return
         changed_values = proposal.effect_projection.change.values
         prompt = texts[-1] if texts else ""
+        prev_prompt = texts[-2] if len(texts) >= 2 and isinstance(texts[-2], str) else ""
+        clear_intent = bool(
+            _CLEAR_INTENT_RE.search(prompt)
+            or (prev_prompt and not _NEW_MUTATION_REQUEST_RE.search(prompt)
+                and _CLEAR_INTENT_RE.search(prev_prompt))
+        )
         field_map = {path: target_field for path, _entity, target_field in definition.input_fields}
         for path in definition.literal_inputs:
             target = inputs
@@ -158,6 +175,14 @@ class SkillWrites:
                 raise BusinessToolRequestError(
                     f"用户要求在 {app_field} 中追加或补充内容，当前修改覆盖了原有内容；"
                     f"请先读取并保留目标记录该字段原值，再在其后追加本次内容。"
+                )
+            is_blank_clear = (
+                (isinstance(new_val, str) and not new_val.strip())
+                or (new_val is None and definition.operation.entity == "convention_record")
+            )
+            if old_val not in (None, "") and is_blank_clear and not clear_intent:
+                raise BusinessToolRequestError(
+                    f"字段 {app_field} 原有非空值，用户未要求清空该字段，不能擅自置空。"
                 )
 
     def propose(self, operation: str, inputs: dict, *, step: int, texts,
