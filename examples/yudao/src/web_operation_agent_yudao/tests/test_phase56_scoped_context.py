@@ -32,6 +32,7 @@ from web_operation_agent_yudao.executor.page_module_context import (
     mask_literal_payloads,
     prioritize_find_record_hits,
     resolve_effective_module,
+    resolve_prompt_module_clues,
     route_module,
 )
 from web_operation_agent_yudao.executor.page_prompts import (
@@ -895,6 +896,88 @@ class Phase56ScopedContextTests(unittest.TestCase):
             }
         }
         self.assertIsNone(loop._ordinal_wrong_row_target(good_turn))
+
+    def test_stage1_r3_hub_read_then_write_oa_cues_required_labels_and_nonlist_highlight(self):
+        from web_operation_agent.schemas import ElementRef, PageObservation
+        from web_operation_agent_yudao.executor.page_prompts import _business_handoff_ready, page_text
+
+        hub_obs = SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=())
+
+        # p51f-024: T1 ambiguous read followed by T2 pronoun update STILL checks sibling collision
+        amb_follow = check_hub_cross_module_write_ambiguity(
+            entity="crm/customer",
+            is_create=False,
+            target_name="青岛望川瑞宁电力技术有限责任公司",
+            obs_or_route=hub_obs,
+            current_request="把它的备注改成月结30天对账客户",
+            earlier_requests=("查一下客户青岛望川瑞宁电力技术有限责任公司的联系方式和备注",),
+            sibling_record_checker=lambda sib, _nm: sib == "erp/customer",
+        )
+        self.assertIsNotNone(amb_follow)
+        self.assertEqual(len(amb_follow[1]), 2)
+        # Once user clarifies module (or answers after a prior write turn), proceed cleanly
+        self.assertIsNone(
+            check_hub_cross_module_write_ambiguity(
+                entity="crm/customer",
+                is_create=False,
+                target_name="青岛望川瑞宁电力技术有限责任公司",
+                obs_or_route=hub_obs,
+                current_request="选 CRM 客户管理",
+                earlier_requests=(
+                    "查一下客户青岛望川瑞宁电力技术有限责任公司的联系方式和备注",
+                    "把它的备注改成月结30天对账客户",
+                ),
+                sibling_record_checker=lambda sib, _nm: sib == "erp/customer",
+            )
+        )
+
+        # p51f-044: `重要通知公告` cues `oa` without asking
+        self.assertEqual(resolve_prompt_module_clues("发条重要通知公告"), {"oa"})
+        redir = check_hub_cross_module_write_ambiguity(
+            entity="system/notice",
+            is_create=True,
+            supplied_keys={"title", "content", "type", "status"},
+            obs_or_route=hub_obs,
+            current_request="发条重要通知公告：周五系统维护",
+        )
+        self.assertIsNotNone(redir)
+        self.assertEqual(redir[1], ())
+        self.assertIn("oa/announcement", redir[0])
+
+        # synthetic-p56c-005: exclusive ERP warehouse fees suppress hub homonym banner
+        from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
+
+        ak = ActorKnowledge(_StubClient(), _sample_openapi())
+        sugg = ak.suggest("采购到货结算用的仓库，仓储费填 15，搬运费填 8，新建", page_route="/index")
+        self.assertNotIn("【跨模块首页提示", sugg)
+
+        # synthetic-p56c-004/012/015: required fields show `(必填)`, optional fields do not
+        obs = PageObservation(
+            1, 1, "https://synthetic.test/wms/warehouse", "Warehouse", [],
+            [
+                ElementRef("e1", "textbox", "", "input", 1, {"field_label": "仓库编号", "required": "true", "value": ""}),
+                ElementRef("e2", "textbox", "", "input", 1, {"field_label": "备注", "value": ""}),
+            ],
+            content="[1]<input />\n[2]<input />",
+        )
+        rendered = page_text(obs, handoffs=SimpleNamespace(redact=lambda v: v))
+        self.assertIn("仓库编号(必填)=(空)", rendered)
+        self.assertIn("备注=(空)", rendered)
+        self.assertNotIn("备注(必填)", rendered)
+
+        # h1-046: non-list create/form route allows submit button highlight without list_target
+        voucher_obs = PageObservation(
+            1, 1, "https://synthetic.test/fms/voucher/create", "Create Voucher", [],
+            [
+                ElementRef("e1", "textbox", "", "input", 1, {"field_label": "摘要", "value": "差旅费"}),
+                ElementRef("e2", "button", "保存", "button", 1, {}),
+            ],
+            page_route="/fms/voucher/create",
+            render_state="ready",
+            page_read=None,
+            content="[1]<input />\n[2]<button>保存 />",
+        )
+        self.assertTrue(_business_handoff_ready(voucher_obs, voucher_obs.elements[1], "填一张记账凭证", list_target=False))
 
 
 if __name__ == "__main__":

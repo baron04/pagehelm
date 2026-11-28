@@ -2,7 +2,7 @@ import {afterEach, describe, expect, it} from 'vitest'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
 import {annotateElRangeEndControls, isElDateRangeInput, isElMonthRangeInput, isElRangePickerInput, nativeMonthRangeCell, nativeMonthRangeStep, nativeRangeDateCell, nativeRangeDateStep} from '../src/integrations/element-plus/date-picker.js'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
-import {installElOverlayOffset, pressElConfirmButton, readElConfirmBox, readElFormFacets} from '../src/integrations/element-plus/form.js'
+import {annotateElRequiredControls, installElOverlayOffset, pressElConfirmButton, readElConfirmBox, readElFormFacets} from '../src/integrations/element-plus/form.js'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
 import {findElSelectWrapperForClick, resolveElControlElement} from '../src/integrations/element-plus/select.js'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
@@ -342,5 +342,32 @@ describe('generic Element Plus integration helpers', () => {
     expect(out[1]).toBe('*[2]<input role=combobox title=固定日期·结束 />')
     expect(out[3]).toBe('[4]<input title=已有结束标题 role=combobox />')
     expect(out[5]).toBe('[6]<input role=combobox />')
+  })
+
+  it('annotates only non-button controls inside .el-form-item.is-required', () => {
+    const host = document.createElement('div')
+    host.innerHTML = `
+      <form class="el-form">
+        <div class="el-form-item is-required">
+          <input id="req-code" />
+          <button type="button">辅助</button>
+        </div>
+        <div class="el-form-item">
+          <input id="opt-remark" />
+        </div>
+      </form>
+    `
+    document.body.append(host)
+    cleanups.push(() => host.remove())
+    const map = new Map<number, {ref: Element; tagName: string}>([
+      [1, {ref: host.querySelector('#req-code')!, tagName: 'input'}],
+      [2, {ref: host.querySelector('button')!, tagName: 'button'}],
+      [3, {ref: host.querySelector('#opt-remark')!, tagName: 'input'}],
+    ])
+    const html = '[1]<input id=req-code />\n[2]<button>辅助 />\n[3]<input id=opt-remark />'
+    const out = annotateElRequiredControls(map, html).split('\n')
+    expect(out[0]).toBe('[1]<input id=req-code aria-required="true" />')
+    expect(out[1]).toBe('[2]<button>辅助 />')
+    expect(out[2]).toBe('[3]<input id=opt-remark />')
   })
 })

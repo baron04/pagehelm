@@ -16,6 +16,7 @@ from web_operation_agent.privacy import redact_sensitive_assignments
 
 from ..reads.turn_tables import TurnReadError, date_range
 from ..writes.convention_writes import YUDAO_WRITE_ROUTE_CAPABILITY
+from ..writes.live_forms import SUBMIT_WORDS, plain
 from ..writes.write_intent import WriteIntent
 from .domain_toolpacks import SWITCH_DOMAIN_SCHEMA
 
@@ -225,7 +226,7 @@ SYSTEM_PAGE = """2. 页面操作用 search_menu / goto（有详情地址直接 g
 - 无写工具的办理请求精确定位记录后 highlight 归属按钮并说明尚未点击；无法确认归属才 cannot。
 """
 SYSTEM_FORM = """3. 页面表单只预填不代点提交。新建草稿的名称是待填值，已有修改才定位原记录；有详情先从详情进编辑，缺入口不等于无权限。
-- goto(open=入口) 后按观察用 fill_fields 填齐用户明确给出的字段（未要求字段保原值，明细用 add_lines，不编单价/税率；一个具体值也未给则 need_input）。若弹窗/表单内存在用户未提供的必填（*）空字段，或状态变更词（如“停用/关闭”）对应多个非正常选项而用户未指明，禁止猜测或带 then_highlight 强行交接，先用 finish(status="need_input", options=[...]) 问清后再填；确认齐全后最后一批带 then_highlight 标出提交按钮交由用户点击。
+- goto(open=入口) 后按观察用 fill_fields 填齐用户明确给出的字段（未要求字段保原值，明细用 add_lines，不编单价/税率；一个具体值也未给则 need_input）。只有当表单当前值中明确标有「(必填)=(空)」且用户未提供该字段值，或状态变更词（如“停用/关闭”）对应多个非正常状态选项（如维修中/不可用）而用户未指明具体目标状态时，禁止猜测或带 then_highlight 交接，须先用 finish(status="need_input", options=[...]) 问清后再填；未标「(必填)」的选填字段留空即可，不要为此追问；确认齐全后最后一批带 then_highlight 标出提交按钮交由用户点击。
 - 整页多行表单（如记账凭证/单据）手工用 input/click 填完所有字段与分录后，务必调 highlight 标出保存/提交按钮并说明尚未提交，不要只调 finish。
 - 原生关联下拉填确切名称，已关闭不可选则说明并停止；漏填字段或未知/禁用编辑须如实说明。
 """
@@ -593,6 +594,14 @@ def _business_handoff_ready(observation, element, request: str, *, detail_target
         return False
     if observation.record_route == route:
         return detail_target
+    if (
+        observation.page_read is None
+        and not element.attrs.get("record_id")
+        and not element.attrs.get("record_table")
+        and plain(element.name) in SUBMIT_WORDS
+        and any(e.attrs.get("form_scope") or e.attrs.get("field_label") for e in observation.elements)
+    ):
+        return True
     return list_target
 
 
@@ -942,7 +951,15 @@ def page_text(observation, *, handoffs, marked: str = "", list_path: str | None 
                 head.append("已核验的列表查询条件: " + "; ".join(dict.fromkeys(applied))[:800])
     fields = _fields(observation)
     if fields:
-        head.append("表单当前值: " + "; ".join(f"{k}={v or '(空)'}" for k, v in list(fields.items())[:40]))
+        req_labels = {
+            str(e.attrs.get("field_label") or "").rstrip(":：").strip()
+            for e in observation.elements
+            if e.attrs.get("required") == "true" and e.attrs.get("field_label")
+        }
+        head.append("表单当前值: " + "; ".join(
+            f"{k}{'(必填)' if k in req_labels else ''}={v or '(空)'}"
+            for k, v in list(fields.items())[:40]
+        ))
     lines_now = _lines(observation)
     if lines_now:
         head.append("明细行当前值: " + "； ".join(

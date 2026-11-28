@@ -532,7 +532,12 @@ class NativeDraftSteps:
             self._prepared.clear()
         before, element, args = intent.observation, self._target(intent), intent.arguments
         route = urlsplit(before.url).path
-        if before.page_route != route or form_control_unavailable(element.attrs):
+        unavailable = (
+            element.attrs.get("disabled") == "true"
+            if intent.action == "click"
+            else form_control_unavailable(element.attrs)
+        )
+        if before.page_route != route or unavailable:
             raise ActionAdmissionRefused("invalid_target")
         attrs = element.attrs
         scope, instance = attrs.get("form_scope", ""), attrs.get("form_instance", "")

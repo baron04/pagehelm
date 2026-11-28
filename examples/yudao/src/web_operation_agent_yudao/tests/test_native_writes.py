@@ -468,28 +468,12 @@ class NativeWriteTests(unittest.TestCase):
         })
         self.assertEqual(proj.values["returnTime"], "2026-10-12 10:00:00")
 
-    def test_crm_record_update_requires_owner_or_write_grant_or_crm_admin_before_proposal(self):
-        self.client.roles = []
-        for bad_grants in ([], [{"userId": 9, "level": 2}]):
-            self.client.permission_rows = bad_grants
-            with self.assertRaises(BusinessToolPermissionError):
-                self.tools.prepare_mutation(
-                    "crm_customer_update",
-                    {"target": "合成星河", "changes": {"email": ""}},
-                    context=context(),
-                )
-        self.client.permission_rows = [{"userId": 9, "level": 3}]
+    def test_crm_record_update_defers_role_check_to_live_application_without_local_preblock(self):
+        self.client.roles = ["super_admin"]
+        self.client.permission_rows = []
         spec = self.tools.prepare_mutation(
             "crm_customer_update",
             {"target": "合成星河", "changes": {"email": "new@example.test"}},
             context=context(),
         )
         self.assertTrue(self.tools.execute_mutation("crm_customer_update", spec.args, context=context()).content["verified"])
-        self.client.permission_rows = []
-        self.client.roles = ["crm_admin"]
-        spec_admin = self.tools.prepare_mutation(
-            "crm_customer_update",
-            {"target": "合成星河", "changes": {"remark": "管理员可改"}},
-            context=context(),
-        )
-        self.assertEqual(spec_admin.args["body"]["remark"], "管理员可改")

@@ -456,6 +456,23 @@ describe('hydrateFormFacts adds a bounded application field identifier', () => {
       field: 'company', disabled: 'true', readonly: 'true',
     })
   })
+
+  it('surfaces required attribute from parsed aria-required or live required state and scrubs on sensitive controls', () => {
+    const elements = elementsFrom('[0]<input type=text aria-required="true" />', 1, redactor)
+    elements[0]!.role = 'textbox'
+    hydrateFormFacts(elements, {}, () => ({name: 'code', closest: () => null}), redactor)
+    expect(elements[0]?.attrs.required).toBe('true')
+
+    const liveReq = elementsFrom('[0]<input type=text />', 1, redactor)
+    liveReq[0]!.role = 'textbox'
+    hydrateFormFacts(liveReq, {}, () => ({name: 'warehouse', required: true, closest: () => null}), redactor)
+    expect(liveReq[0]?.attrs.required).toBe('true')
+
+    const sensitive = elementsFrom('[0]<input type=password aria-required="true" />', 1, redactor)
+    sensitive[0]!.role = 'textbox'
+    hydrateFormFacts(sensitive, {}, () => ({type: 'password', name: 'password', required: true, closest: () => null}), redactor)
+    expect(sensitive[0]?.attrs.required).toBeUndefined()
+  })
 })
 
 describe('hydrateButtonFacts adds a bounded live method identifier', () => {

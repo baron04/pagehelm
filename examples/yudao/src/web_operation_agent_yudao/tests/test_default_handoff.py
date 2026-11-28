@@ -57,24 +57,38 @@ class DefaultHandoffTests(unittest.TestCase):
         self.assertNotIn("已提交", answer.replace("尚未提交", ""))
 
     def test_need_input_and_cannot_keep_a_verified_prefill_handoff(self):
-        for status in ("need_input", "cannot"):
-            with self.subTest(status=status):
-                self.intent("save", "名称先填Synthetic，其余等我补充")
-                loop = Loop([fill(), finish(status)])
-                answer = self._run_loop(loop)
-                self.assertEqual(loop.actions, ["fill", "handoff_form"])
-                self.assertNotIn("「保存」已标出（尚未提交）", answer)
-                self.assertEqual(loop.turn["handoff"][1], "保存")
-                # Re-observation and another unfinished close do not dismiss the handoff.
-                loop._closing(loop.state, loop.turn, {"status": status, "answer": answer})
-                self.assertEqual(loop.actions, ["fill", "handoff_form"])
+        self.intent("save", "名称先填Synthetic，其余等我补充")
+        cannot_loop = Loop([fill(), finish("cannot")])
+        cannot_answer = self._run_loop(cannot_loop)
+        self.assertEqual(cannot_loop.actions, ["fill", "handoff_form"])
+        self.assertNotIn("「保存」已标出（尚未提交）", cannot_answer)
+        self.assertEqual(cannot_loop.turn["handoff"][1], "保存")
+        cannot_loop._closing(cannot_loop.state, cannot_loop.turn, {"status": "cannot", "answer": cannot_answer})
+        self.assertEqual(cannot_loop.actions, ["fill", "handoff_form"])
+
+        # Non-terminal need_input never auto-highlights submit via _default_handoff,
+        # preventing premature user clicks across multi-turn clarification rounds.
+        need_loop = Loop([fill(), finish("need_input")])
+        self._run_loop(need_loop)
+        self.assertEqual(need_loop.actions, ["fill"])
+        self.assertIsNone(need_loop.turn.get("handoff"))
+
+        # Mixing an already-marked handoff with need_input is bounced once by _finish_feedback.
+        from web_operation_agent_yudao.executor.slim_loop import DeliveryFeedback
+        mixed_loop = Loop([fill(then_highlight="保存"), finish("need_input")])
+        mixed_turn = {"handoff": ("fp", "保存"), "submit_started": False, "written": False}
+        fb = mixed_loop._finish_feedback(mixed_loop.state, mixed_turn, {"status": "need_input", "answer": "请补充"})
+        self.assertIsInstance(fb, DeliveryFeedback)
+        self.assertEqual(fb.code, "handoff_with_need_input")
 
     def test_failed_opening_restoration_never_default_marks_save(self):
-        self.intent("save", "名称先填Synthetic")
-        loop = Loop([fill(), finish("need_input")])
-        loop.turn["submit_handoff_blocked"] = "opening_changes"
-        self._run_loop(loop)
-        self.assertEqual(loop.actions, ["fill"])
+        for status in ("done", "cannot"):
+            with self.subTest(status=status):
+                self.intent("save", "名称先填Synthetic")
+                loop = Loop([fill(), finish(status)])
+                loop.turn["submit_handoff_blocked"] = "opening_changes"
+                self._run_loop(loop)
+                self.assertEqual(loop.actions, ["fill"])
 
     def test_a_successful_native_select_is_a_real_current_turn_value_candidate(self):
         from web_operation_agent.execution.value_source import check_entries

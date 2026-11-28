@@ -187,7 +187,8 @@ _MODULE_CUE_PATTERNS: dict[str, re.Pattern[str]] = {
     ),
     "oa": re.compile(
         r"(?<![a-z0-9])(?:oa|bpm|pms)(?![a-z0-9])|办公协同|协同办公|审批流|流程实例|流程分类|"
-        r"置顶|紧急程度|重要程度|发布受众|公告栏|会议室|用车申请|印章|报销单|外出申请|出差申请|督办|日程安排|办公用品",
+        r"置顶|紧急程度|重要程度|重要(?:通知|公告)|紧急(?:通知|公告)|普通公告|"
+        r"发布受众|公告栏|会议室|用车申请|印章|报销单|外出申请|出差申请|督办|日程安排|办公用品",
         re.I,
     ),
     "mes": re.compile(
@@ -479,6 +480,14 @@ def sibling_entities_in_module(entity: str, target_module: str) -> tuple[str, ..
     return tuple(m for m in members if m != clean and entity_module(m) == target_module)
 
 
+_WRITE_VERB_RE = re.compile(
+    r"新建|新增|创建|添加|发布|修改|编辑|更新|更改|改成|改为|设为|删除|停用|启用|关闭|审批"
+)
+_CLARIFY_DISMISS_RE = re.compile(
+    r"不清楚|不知道|随便|都行|你决定|确认|就是这|改这|都改"
+)
+
+
 def check_hub_cross_module_write_ambiguity(
     *,
     entity: str,
@@ -491,28 +500,12 @@ def check_hub_cross_module_write_ambiguity(
     turn_targets: dict[str, set[str]] | None = None,
     sibling_record_checker=None,
 ) -> tuple[str, tuple[str, ...]] | None:
-    """Check whether a write proposal initiated from `/index` has unresolved cross-module ambiguity.
-
-    Returns `(error_message, choices_tuple)` ONLY when:
-    1. User is currently on `/index` (`route_module == 'hub'`), AND
-    2. `earlier_requests` is empty (never re-ask after a user reply / multi-turn context), AND
-    3. Neither Layer 1 (session/read lock) nor Layer 2 (explicit module or exclusive field cue)
-       resolves the module, AND
-    4. Either:
-       - Layer 2 explicitly points to a DIFFERENT sibling module (e.g. `置顶` -> `oa/announcement`
-         when `system/notice` was proposed), OR
-       - For update/status: `sibling_record_checker(sib_entity, target_name)` confirms a record
-         with the exact same name also exists in a sibling module, OR
-       - For create: `entity` is in `_CREATE_COLLISION_PEERS` and `supplied_keys` contains zero
-         schema fields exclusive to `entity`.
-    """
+    """Check whether a write proposal initiated from `/index` has unresolved cross-module ambiguity."""
     clean_ent = str(entity or "").strip().strip("/")
     if not clean_ent or clean_ent == "system/dept":
         return None
     page_mod = route_module(obs_or_route)
     if page_mod != "hub":
-        return None
-    if earlier_requests:
         return None
 
     fam = _ENTITY_TO_FAMILY.get(clean_ent)
@@ -538,6 +531,21 @@ def check_hub_cross_module_write_ambiguity(
                 f"请改用 {sib_str} 对应的写入操作办理，无需向用户重复追问。",
                 (),
             )
+
+    if earlier_requests:
+        earlier_mods: set[str] = set()
+        for req in earlier_requests:
+            earlier_mods |= resolve_prompt_module_clues(req, fam_modules)
+        if len(earlier_mods) == 1 and next(iter(earlier_mods)) == ent_mod:
+            return None
+        if is_create:
+            return None
+        if (
+            len(earlier_requests) >= 2
+            or any(_WRITE_VERB_RE.search(req) for req in earlier_requests)
+            or _CLARIFY_DISMISS_RE.search(current_request)
+        ):
+            return None
 
     # Check exclusive input keys for create
     excl_keys = _EXCLUSIVE_CREATE_INPUT_KEYS.get(clean_ent, frozenset())

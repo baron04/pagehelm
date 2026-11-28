@@ -904,6 +904,8 @@ class ActorKnowledge:
         elif (
             page_route
             and route_module(page_route) == "hub"
+            and not eff_api_mod
+            and not eff_page_mod
             and (len(cand_page_mods) > 1 or len(cand_api_mods) > 1)
             and re.search(r"新建|新增|创建|添加|发布|修改|编辑|更新|更改", said)
         ):

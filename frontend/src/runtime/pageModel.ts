@@ -382,7 +382,7 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
       // The parsed summary may lack a sensitive name that only the live DOM exposes.
       if (isSensitiveFormControl(element, redactor) ||
           (group && isSensitiveFormControl(group, redactor))) {
-        for (const key of ['value', 'form_scope', 'form_instance', 'form_lifetime', 'field_label', 'field', 'selected_option', 'radio_options', 'listbox_owner']) {
+        for (const key of ['value', 'form_scope', 'form_instance', 'form_lifetime', 'field_label', 'field', 'selected_option', 'radio_options', 'listbox_owner', 'required']) {
           delete item.attrs[key]
         }
         item.name = ''
@@ -442,6 +442,15 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
       // available; Page.input still refuses typing and Page.select checks the live menu.
       delete item.attrs.readonly
       if (element?.readOnly && !listboxCombobox(element)) item.attrs.readonly = 'true'
+      const parsedRequired = item.attrs['aria-required'] === 'true' || item.attrs.required === 'true'
+      delete item.attrs.required
+      if (parsedRequired || Boolean(element && (
+        (element as {required?: unknown}).required === true
+        || explicitAttribute(element, 'required') !== null
+        || explicitAttribute(element, 'aria-required') === 'true'
+      ))) {
+        item.attrs.required = 'true'
+      }
       const scope = formControlScope(element)
       if (scope && !redactor.isSensitiveName(scope)) item.attrs.form_scope = scope
       const instance = scope ? formInstance(element as Element | null) : null
@@ -457,6 +466,7 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
         delete item.attrs.value
         delete item.attrs.field
         delete item.attrs.field_label
+        delete item.attrs.required
         item.name = ''
         continue
       }

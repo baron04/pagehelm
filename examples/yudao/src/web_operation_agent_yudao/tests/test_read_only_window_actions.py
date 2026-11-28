@@ -157,3 +157,19 @@ class ReadOnlyWindowActionTests(unittest.TestCase):
         outcome,actions,_=run(policy=self.policy,operation=self.context,origin=self.policy.origin)
         self.assertEqual(outcome.state,"unverified")
         self.assertEqual(actions.count("click"),1)
+
+    def test_readonly_picker_allows_click_while_blocking_fill_and_disabled_controls(self):
+        from web_operation_agent.execution.action_admission import ActionIntent
+        picker = ElementRef("e1", "textbox", "请选择招聘负责人", "input", 1,
+                            {"readonly": "true", "form_scope": "dialog:post", "field_label": "招聘负责人"})
+        draft = ReadOnlyWindowDraftSteps(self.policy.data, None, NativePageReview("synthetic", "review", ()))
+        self.assertFalse(draft.handles(ActionIntent.create("click", {"ref": "e1"}, self.page(elements=(picker,)), self.context)))
+        self.runtime = ActionAdmission(self.policy, "yudao")
+        self.settle(self.page(elements=(picker,)), self.page(2, path="/hrm/recruit/post"), "click", {"ref": "e1"})
+        with self.assertRaisesRegex(ActionAdmissionRefused, "invalid_target"):
+            self.runtime.prepare("fill", {"ref": "e1", "value": "张三"}, self.page(elements=(picker,)),
+                                 context=self.context, checkpoint=lambda: None)
+        disabled = replace(picker, attrs={"readonly": "true", "disabled": "true"})
+        with self.assertRaisesRegex(ActionAdmissionRefused, "invalid_target"):
+            self.runtime.prepare("click", {"ref": "e1"}, self.page(elements=(disabled,)),
+                                 context=self.context, checkpoint=lambda: None)

@@ -266,7 +266,7 @@ function rendersList(list, data, totals) {
 }
 
 export function createPageFacts({view = window, doc = document} = {}) {
-  let route = '', locationKey = '', generation = 0, record = null, appliedLedger = null, listSerial = 0, disposed = false
+  let route = '', locationKey = '', generation = 0, record = null, appliedLedger = null, listSerial = 0, lastAuxForbiddenAt = 0, disposed = false
   const reads = new Map(), formReads = new Map()
   // The latest list request per endpoint. A list is the page's own query only while a
   // visible table of the page renders its rows (pageList): a cached page refreshing its
@@ -364,6 +364,7 @@ export function createPageFacts({view = window, doc = document} = {}) {
         && (status === 403 || (status >= 200 && status < 300 && body?.code === 403))
       latest.auxForbidden = Boolean(!ok && isRbacForbidden
         && (SIMPLE_LOOKUP_PATH.test(url.pathname) || (genericDetail && (!detail || !scoped))))
+      if (latest.auxForbidden) lastAuxForbiddenAt = Date.now()
       if (ledger && ok && query && Array.isArray(body?.data)) appliedLedger = query
       const records = Array.isArray(body?.data?.list) ? body.data.list : Array.isArray(body?.data) ? body.data : null
       if (list && lists.get(url.pathname) === list && ok && records) {
@@ -422,10 +423,13 @@ export function createPageFacts({view = window, doc = document} = {}) {
     const panel = selected[0]?.getAttribute('aria-controls') || ''
     const relevant = Array.from(reads.values()).filter(s => s.panel === '*' || !s.panel || s.panel === panel)
     const canExemptAux = primaryReady()
-    if (relevant.some(s => s.conflicts || (s.failed && !(canExemptAux && s.auxForbidden)))) return true
-    const hasAuxFailure = canExemptAux && relevant.some(s => s.failed && s.auxForbidden)
+    const hasPending = relevant.some(s => s.pending)
+    if (relevant.some(s => s.conflicts || (s.failed && !(s.auxForbidden && (canExemptAux || hasPending))))) return true
+    const hasAuxFailure = ((canExemptAux || hasPending) && relevant.some(s => s.failed && s.auxForbidden))
+      || (lastAuxForbiddenAt > 0 && Date.now() - lastAuxForbiddenAt < 4000)
     if (hasBlockingElError(hasAuxFailure)) return true
-    if (relevant.some(s => s.pending)) return 'pending'
+    if (hasPending) return 'pending'
+    if (!canExemptAux && relevant.some(s => s.failed && s.auxForbidden)) return true
     const loading = hasVisibleElLoading(doc)
     if (!recordDetailRoute(route)) return loading ? 'pending' : false
     const titles = Array.from(doc.querySelectorAll('.text-xl.font-bold')).filter(isElVisible)

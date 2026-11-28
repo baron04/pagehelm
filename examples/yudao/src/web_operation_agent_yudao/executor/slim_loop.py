@@ -1512,8 +1512,17 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return super()._completion_proved(s, name, args, result, target=target)
 
     def _finish_feedback(self, s, turn, args):
-        if not turn.get("submit_started") and not turn.get("written"):
+        if (args.get("status") in ("done", "cannot")
+                and not turn.get("submit_started") and not turn.get("written")):
             self._default_handoff(s, turn)
+        if (args.get("status") == "need_input" and turn.get("handoff") is not None
+                and not turn.get("need_input_handoff_bounced")):
+            turn["need_input_handoff_bounced"] = True
+            return DeliveryFeedback(
+                "handoff_with_need_input",
+                "本轮已标出表单提交按钮，不得与 need_input 同时交付以免触发重复提交；"
+                "若已填齐可交接请改为 status='done'，若仍缺必填信息请说明缺项且勿标出提交按钮。",
+            )
         mismatch = turn.get("wrong_row_handoff_reason") or self._ordinal_wrong_row_target(turn)
         if args.get("status") == "done" and mismatch is not None and not turn.get("wrong_row_bounced"):
             turn["wrong_row_bounced"] = True

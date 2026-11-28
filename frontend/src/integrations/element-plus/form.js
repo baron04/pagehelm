@@ -34,6 +34,29 @@ export function hasVisibleElError(doc) {
   return Array.from(doc.querySelectorAll('.el-message--error, .el-notification--error')).some(isElVisible)
 }
 
+/** Annotate Element Plus required form controls (`.el-form-item.is-required`) with `aria-required="true"` in the observed tree. */
+export function annotateElRequiredControls(selectorMap, html) {
+  if (!html || !selectorMap?.size) return html
+  const texts = html.split('\n')
+  const posByIndex = new Map()
+  for (let i = 0; i < texts.length; i++) {
+    const m = /^\s*\*?\[(\d+)\]<(\w+)([^>]*?)(\s*\/?>.*)$/.exec(texts[i])
+    if (m) posByIndex.set(Number(m[1]), i)
+  }
+  for (const [index, node] of selectorMap) {
+    const el = node?.ref
+    if (!el || String(el.tagName || '').toUpperCase() === 'BUTTON') continue
+    if (!el.closest?.('.el-form-item.is-required')) continue
+    const pos = posByIndex.get(index)
+    if (pos === undefined) continue
+    const line = texts[pos]
+    const rec = /^(\s*\*?\[\d+\]<\w+)([^>]*?)(\s*(?:\/>|>.*))$/.exec(line)
+    if (!rec || /\baria-required=/.test(rec[2])) continue
+    texts[pos] = `${rec[1]}${rec[2]} aria-required="true"${rec[3]}`
+  }
+  return texts.join('\n')
+}
+
 export function readElPaginationTotals(doc) {
   return Array.from(doc.querySelectorAll('.el-pagination__total'))
     .filter(element => isElVisible(element) && !element.closest('[role="dialog"],dialog'))
