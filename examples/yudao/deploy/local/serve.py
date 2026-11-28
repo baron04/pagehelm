@@ -233,6 +233,7 @@ def main():
         "AGENT_PROVIDER", "AGENT_MODEL_SELF_HOSTED", "WOA_READ_ONLY", "WOA_NATIVE_WRITES",
         "WOA_DAILY_ALLOWANCE_CNY", "WOA_DAILY_TOTAL_CAP_CNY",
         "WOA_MONTHLY_TOTAL_CAP_CNY", "WOA_MAX_SESSIONS", "WOA_TURN_TIMEOUT_S",
+        "WOA_COMPILED_WRITES_MODE", "WOA_REASONING_SCENARIO",
     )
     env = {key: os.environ[key] for key in keys if os.environ.get(key)}
     settings = Settings(environment, os.environ["WOA_LOCAL_CHECKOUT_ID"], os.environ["WOA_LOCAL_PUBLIC_ORIGIN"],

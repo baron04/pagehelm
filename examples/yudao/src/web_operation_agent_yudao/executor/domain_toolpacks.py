@@ -11,7 +11,8 @@ from web_operation_agent.goal.domain_packs import (
     select_active_domains,
 )
 
-from ..writes.convention_writes import build_yudao_write_directory
+from ..writes.convention_writes import build_yudao_write_directory, get_compiled_writes_mode
+from .page_module_context import entity_module, resolve_effective_module
 
 YUDAO_ACTIVE_DOMAIN_HEADER = "当前激活业务域契约（仅覆盖本轮命中域；跨域时可调 switch_domain 追加）："
 YUDAO_DEFERRED_DOM_TOOLS = frozenset({
@@ -233,12 +234,28 @@ def search_write_directory(
     source=None,
     ui=None,
     limit: int = 6,
+    page_route: str = "",
+    prompt: str = "",
 ) -> list[dict]:
-    """Rank programmatic write directory entries by subject keyword and write intent."""
+    """Rank programmatic write directory entries by subject keyword, write intent, and page module."""
     subject_tokens, intent = _terms_from_query(query)
     if not subject_tokens and not intent:
         return []
     directory = build_yudao_write_directory(docs=docs, source=source, ui=ui)
+    cand_modules = {
+        entity_module(str(e.get("entity") or ""))
+        for e in directory
+        if entity_module(str(e.get("entity") or ""))
+    }
+    eff_mod, _ = (
+        resolve_effective_module(
+            obs_or_route=page_route,
+            prompt=prompt or query,
+            candidate_modules=cand_modules,
+        )
+        if (page_route or prompt)
+        else ("", "")
+    )
     needed_bigrams = {bg for tok in subject_tokens if re.fullmatch(r"[\u4e00-\u9fff]{3,}", tok) for bg in _cjk_bigrams(tok)}
     bigram_entities: dict[str, set[str]] = {}
     if needed_bigrams:
@@ -297,6 +314,8 @@ def search_write_directory(
             score += 4.0
         if entry.get("mode") == "propose_operation":
             score += 0.5
+        if eff_mod and entity_module(ent) == eff_mod:
+            score += 8.0
         scored.append((score, entry))
     scored.sort(key=lambda item: (-item[0], str(item[1].get("entity")), str(item[1].get("tool"))))
     return [entry for _sc, entry in scored[:limit]]
@@ -465,6 +484,48 @@ def resolve_yudao_domain_fuzzy(token: str) -> DomainToolpack | None:
     return best[1] if best is not None else None
 
 
+def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
+    if mode == "full":
+        return pack.write_contract_text
+    if mode == "skills_only":
+        overrides = {
+            "crm": (
+                "客户/联系人/线索/跟进/回款计划用专用 propose_operation；实际回款登记等非专用实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（若指定回款计划无权或已用，如实说明或追问，严禁擅自调 crm_receivable_plan_create 代建计划）。"
+            ),
+            "erp_wms": "ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；ERP 供应商/客户/仓库/产品/计量单位/账户用专用 propose_operation；WMS 仓库与单据等非专用实体打开页面原生表单预填交接。",
+            "mall_promotion": "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员标签分组用专用 propose_operation；其余商品与会员修改打开页面原生表单预填交接。",
+            "fms_pay": "财务凭证与科目等新增/修改打开目标页面原生表单预填并 then_highlight 保存按钮交接；注意区分日历月与账套当前会计期（year/period）。",
+            "hrm": "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认。",
+            "oa_bpm": "OA 公告发布用 propose_operation('oa_announcement_create', ...)；流程分类用 bpm_category_create；其余会议室/日程/用品与审批流申请走页面原生表单预填交接。",
+            "mes_iot": "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面原生表单预填并用 then_highlight 标出保存按钮交接。",
+            "system_infra": "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；角色与用户修改走页面表单预填交接。",
+        }
+        return overrides.get(pack.domain_id, pack.write_contract_text)
+    if mode == "skills_plus_light":
+        overrides = {
+            "crm": (
+                "客户/联系人/线索/跟进/回款计划用专用 propose_operation；实际回款登记等非专用实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（若指定回款计划无权或已用，如实说明或追问，严禁擅自调 crm_receivable_plan_create 代建计划）。"
+            ),
+            "erp_wms": "ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；ERP 供应商/客户/仓库/产品/计量单位/账户用专用 propose_operation；两态启停开关可用 toggle_record_status；WMS 仓库与单据等非专用实体打开页面原生表单预填交接。",
+            "mall_promotion": "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员标签分组用专用 propose_operation；两态上下架/启停用 toggle_record_status；其余商品与会员修改打开页面原生表单预填交接。",
+            "fms_pay": "财务凭证与科目等新增/修改打开目标页面原生表单预填并 then_highlight 保存按钮交接；两态开关可用 toggle_record_status；注意区分日历月与账套当前会计期（year/period）。",
+            "hrm": "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认；两态开关可用 toggle_record_status。",
+            "oa_bpm": "OA 公告发布用 propose_operation('oa_announcement_create', ...)；流程分类用 bpm_category_create；两态开关/分类启停可用 toggle_record_status；其余会议室/日程/用品与审批流申请走页面原生表单预填交接。",
+            "mes_iot": "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面原生表单预填并用 then_highlight 标出保存按钮交接；两态开关可用 toggle_record_status。",
+            "system_infra": "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；两态启停用 toggle_record_status，角色/菜单分配用 assign_record_relations；用户/角色其它字段修改走页面表单预填交接。",
+        }
+        return overrides.get(pack.domain_id, pack.write_contract_text)
+    if mode == "clean_flat":
+        if pack.domain_id == "fms_pay":
+            return "fms/voucher 等含分录明细单据的新增/修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。"
+        if pack.domain_id == "hrm":
+            return (
+                "扁平人事记录（如招聘岗位/候选人）可用 create_record/update_record；"
+                "含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。"
+            )
+    return pack.write_contract_text
+
+
 def format_domain_contract(
     pack: DomainToolpack,
     *,
@@ -479,8 +540,10 @@ def format_domain_contract(
     if pack.read_contract_text:
         parts.append(pack.read_contract_text)
     if writes_enabled:
-        if pack.write_contract_text:
-            parts.append(pack.write_contract_text)
+        mode = get_compiled_writes_mode()
+        w_text = _effective_write_contract_text(pack, mode)
+        if w_text:
+            parts.append(w_text)
         prog_writes = _compact_domain_writes(pack.domain_id, docs=docs, source=source, ui=ui, prompt=prompt)
         if prog_writes:
             parts.append("可用写入：" + prog_writes)

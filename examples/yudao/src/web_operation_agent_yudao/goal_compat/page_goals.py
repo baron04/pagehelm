@@ -24,9 +24,9 @@ class NativePageGoalPort(DataGoalPort):
         fn = getattr(self.data, "write_route_capability", None)
         if callable(fn):
             return fn()
-        from ..writes.convention_writes import YUDAO_WRITE_ROUTE_CAPABILITY
+        from ..writes.convention_writes import get_yudao_write_route_capability
 
-        return YUDAO_WRITE_ROUTE_CAPABILITY
+        return get_yudao_write_route_capability()
 
     def capabilities(self):
         # Paging is settled on the page's own pagination controls and list reads, which the

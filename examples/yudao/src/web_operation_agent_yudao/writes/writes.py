@@ -427,10 +427,12 @@ def native_tools(client, goal_data, *, runtime_dictionary=False, mutation_dispat
                     bindings = tuple(item for item in bindings if item[2] != field)
         if not available:
             continue
+        composable_literals = ("title",) if name == "system_notice_create" else ()
         definitions.append(ToolDefinition(name, description, json.dumps(schema), "write", "yudao.write",
             ToolOperation(contract.prefix, "update" if name.endswith("update") else "create"),
             NativeWriteHandler(client, name, goal_data), reference_inputs=references,
-            literal_inputs=literals, input_fields=bindings, effect_contract=NativeEffects(name),
+            literal_inputs=literals, composable_literal_inputs=composable_literals,
+            input_fields=bindings, effect_contract=NativeEffects(name),
             preservation_fields=tuple(sorted(contract.preserved)) if name.endswith("update") else (),
             preserves_unmentioned=name.endswith("update"),
             scope_entities=tuple(dict.fromkeys((contract.entity, *(r.entity for r in contract.relations))))))

@@ -39,7 +39,7 @@ from ..reads.record_access import contact_can_edit, customer_can_edit
 from ..reads.turn_tables import TurnReadError, date_range
 from ..writes.live_forms import SUBMIT_WORDS, observed_radio_choices, plain
 from ..writes.write_intent import WriteIntent, classify_write_intent
-from .actor_knowledge import QueryParametersError
+from .actor_knowledge import ActorKnowledge, QueryParametersError
 from .page_prompts import (
     VERIFY_SYSTEM,
     VERIFY_WRITES,
@@ -727,16 +727,27 @@ class YudaoProceduresBase:
                         text += f"\n{path} 已审核表单入口：" + "、".join(entries) + "（goto 的 open；仍核对当前唯一可见入口）"
             return LoopToolResult(text, answer_targets=targets)
         if name == "search_api":
+            from .page_module_context import extract_clean_route
+
             self._note(s, stage="search", what="source", term=args["keyword"], tool=name, arguments=said)
             _docs, cat_src, cat_ui = self._compiled_catalog_inputs()
-            return LoopToolResult(
-                know.search_api(
+            if isinstance(know, ActorKnowledge):
+                res_txt = know.search_api(
+                    args["keyword"],
+                    include_writes=self._writes_active(s.operation),
+                    source=cat_src,
+                    ui=cat_ui,
+                    page_route=extract_clean_route(getattr(s, "obs", None)),
+                    prompt=ctx.current_request or "",
+                )
+            else:
+                res_txt = know.search_api(
                     args["keyword"],
                     include_writes=self._writes_active(s.operation),
                     source=cat_src,
                     ui=cat_ui,
                 )
-            )
+            return LoopToolResult(res_txt)
         if name == "entity_rules":
             self._note(s, stage="search", what="rules", term=args["target"], tool=name, arguments=said)
             return LoopToolResult(self._entity_rules(s, args["target"], args.get("operation", "")), kind="read")
@@ -773,9 +784,11 @@ class YudaoProceduresBase:
                 s.audit("list_ordinal_override", stage="find_record", **ord_override)
             targets: list[AnswerTarget] = []
             found: list = []
+            hub_options: list[dict[str, str]] = []
             try:
                 text = self._find_record(s, effective_name, args.get("kind", "").strip(),
-                                         answer_targets=targets, found_values=found)
+                                         answer_targets=targets, found_values=found,
+                                         hub_options_out=hub_options)
             except QueryParametersError as exc:
                 return LoopToolResult("查找未完成：" + str(exc) + "。用 search_api 核对接口，再用 call_api 读取。",
                                       kind="read", state="refused", error_code="invalid_arguments")
@@ -786,7 +799,12 @@ class YudaoProceduresBase:
                 )
             if policy_turn is not None:
                 note_candidates(policy_turn, _found_candidate_pairs(found))
-            return LoopToolResult(text, kind="read", answer_targets=tuple(targets))
+            return LoopToolResult(
+                text,
+                kind="read",
+                answer_targets=tuple(targets),
+                input_options=tuple(hub_options),
+            )
         if name == "call_api":
             self._note(s, stage="tool", tool=name, arguments=said)
             params = json.loads(args.get("params", "{}"))
@@ -1557,7 +1575,8 @@ class YudaoProceduresBase:
     def _find_record(self, s, name: str, kind: str = "", *,
                      answer_targets: list[AnswerTarget] | None = None,
                      found_values: list | None = None,
-                     preview_commits: list | None = None) -> str:
+                     preview_commits: list | None = None,
+                     hub_options_out: list[dict[str, str]] | None = None) -> str:
         """Where the application has a record of this name, through the goal port."""
         ctx = self._ctx()
         if not name:
@@ -1678,6 +1697,19 @@ class YudaoProceduresBase:
                     "下面只是按文字检索的接口候选，不是记录事实。用户给的是确切名称时，选最贴合对象的模块按名称查一次，"
                     "该模块成功完整读取且无匹配后，立即 cannot 并说明查过的范围，不要再换关键词重查、读无条件列表或打开列表来确认。不存在的记录无需打开页面；不要穷举其它模块或点击不同名称的记录。\n"
                     + self.knowledge.search_api(name), self.knowledge.handoffs)
+        from .page_module_context import prioritize_find_record_hits
+
+        hits, primary_hits, module_banner, hub_options = prioritize_find_record_hits(
+            hits,
+            name=name,
+            obs_or_route=getattr(s, "obs", None),
+            prompt=ctx.current_request or "",
+            earlier_requests=ctx.earlier_requests or (),
+            turn_targets=getattr(self.knowledge, "turn_targets", None),
+            labels=labels,
+        )
+        if hub_options_out is not None and hub_options:
+            hub_options_out.extend(hub_options[:4])
         told, lists, several = [], [], False
         for entity, records in hits:
             if found_values is not None:
@@ -1712,7 +1744,10 @@ class YudaoProceduresBase:
             if global_fallback_kind else
             "找到的记录（模块；页面：记录名称）："
         )
-        out = [intro, fenced(redacted("\n".join(told), self.knowledge.handoffs))]
+        out = ([module_banner] if module_banner else []) + [intro, fenced(redacted("\n".join(told), self.knowledge.handoffs))]
+        if hub_options:
+            opt_preview = "；".join(o["label"] for o in hub_options[:4])
+            out.append(f"可供 need_input 点选的跨模块候选（2~4项）：{opt_preview}")
         if several:
             out.append(
                 "同一个模块里有几条可能是它：用户要的是其中一条时，不要自己挑，用 need_input"
@@ -1723,8 +1758,11 @@ class YudaoProceduresBase:
             out += ["这些模块的列表接口：", *("    " + api.replace("\n", "\n    ") for api in lists)]
         if scope_notes:
             out.append("另有未查完的模块：" + "；".join(scope_notes))
-        if answer_targets is not None and len(hits) == 1 and len(hits[0][1]) == 1:
-            entity, records = hits[0]
+        target_pool = primary_hits if (primary_hits and len(primary_hits) == 1 and len(primary_hits[0][1]) == 1) else (
+            hits if (len(hits) == 1 and len(hits[0][1]) == 1) else ()
+        )
+        if answer_targets is not None and target_pool:
+            entity, records = target_pool[0]
             rid, display, address = records[0]
             page = pages.get(entity, "")
             list_path = self.knowledge.page_path(page) if page else ""
@@ -1846,15 +1884,23 @@ class YudaoProceduresBase:
             return None
         lines: list[str] = []
         if pack is not None:
+            from ..writes.convention_writes import get_compiled_writes_mode
+
             for holder in (turn, self._ctx().executor_turn):
                 if isinstance(holder, dict):
                     pinned = holder.setdefault("pinned_domains", [])
                     if pack.domain_id not in pinned:
                         pinned.append(pack.domain_id)
-            lines.append(
-                f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，请直接调用常驻工具 "
-                "create_record / update_record / toggle_record_status / assign_record_relations 或专用操作 propose_operation："
-            )
+            if get_compiled_writes_mode() == "skills_only":
+                lines.append(
+                    f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，"
+                    "命中专用操作时请调 propose_operation，未覆盖实体请直接打开目标页面原生表单预填并用 then_highlight 标出提交按钮："
+                )
+            else:
+                lines.append(
+                    f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，请直接调用常驻工具 "
+                    "create_record / update_record / toggle_record_status / assign_record_relations 或专用操作 propose_operation："
+                )
             lines.append(
                 format_domain_contract(
                     pack,
@@ -1895,7 +1941,10 @@ class YudaoProceduresBase:
             if data_client is not None and data_client is not client and hasattr(data_client, "read_window"):
                 stack.enter_context(data_client.read_window(bound._check))
             self.knowledge._load()
-            suggested = self.knowledge.suggest(prompt)
+            if isinstance(self.knowledge, ActorKnowledge):
+                suggested = self.knowledge.suggest(prompt, page_route=active_route)
+            else:
+                suggested = self.knowledge.suggest(prompt)
             fms_note = self._maybe_fms_dual_month_note(
                 context,
                 f"{prompt}\n{suggested}",
@@ -2020,23 +2069,40 @@ class YudaoProceduresBase:
     def prepare_read(self, name: str, arguments: dict, *, observation=None, operation=None):
         """Pure-read worker preparation; never mutates `TurnTables`, `ActorKnowledge`, or `SlimTurnContext`."""
         del observation
+        if name == "load_domain_guide":
+            from ..rules.skill_packages import domain_playbooks
+            domain = str(arguments.get("domain") or "").strip()
+            return {"domain": domain, "guide": domain_playbooks().get(domain)}
         with self._worker_read_scope(operation):
             if name == "search_api":
+                from .page_module_context import extract_clean_route
+
                 _docs, cat_src, cat_ui = self._compiled_catalog_inputs()
-                return {
-                    "keyword": arguments["keyword"],
-                    "text": self.knowledge.search_api(
+                if isinstance(self.knowledge, ActorKnowledge):
+                    api_txt = self.knowledge.search_api(
                         arguments["keyword"],
                         include_writes=self._writes_active(operation),
                         source=cat_src,
                         ui=cat_ui,
-                    ),
+                        page_route=extract_clean_route(observation),
+                        prompt=self._ctx().current_request or "",
+                    )
+                else:
+                    api_txt = self.knowledge.search_api(
+                        arguments["keyword"],
+                        include_writes=self._writes_active(operation),
+                        source=cat_src,
+                        ui=cat_ui,
+                    )
+                return {
+                    "keyword": arguments["keyword"],
+                    "text": api_txt,
                 }
             if name == "entity_rules":
                 return {
                     "target": arguments["target"],
                     "text": self._entity_rules(
-                        SimpleNamespace(operation=operation),
+                        SimpleNamespace(operation=operation, obs=observation),
                         arguments["target"],
                         arguments.get("operation", ""),
                     ),
@@ -2045,6 +2111,7 @@ class YudaoProceduresBase:
                 targets: list[AnswerTarget] = []
                 found: list = []
                 preview_commits: list = []
+                hub_options: list[dict[str, str]] = []
 
                 def checkpoint():
                     if operation is not None:
@@ -2052,6 +2119,7 @@ class YudaoProceduresBase:
 
                 worker_state = SimpleNamespace(
                     operation=operation,
+                    obs=observation,
                     measure=lambda _name: contextlib.nullcontext(),
                     page=SimpleNamespace(checkpoint=checkpoint),
                 )
@@ -2064,6 +2132,7 @@ class YudaoProceduresBase:
                         answer_targets=targets,
                         found_values=found,
                         preview_commits=preview_commits,
+                        hub_options_out=hub_options,
                     )
                 except QueryParametersError as exc:
                     return {"error": exc, "preview_commits": preview_commits}
@@ -2078,6 +2147,7 @@ class YudaoProceduresBase:
                     "found": found,
                     "preview_commits": preview_commits,
                     "ord_override": ord_override,
+                    "hub_options": hub_options,
                 }
             if name == "call_api":
                 params = json.loads(arguments.get("params", "{}"))
@@ -2150,7 +2220,12 @@ class YudaoProceduresBase:
                 )
             if policy_turn is not None:
                 note_candidates(policy_turn, _found_candidate_pairs(prepared["found"]))
-            return LoopToolResult(prepared["text"], kind="read", answer_targets=tuple(prepared["targets"]))
+            return LoopToolResult(
+                prepared["text"],
+                kind="read",
+                answer_targets=tuple(prepared["targets"]),
+                input_options=tuple(prepared.get("hub_options") or ()),
+            )
         if name == "call_api":
             know = self.knowledge
             called_path = prepared["called_path"]

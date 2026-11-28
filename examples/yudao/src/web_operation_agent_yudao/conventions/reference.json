@@ -29,7 +29,7 @@
    "terms": [
     "产品"
    ],
-   "meaning": "erp/product (ERP 产品信息); the CRM product (crm/product) when the request says CRM or the person is on a CRM product page (the module they are looking at wins)",
+   "meaning": "erp/product (ERP 产品信息); the CRM product (crm/product) when the request says CRM or the person is on a CRM page (the module they are looking at wins)",
    "records": {
     "entity": "erp/product",
     "where": []

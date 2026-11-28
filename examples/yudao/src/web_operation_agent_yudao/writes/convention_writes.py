@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import os
 from pathlib import Path
 import re
 from threading import RLock
@@ -48,6 +49,47 @@ YUDAO_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
     inline_row_status_submit=True,
     page_form_mode="prefill_handoff",
 )
+YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
+    compiled_api_writes=True,
+    compiled_create_update_writes=False,
+    inline_row_status_submit=True,
+    page_form_mode="prefill_handoff",
+)
+YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
+    compiled_api_writes=False,
+    inline_row_status_submit=True,
+    page_form_mode="prefill_handoff",
+)
+COMPILED_WRITES_MODES = frozenset({"full", "clean_flat", "skills_plus_light", "skills_only"})
+_CLEAN_FLAT_EXCLUDED_PREFIXES = ("ai/", "im/", "mp/", "infra/", "pay/", "statistics/", "iot/")
+_UNBOUND_FK_FIELD_RE = re.compile(r"(?:Id|Ids)$")
+_ORTHO_FOLD_TABLE = str.maketrans({"劵": "券", "帐": "账"})
+_ELIDE_ZHI_RE = re.compile(r"之([前后内中外])")
+
+
+def _fold_dict_label(text: object) -> str:
+    return str(text or "").strip().translate(_ORTHO_FOLD_TABLE)
+
+
+def get_compiled_writes_mode() -> str:
+    """Resolve `WOA_COMPILED_WRITES_MODE` (`full` default | `clean_flat` | `skills_plus_light` | `skills_only`)."""
+    raw = str(os.environ.get("WOA_COMPILED_WRITES_MODE") or "").strip().lower()
+    if not raw:
+        return "full"
+    if raw not in COMPILED_WRITES_MODES:
+        raise ValueError(
+            f"WOA_COMPILED_WRITES_MODE must be one of {', '.join(sorted(COMPILED_WRITES_MODES))}"
+        )
+    return raw
+
+
+def get_yudao_write_route_capability() -> WriteRouteCapability:
+    mode = get_compiled_writes_mode()
+    if mode == "skills_only":
+        return YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY
+    if mode == "skills_plus_light":
+        return YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY
+    return YUDAO_WRITE_ROUTE_CAPABILITY
 from web_operation_agent.business.errors import (
     BusinessMutationIndeterminate,
     BusinessToolIdentityError,
@@ -71,9 +113,9 @@ ENABLE_CAT5_MASTER_DETAIL_CREATES: bool = True
 
 _CACHE_LOCK = RLock()
 _COMPILE_SINGLEFLIGHT_LOCK = RLock()
-_COMPILED_SPECS_CACHE: OrderedDict[tuple[int, int, int, str, bool], dict] = OrderedDict()
-_DOCS_OBJECT_CACHE: OrderedDict[tuple[int, bool], tuple[object, bool, dict]] = OrderedDict()
-_WRITE_DIR_CACHE: OrderedDict[tuple[int, bool, bool], tuple[object, list[dict]]] = OrderedDict()
+_COMPILED_SPECS_CACHE: OrderedDict[tuple[int, int, int, str, bool, str], dict] = OrderedDict()
+_DOCS_OBJECT_CACHE: OrderedDict[tuple[int, bool, str], tuple[object, bool, dict]] = OrderedDict()
+_WRITE_DIR_CACHE: OrderedDict[tuple[int, bool, bool, str], tuple[object, list[dict]]] = OrderedDict()
 
 _SECRET = DEFAULT_SECRET_FIELD_PATTERN
 _NAME_CANDIDATES = (
@@ -454,7 +496,8 @@ class YudaoConventionWritePort:
         ui = getattr(self.goal_data, "_ui", None)
         rel = str(getattr(source, "release", "")) if source is not None else ""
         cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
-        cache_key = (id(docs), id(source), id(ui), rel, cat5_on)
+        mode = get_compiled_writes_mode()
+        cache_key = (id(docs), id(source), id(ui), rel, cat5_on, mode)
         with _CACHE_LOCK:
             cached = _COMPILED_SPECS_CACHE.get(cache_key)
             if cached is not None:
@@ -462,7 +505,7 @@ class YudaoConventionWritePort:
         if cached is not None:
             catalog = cached
         else:
-            catalog = compile_yudao_write_catalog(
+            raw_catalog = compile_yudao_write_catalog(
                 docs=docs,
                 source=source,
                 ui=ui,
@@ -472,6 +515,7 @@ class YudaoConventionWritePort:
                 ui_metadata_fn=_compile_ui_metadata,
                 enable_cat5_master_detail_creates=cat5_on,
             )
+            catalog = _prune_catalog_for_mode(raw_catalog, mode)
             _store_cached_catalog(cache_key, docs, source, catalog)
 
         self._creates = catalog["creates"]
@@ -1181,6 +1225,9 @@ class YudaoConventionWritePort:
             labels = self._enum_labels_for(enum_cls)
             matches = [(k, lbl) for k, lbl in labels.items() if str(lbl).strip() == s_val]
             if not matches:
+                s_fold = _fold_dict_label(s_val)
+                matches = [(k, lbl) for k, lbl in labels.items() if _fold_dict_label(lbl) == s_fold]
+            if not matches:
                 matches = [
                     (k, lbl)
                     for k, lbl in labels.items()
@@ -1215,6 +1262,9 @@ class YudaoConventionWritePort:
             raise BusinessToolRequestError("当前系统字典不可读，无法核验枚举选项。")
         choices = [r for r in rows if isinstance(r, dict) and r.get("dictType") == dict_type]
         exact = [r for r in choices if str(r.get("label") or "").strip() == s_val]
+        if not exact:
+            s_fold = _fold_dict_label(s_val)
+            exact = [r for r in choices if _fold_dict_label(r.get("label")) == s_fold]
         if not exact:
             exact = [
                 r
@@ -2675,14 +2725,31 @@ class YudaoConventionWritePort:
         if not s_val:
             return ()
         tokens: list[str] = []
+
+        def _append_label_variants(lbl_tok: str) -> None:
+            if not lbl_tok:
+                return
+            tokens.append(lbl_tok)
+            folded = _fold_dict_label(lbl_tok)
+            if folded:
+                tokens.append(folded)
+            elided = _ELIDE_ZHI_RE.sub(r"\1", lbl_tok)
+            if elided:
+                tokens.append(elided)
+
         if dict_type.startswith("__java_enum__:"):
             labels = self._enum_labels_for(dict_type.split(":", 1)[1])
             by_label = [(str(k).strip(), str(lbl).strip()) for k, lbl in labels.items() if str(lbl).strip() == s_val]
+            if not by_label:
+                s_fold = _fold_dict_label(s_val)
+                by_label = [(str(k).strip(), str(lbl).strip()) for k, lbl in labels.items() if _fold_dict_label(lbl) == s_fold]
             matches = by_label or [
                 (str(k).strip(), str(lbl).strip()) for k, lbl in labels.items() if str(k).strip() == s_val
             ]
             if len(matches) == 1:
-                tokens.extend(t for t in matches[0] if t)
+                if matches[0][0]:
+                    tokens.append(matches[0][0])
+                _append_label_variants(matches[0][1])
             return tuple(dict.fromkeys(tokens))
         check_label = (
             {"启用": "开启", "正常": "开启", "停用": "关闭", "禁用": "关闭"}.get(s_val, s_val)
@@ -2697,14 +2764,16 @@ class YudaoConventionWritePort:
             choices = [r for r in rows if isinstance(r, dict) and r.get("dictType") == dict_type]
             exact = [r for r in choices if str(r.get("label") or "").strip() == check_label]
             if not exact:
+                chk_fold = _fold_dict_label(check_label)
+                exact = [r for r in choices if _fold_dict_label(r.get("label")) == chk_fold]
+            if not exact:
                 exact = [r for r in choices if str(r.get("value") or "").strip() == s_val]
             if len(exact) == 1:
                 val_tok = str(exact[0].get("value") or "").strip()
                 lbl_tok = str(exact[0].get("label") or "").strip()
                 if val_tok:
                     tokens.append(val_tok)
-                if lbl_tok:
-                    tokens.append(lbl_tok)
+                _append_label_variants(lbl_tok)
         return tuple(dict.fromkeys(tokens))
 
     def reference_provenance_variants(self, f_spec: ConventionFieldSpec, raw_token: str) -> tuple[str, ...]:
@@ -2984,7 +3053,7 @@ class YudaoConventionWritePort:
         return results
 
     def write_route_capability(self) -> WriteRouteCapability:
-        return YUDAO_WRITE_ROUTE_CAPABILITY
+        return get_yudao_write_route_capability()
 
 
 def _empty_compiled_catalog() -> dict:
@@ -3000,20 +3069,111 @@ def _empty_compiled_catalog() -> dict:
     }
 
 
-def _store_cached_catalog(cache_key: tuple[int, int, int, str, bool], docs: dict, source, catalog: dict) -> None:
+def _has_unbound_required_fk_create(spec: CompiledCreateSpec) -> bool:
+    default_fields, _ = _valid_create_default_fields(spec)
+    for f in spec.fields:
+        if f.required and f.name not in spec.server_computed_fields and f.name not in default_fields:
+            if _UNBOUND_FK_FIELD_RE.search(f.name) and not f.reference_entity:
+                return True
+    return False
+
+
+def _has_unbound_required_fk_update(spec: ConventionUpdateSpec) -> bool:
+    for f in spec.fields:
+        if f.name == spec.id_field:
+            continue
+        if f.required and _UNBOUND_FK_FIELD_RE.search(f.name) and not f.reference_entity:
+            return True
+    return False
+
+
+def _prune_catalog_for_mode(catalog: dict, mode: str) -> dict:
+    if mode == "full":
+        return catalog
+    if mode == "skills_only":
+        return {
+            **_empty_compiled_catalog(),
+            "excluded_create_reasons": dict(catalog.get("excluded_create_reasons") or {}),
+            "immutable_fields": dict(catalog.get("immutable_fields") or {}),
+            "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
+        }
+    if mode == "skills_plus_light":
+        clean_statuses = {
+            ent: spec
+            for ent, spec in (catalog.get("statuses") or {}).items()
+            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+        }
+        clean_relations = {
+            ent: rels
+            for ent, rels in (catalog.get("relations") or {}).items()
+            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+        }
+        return {
+            "creates": {},
+            "excluded_create_reasons": dict(catalog.get("excluded_create_reasons") or {}),
+            "updates": {},
+            "aggregates": {},
+            "statuses": clean_statuses,
+            "relations": clean_relations,
+            "immutable_fields": dict(catalog.get("immutable_fields") or {}),
+            "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
+        }
+    if mode == "clean_flat":
+        aggregates_raw = catalog.get("aggregates") or {}
+        clean_creates = {
+            ent: spec
+            for ent, spec in (catalog.get("creates") or {}).items()
+            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+            and not spec.collections
+            and not spec.side_effects
+            and not _has_unbound_required_fk_create(spec)
+        }
+        clean_updates = {
+            ent: spec
+            for ent, spec in (catalog.get("updates") or {}).items()
+            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+            and ent not in aggregates_raw
+            and not getattr(spec, "side_effects", ())
+            and not _has_unbound_required_fk_update(spec)
+        }
+        clean_statuses = {
+            ent: spec
+            for ent, spec in (catalog.get("statuses") or {}).items()
+            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+        }
+        clean_relations = {
+            ent: rels
+            for ent, rels in (catalog.get("relations") or {}).items()
+            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+        }
+        return {
+            "creates": clean_creates,
+            "excluded_create_reasons": dict(catalog.get("excluded_create_reasons") or {}),
+            "updates": clean_updates,
+            "aggregates": {},
+            "statuses": clean_statuses,
+            "relations": clean_relations,
+            "immutable_fields": dict(catalog.get("immutable_fields") or {}),
+            "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
+        }
+    raise ValueError(f"unsupported compiled writes mode: {mode!r}")
+
+
+def _store_cached_catalog(cache_key: tuple[int, int, int, str, bool, str], docs: dict, source, catalog: dict) -> None:
     has_rich = source is not None
-    cat5_on = bool(cache_key[-1])
-    doc_key = (id(docs), cat5_on)
+    cat5_on = bool(cache_key[-2])
+    mode = str(cache_key[-1])
+    doc_key = (id(docs), cat5_on, mode)
     with _CACHE_LOCK:
         _COMPILED_SPECS_CACHE[cache_key] = catalog
         _COMPILED_SPECS_CACHE.move_to_end(cache_key)
-        while len(_COMPILED_SPECS_CACHE) > 8:
+        while len(_COMPILED_SPECS_CACHE) > 12:
             _COMPILED_SPECS_CACHE.popitem(last=False)
         existing = _DOCS_OBJECT_CACHE.get(doc_key)
         if existing is None or has_rich or not existing[1]:
             _DOCS_OBJECT_CACHE[doc_key] = (docs, has_rich, catalog)
             _DOCS_OBJECT_CACHE.move_to_end(doc_key)
-            while len(_DOCS_OBJECT_CACHE) > 8:
+            while len(_DOCS_OBJECT_CACHE) > 12:
                 _DOCS_OBJECT_CACHE.popitem(last=False)
 
 
@@ -3023,18 +3183,19 @@ def warm_yudao_write_catalog(*, docs: dict, source, ui=None) -> None:
         return
     rel = str(getattr(source, "release", "")) if source is not None else ""
     cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
-    cache_key = (id(docs), id(source), id(ui), rel, cat5_on)
+    mode = get_compiled_writes_mode()
+    cache_key = (id(docs), id(source), id(ui), rel, cat5_on, mode)
     with _CACHE_LOCK:
         if cache_key in _COMPILED_SPECS_CACHE:
             _COMPILED_SPECS_CACHE.move_to_end(cache_key)
-            has_dir = (id(docs), bool(source is not None), cat5_on) in _WRITE_DIR_CACHE
+            has_dir = (id(docs), bool(source is not None), cat5_on, mode) in _WRITE_DIR_CACHE
             if has_dir:
                 return
     with _COMPILE_SINGLEFLIGHT_LOCK:
         with _CACHE_LOCK:
             cached = _COMPILED_SPECS_CACHE.get(cache_key)
         if cached is None:
-            catalog = compile_yudao_write_catalog(
+            raw_catalog = compile_yudao_write_catalog(
                 docs=docs,
                 source=source,
                 ui=ui,
@@ -3044,6 +3205,7 @@ def warm_yudao_write_catalog(*, docs: dict, source, ui=None) -> None:
                 ui_metadata_fn=_compile_ui_metadata,
                 enable_cat5_master_detail_creates=cat5_on,
             )
+            catalog = _prune_catalog_for_mode(raw_catalog, mode)
             _store_cached_catalog(cache_key, docs, source, catalog)
         build_yudao_write_directory(docs=docs, source=source, ui=ui)
 
@@ -3051,7 +3213,8 @@ def warm_yudao_write_catalog(*, docs: dict, source, ui=None) -> None:
 def get_yudao_write_catalog(*, docs: dict | None = None, source=None, ui=None) -> dict:
     """Return the pre-warmed (or lazily compiled) Yudao write catalog."""
     cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
-    doc_key = (id(docs), cat5_on) if isinstance(docs, dict) else None
+    mode = get_compiled_writes_mode()
+    doc_key = (id(docs), cat5_on, mode) if isinstance(docs, dict) else None
     with _CACHE_LOCK:
         if doc_key is not None:
             entry = _DOCS_OBJECT_CACHE.get(doc_key)
@@ -3060,7 +3223,7 @@ def get_yudao_write_catalog(*, docs: dict | None = None, source=None, ui=None) -
                 return entry[2]
         elif _COMPILED_SPECS_CACHE:
             for ck in reversed(_COMPILED_SPECS_CACHE):
-                if ck[-1] is cat5_on:
+                if ck[-2] is cat5_on and ck[-1] == mode:
                     return _COMPILED_SPECS_CACHE[ck]
     if isinstance(docs, dict) and docs.get("paths"):
         warm_yudao_write_catalog(docs=docs, source=source, ui=ui)
@@ -3166,24 +3329,25 @@ def _format_create_collections(spec: CompiledCreateSpec) -> tuple[list[str], lis
 def build_yudao_write_directory(*, docs: dict | None = None, source=None, ui=None) -> list[dict]:
     """Programmatically assemble all Yudao write tools and compiled entities from source/OpenAPI."""
     cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
+    mode = get_compiled_writes_mode()
     has_rich = source is not None
     with _CACHE_LOCK:
         if isinstance(docs, dict):
-            dir_key = (id(docs), has_rich, cat5_on)
+            dir_key = (id(docs), has_rich, cat5_on, mode)
             hit = _WRITE_DIR_CACHE.get(dir_key)
             if hit is not None and hit[0] is docs:
                 _WRITE_DIR_CACHE.move_to_end(dir_key)
                 return list(hit[1])
             if not has_rich:
-                rich_hit = _WRITE_DIR_CACHE.get((id(docs), True, cat5_on))
+                rich_hit = _WRITE_DIR_CACHE.get((id(docs), True, cat5_on, mode))
                 if rich_hit is not None and rich_hit[0] is docs:
                     return list(rich_hit[1])
         elif _WRITE_DIR_CACHE:
             for dkey in reversed(_WRITE_DIR_CACHE):
-                if dkey[2] is cat5_on:
+                if dkey[2] is cat5_on and dkey[3] == mode:
                     return list(_WRITE_DIR_CACHE[dkey][1])
             for dkey in reversed(_DOCS_OBJECT_CACHE):
-                if dkey[1] is cat5_on:
+                if dkey[1] is cat5_on and dkey[2] == mode:
                     docs = _DOCS_OBJECT_CACHE[dkey][0]
                     break
     entries: list[dict] = []
@@ -3373,29 +3537,43 @@ def build_yudao_write_directory(*, docs: dict | None = None, source=None, ui=Non
             "relations": [],
         })
     if isinstance(docs, dict) and docs.get("paths"):
-        dir_key = (id(docs), bool(source is not None), cat5_on)
+        dir_key = (id(docs), bool(source is not None), cat5_on, mode)
         with _CACHE_LOCK:
             _WRITE_DIR_CACHE[dir_key] = (docs, list(entries))
             _WRITE_DIR_CACHE.move_to_end(dir_key)
-            while len(_WRITE_DIR_CACHE) > 8:
+            while len(_WRITE_DIR_CACHE) > 12:
                 _WRITE_DIR_CACHE.popitem(last=False)
     return entries
 
 
 def yudao_convention_tools(client, goal_data):
+    mode = get_compiled_writes_mode()
+    if mode == "skills_only":
+        return ()
     port = YudaoConventionWritePort(client, goal_data)
+    include = (
+        frozenset({"toggle_record_status", "assign_record_relations"})
+        if mode == "skills_plus_light"
+        else None
+    )
     return compiled_write_tool_definitions(
         port,
         scope="yudao.write",
         entity_example="crm/receivable、hrm/employee、promotion/coupon-template、erp/purchase-order、fms/voucher、product/spu",
+        include_tools=include,
     )
 
 
 __all__ = [
+    "COMPILED_WRITES_MODES",
+    "YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY",
+    "YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY",
     "YUDAO_WRITE_ROUTE_CAPABILITY",
     "YudaoConventionWritePort",
     "build_yudao_write_directory",
+    "get_compiled_writes_mode",
     "get_yudao_write_catalog",
+    "get_yudao_write_route_capability",
     "warm_yudao_write_catalog",
     "yudao_convention_tools",
 ]

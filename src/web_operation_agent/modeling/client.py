@@ -690,7 +690,16 @@ class ChatModel(_ConcreteChatProvider):
         selected = dict(self.options)
         if options:
             selected.update({k: v for k, v in options.items() if k not in _RESERVED_BODY})
-        body.update(request_options(self.model, self.base, selected))
+        ropts = request_options(self.model, self.base, selected)
+        body.update(ropts)
+        if self.model.startswith("gpt-") and "reasoning_effort" in ropts:
+            body.pop("temperature", None)
+            if max_tokens is None:
+                body["max_tokens"] = max(effective_max_tokens, 8192)
+            body["messages"] = [
+                {k: v for k, v in m.items() if k != "reasoning_content"}
+                for m in messages
+            ]
         if tools:
             body["tools"] = tools
             body["tool_choice"] = tool_choice

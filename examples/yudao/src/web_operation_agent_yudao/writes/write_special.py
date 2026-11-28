@@ -495,7 +495,9 @@ def special_tools(client, goal_data, handler_factory, *, dictionary_rows=None):
             "发布 OA 公告并建立发布时的原生下属接收关系；不额外发送站内信，不支持固定收件名单。",
             json.dumps(object_schema(fields, required)), "write", "yudao.write", ToolOperation(entity.replace("/", "_").replace("-", "_"), "create"),
             NativeSpecialHandler(handler_factory(client, name, goal_data)), reference_inputs=references,
-            literal_inputs=literals, input_fields=tuple((k, entity, {"owner": "ownerUserId", "contract": "contractId"}.get(k, k)) for k in fields),
+            literal_inputs=literals,
+            composable_literal_inputs=("title",) if name == "oa_announcement_create" else (),
+            input_fields=tuple((k, entity, {"owner": "ownerUserId", "contract": "contractId"}.get(k, k)) for k in fields),
             effect_contract=SpecialEffects(name), scope_entities=scopes))
     from .write_status_ops import status_tools
     definitions.extend(status_tools(client, goal_data, handler_factory))
