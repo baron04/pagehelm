@@ -4605,6 +4605,24 @@ class YudaoConventionWritesTests(unittest.TestCase):
         self.assertEqual(prep.args["after_ids"], [302])
         self.assertTrue(any(c == {"projectId": 10, "type": 2} for c in client.status_list_calls))
 
+        # 5. ISO-8601 'T' separator, missing seconds, .000, and midnight date normalization
+        ts_field = ConventionFieldSpec(name="startTime", kind="integer", label="开始时间", date_kind="epoch_ms")
+        dt_field = ConventionFieldSpec(name="planDate", kind="string", label="计划日期", date_kind="date")
+        date_spec = ConventionUpdateSpec(entity="demo/rule", label="编码规则", fields=(ts_field, dt_field))
+        for variant in ("2026-10-25T14:30:00", "2026-10-25T14:30", "2026-10-25 14:30", "2026-10-25 14:30:00.000"):
+            ms_val, _, disp_val, _ = port.encode_field(date_spec, ts_field, variant, {})
+            self.assertEqual(disp_val, "2026-10-25 14:30:00")
+            self.assertIsInstance(ms_val, int)
+        for d_variant in ("2026-10-25", "2026-10-25 00:00:00", "2026-10-25T00:00"):
+            d_val, _, d_disp, _ = port.encode_field(date_spec, dt_field, d_variant, {})
+            self.assertEqual((d_val, d_disp), ("2026-10-25", "2026-10-25"))
+        with self.assertRaises(BusinessToolRequestError):
+            port.encode_field(date_spec, dt_field, "2026-10-25T14:30:00", {})
+        from web_operation_agent.business.convention_writes import ValidationRuleSpec, evaluate_validation_rules
+        order_rule = (ValidationRuleSpec(kind="date_order", fields=("s", "e"), message="起止顺序错误"),)
+        self.assertEqual(evaluate_validation_rules(order_rule, {"s": "2026-10-25T09:00", "e": "2026-10-25 18:00:00"}), [])
+        self.assertEqual(len(evaluate_validation_rules(order_rule, {"s": "2026-10-25T19:00", "e": "2026-10-25 18:00:00"})), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

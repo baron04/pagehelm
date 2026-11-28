@@ -46,8 +46,29 @@ class WriteIntentTests(unittest.TestCase):
             "按新增日期排序": "neutral",
             "这些已审核订单里还没入库的多少": "neutral",
             "已经审批的申请有多少": "neutral",
+            "帮我查下2026年10月待审核和已审核的记账凭证共有多少张，借方发生额合计多少？": "neutral",
+            "查一下未审核和已关闭的采购单数量": "neutral",
+            "统计待审批和免审核的报销单金额": "neutral",
+            "待提交的费用报销单有几张？": "neutral",
+            "查一下2026年10月审核通过的记账凭证有哪些，审核人是谁？": "neutral",
+            "查询审批通过、审批拒绝和审批中的报销单各有几条？": "neutral",
+            "查一下提交人为张三的已提交和未提交报销单数量": "neutral",
+            "查询所有已分配和未分配的线索各有多少条": "neutral",
+            "统计已领取的优惠券和未领取的优惠券数量": "neutral",
+            "查一下已删除或已关闭的合同有哪些？": "neutral",
+            "查一下停用原因和关闭时间是什么": "neutral",
+            "列出所有审核不通过或已驳回的入库单": "neutral",
+            "查询2026年10月待审批的请假单，审批流节点是什么": "neutral",
+            "统计一下CRM合同里，审批状态为审核通过的合同数量。": "neutral",
             "创建一个用户": "save",
             "审核这些订单": "save",
+            "把该账号关闭": "save",
+            "把订单1001审批通过": "save",
+            "能帮我把订单1001审批通过吗？": "save",
+            "删除客户星河": "save",
+            "分配线索给张三": "save",
+            "领取公海客户星河": "save",
+            "帮我提交这张报销单": "save",
         }
         for request, expected in examples.items():
             with self.subTest(request=request):
@@ -92,7 +113,17 @@ class WriteIntentTests(unittest.TestCase):
             "在用户列表筛选财务部门，再统计人数": True,
         }
         for request, expected in cases.items():
-            with self.subTest(request=request), patch.object(parent, "_tools", return_value=[]):
+            with self.subTest(request=request, verify=False), patch.object(parent, "_tools", return_value=[]):
+                executor.verify = False
+                executor.turn_context = SlimTurnContext(
+                    current_request=request,
+                    write_intent=classify_write_intent(request),
+                )
+                turn = {"writes": None, "query_answers": {"read_1": object()}}
+                executor._tools(turn)
+                self.assertFalse(bool(turn.get("review_completion")))
+            with self.subTest(request=request, verify=True), patch.object(parent, "_tools", return_value=[]):
+                executor.verify = True
                 executor.turn_context = SlimTurnContext(
                     current_request=request,
                     write_intent=classify_write_intent(request),

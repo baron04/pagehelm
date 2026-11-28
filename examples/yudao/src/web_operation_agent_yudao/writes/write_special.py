@@ -21,7 +21,7 @@ from web_operation_agent.business.write_pipeline import (
     side_effect_detail,
 )
 from .write_definitions import object_schema, text, USER_RELATION, RECORD_OPERATIONS
-from .write_inputs import encode, epoch, recheck_choices
+from .write_inputs import encode, epoch, normalize_local_datetime, recheck_choices
 from .write_relations import resolve_relation, recheck_relation
 
 
@@ -62,6 +62,11 @@ class SpecialEffects:
             return RequestedEffect("crm/customer", "state_change", "crm/customer", inputs["target"], canonical(values))
         if self.operation == "crm_receivable_plan_create":
             values = {{"contract": "contractId", "owner": "ownerUserId"}.get(k, k): v for k, v in inputs.items()}
+            if isinstance(values.get("returnTime"), str):
+                try:
+                    values["returnTime"] = normalize_local_datetime(values["returnTime"])
+                except BusinessToolRequestError:
+                    pass
             return RequestedEffect("crm/receivable-plan", "create", values_json=canonical(values))
         if self.operation == "oa_announcement_create":
             return RequestedEffect("oa/announcement", "create", values_json=canonical(inputs))
@@ -174,14 +179,15 @@ class NativeSpecialHandler:
         body, details, choices = encode(self.client, self.goal_data,
             {k: v for k, v in inputs.items() if k not in {"owner", "contract"}},
             dictionaries=SPECIAL_DICTIONARIES[self.operation])
-        body["returnTime"] = epoch(inputs["returnTime"], self.goal_data)
+        normalized_return_time = normalize_local_datetime(inputs["returnTime"])
+        body["returnTime"] = epoch(normalized_return_time, self.goal_data)
         body.update(contractId=contract["id"], ownerUserId=owner["id"])
         plans = self._plans(contract)
         expected = {"customerId": contract["customerId"], "period": max((r["period"] for r in plans), default=0) + 1}
         if "remindDays" in inputs:
             zone = getattr(self.goal_data, "time_zone", "Asia/Shanghai")
             zone = zone() if callable(zone) else zone
-            date = datetime.strptime(inputs["returnTime"], "%Y-%m-%d %H:%M:%S")
+            date = datetime.strptime(normalized_return_time, "%Y-%m-%d %H:%M:%S")
             expected["remindTime"] = int((date - timedelta(days=inputs["remindDays"])).replace(tzinfo=ZoneInfo(zone)).timestamp() * 1000)
         details += [derived_detail("合同", inputs["contract"]),
             derived_detail("负责人", inputs["owner"]),
@@ -189,7 +195,9 @@ class NativeSpecialHandler:
             side_effect_detail("数据权限", "为指定负责人建立回款计划 OWNER 权限；不创建实际回款。")]
         declared = SpecialEffects(self.operation).project_inputs(inputs)
         values = self._decode(body, declared.values, choices)
-        values["contractId"], values["ownerUserId"], values["returnTime"] = inputs["contract"], inputs["owner"], inputs["returnTime"]
+        values["contractId"], values["ownerUserId"], values["returnTime"] = (
+            inputs["contract"], inputs["owner"], normalized_return_time
+        )
         return {"entity": "crm/receivable-plan", "body": body, "params": {}, "expected": expected,
             "relations": [owner, {"entity": "crm/contract", "id": contract["id"], "name": contract["name"], "customerId": contract["customerId"]}],
             "contract": contract, "plans": plans, "choices": choices}, details, ["record", "plan_derivation", "owner_permission"], expected, values
@@ -245,7 +253,8 @@ class NativeSpecialHandler:
             targets = [inputs.get("title", inputs.get("contract", ""))]
         for field, value in inputs.items():
             if field != "target" and not any(d.label == field for d in details):
-                details.append(body_detail(field, str(value)) if field == "content" else create_detail(field, str(value)))
+                shown = values.get("returnTime", value) if (self.operation == "crm_receivable_plan_create" and field == "returnTime") else value
+                details.append(body_detail(field, str(shown)) if field == "content" else create_detail(field, str(shown)))
         private.update(actor=str(actor["id"]), operation=self.operation)
         declared = SpecialEffects(self.operation).project_inputs(inputs)
         change = RequestedEffect(declared.entity, declared.action, declared.target_entity, declared.target, canonical(values))
@@ -457,7 +466,7 @@ def special_tools(client, goal_data, handler_factory, *, dictionary_rows=None):
         ("crm_receivable_plan_create", "crm/receivable-plan", {
             "contract": text(500, description="已有 CRM 合同确切名称或核实的完整候选引用。"),
             "owner": text(500, description="计划负责人当前名称或含部门显示名称。"),
-            "returnTime": text(19, description="应用时区的计划回款时间 YYYY-MM-DD HH:MM:SS。"),
+            "returnTime": text(25, description="应用时区的计划回款时间 YYYY-MM-DD HH:MM:SS。"),
             "price": {"type": "number", "minimum": 0, "description": "计划回款金额，元。"},
             "returnType": text(100, description="当前回款方式字典标签。"),
             "remindDays": {"type": "integer", "minimum": 0, "maximum": 36500}, "remark": text()},

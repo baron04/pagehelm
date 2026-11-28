@@ -34,6 +34,12 @@ _DRAFT_STATUS_SUFFIX = re.compile(r"状态|[)）、，,]")
 _IN_FORM_EDIT = re.compile(r"(?:在|打开).{0,40}?(?:编辑|修改)?表单(?:里|中|内)?.{0,80}?(?:改|填|调|设)")
 _EXPLICIT_SAVE = re.compile(r"提交|保存")
 _FORM_QUESTION = re.compile(r"^(?:怎么|如何|怎样|能否|能不能|是否|为什么)|[？?]$")
+_READ_QUERY_CUE = re.compile(
+    r"^(?:查|查询|查一下|查下|查看|统计|列出|汇总|核对|看下|看一下|看看)|[?？]$|有哪些|有多少|有几|是多少|是谁|是什么|各有几"
+)
+_APPROVE_NOUN_SUFFIX = re.compile(
+    r"通过(?:的|状态|时间|日期|人|率|数|量|单据|记录|凭证|合同|订单|申请|报销|流程|且|和|与|、|，|,)"
+)
 
 
 @dataclass(frozen=True)
@@ -70,12 +76,25 @@ def classify_write_intent(text: str, *, prior_draft: bool = False) -> WriteInten
                     prefix.endswith(("已", "已经", "可以", "能否"))
                     or re.match(r"(?:后|过|了?(?:吗|么))", suffix))
                 or match.group() in {"提交", "保存"} and (
-                    prefix.endswith(("已", "未", "没"))
-                    or re.match(r"(?:的|状态|了?(?:几|多少|哪些))", suffix))
+                    prefix.endswith(("已", "未", "没", "待"))
+                    or re.match(r"(?:的|状态|人|时间|日期|后|了?(?:几|多少|哪些))", suffix))
                 or match.group() in {"新建", "新增", "创建"} and (
                     prefix.endswith("打开") or re.match(r"时间|日期|了?(?:几|多少|哪些|什么)", suffix))
-                or match.group() in {"审核", "审批", "关闭", "启用", "停用"}
-                   and (prefix.endswith(("已", "已经", "未", "尚未")) or re.match(r"(?:的|状态|中|[（(]草稿[)）]|了?吗|了?么|了吗|吗|么)", suffix))):
+                or match.group() in {"删除", "分配", "领取"} and (
+                    prefix.endswith(("已", "已经", "未", "尚未", "待"))
+                    or re.match(r"(?:的|状态|人|时间|日期|记录|了?(?:几|多少|哪些))", suffix))
+                or match.group() in {"关闭", "启用", "停用"} and (
+                    prefix.endswith(("已", "已经", "未", "尚未", "待", "免"))
+                    or re.match(r"(?:的|状态|中|原因|时间|日期|后|[（(]草稿[)）]|了?吗|了?么|了吗|吗|么)", suffix))
+                or match.group() in {"审核", "审批"} and (
+                    prefix.endswith(("已", "已经", "未", "尚未", "待", "免"))
+                    or re.match(
+                        r"(?:的|状态|中|人|员|时间|日期|流|流程|节点|结果|记录|意见|后|不通过|拒绝|驳回|[（(]草稿[)）]|了?吗|了?么|了吗|吗|么)",
+                        suffix,
+                    )
+                    or _APPROVE_NOUN_SUFFIX.match(suffix)
+                    or (suffix.startswith("通过") and _READ_QUERY_CUE.search(compact)
+                        and not re.search(r"把|将|帮我?|替我?|请给我?|予以", compact[:match.start()])))):
             continue
         return WriteIntent("save", match.group())
     return WriteIntent("neutral")

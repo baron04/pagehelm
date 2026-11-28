@@ -155,7 +155,8 @@ class TurnTablesTest(unittest.TestCase):
         self.assertFalse(executor._completion_proved(state, "goto", {"answer": "已打开"}, result))
         feedback = executor._tool_feedback(state, turn, "goto", result, result.feedback)
         reference = next(iter(turn["page_delivery_receipts"]))
-        self.assertIn(reference, feedback)
+        self.assertEqual(feedback, "已打开")
+        self.assertNotIn(reference, feedback)
         # A current page receipt is sufficient; a separate API read is optional.
         args = {"answer": "已打开", "items": [
             {"item": "用户页", "kind": "page", "status": "delivered",
@@ -188,6 +189,106 @@ class TurnTablesTest(unittest.TestCase):
         self.assertEqual(executor._finish_feedback(state, turn, args).code, "delivery_page_handoff")
         args["answer"] = "已打开"
         self.assertEqual(executor._finish_feedback(state, turn, args), "")
+        # Without explicit items, server-side deterministic checks still catch stale handoff & leaked credentials.
+        self.assertEqual(
+            executor._finish_feedback(state, turn, {"status": "done", "answer": "表单已填好并标出提交按钮。"}).code,
+            "delivery_page_handoff",
+        )
+        self.assertEqual(
+            executor._finish_feedback(state, turn, {"status": "done", "answer": "password=very-secret-value"}).code,
+            "delivery_sensitive",
+        )
+        # P0 #1: mixed page + API read wipes self._tool_receipts, but turn["page_action_completed"] preserves page proof.
+        from web_operation_agent_yudao.writes.write_intent import classify_write_intent
+        mixed_obs = SimpleNamespace(url="https://synthetic.invalid/crm/customer", page_route="/crm/customer", elements=[],
+            to_json=lambda: {"url": "https://synthetic.invalid/crm/customer", "epoch": 5, "content": "List", "elements": []})
+        mixed_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text="打开客户列表并统计总数"))
+        executor._tool_receipts = [SimpleNamespace(action="goto", ok=True, observation=mixed_obs, command_id="g1")]
+        mixed_turn = {}
+        executor._tool_feedback(mixed_state, mixed_turn, "goto", LoopToolResult("已打开", kind="page"), "已打开")
+        executor._tool_receipts = []  # wiped by subsequent call_api/sql
+        executor._tool_feedback(mixed_state, mixed_turn, "call_api", LoopToolResult("total=2", kind="read"), "total=2")
+        self.assertEqual(executor._finish_feedback(mixed_state, mixed_turn, {"status": "done", "answer": "已打开并共 2 条。"}), "")
+        # P0 #2: fabricated write completion without items is caught; already-satisfied and read queries pass.
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent("把林舟的职位改为总监"),
+        )
+        write_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text="把林舟的职位改为总监"))
+        self.assertEqual(
+            executor._finish_feedback(write_state, {}, {"status": "done", "answer": "已为您将林舟的职位改为总监。"}).code,
+            "delivery_write_unverified",
+        )
+        self.assertEqual(
+            executor._finish_feedback(write_state, {}, {"status": "done", "answer": "林舟当前职位已是总监，无需修改。"}),
+            "",
+        )
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent("查一下今年添加的供应商有哪些"),
+        )
+        read_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text="查一下今年添加的供应商有哪些"))
+        self.assertEqual(
+            executor._finish_feedback(read_state, {"read_tables_used": True}, {"status": "done", "answer": "共有 2 家供应商。"}),
+            "",
+        )
+        # Pure query with status words ("待审核/已审核") in Markdown table or counts must never trip delivery_write_unverified.
+        voucher_q = "帮我查下2026年10月待审核和已审核的记账凭证共有多少张，借方发生额合计多少？"
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent(voucher_q),
+        )
+        voucher_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=voucher_q))
+        voucher_ans = "| 状态 | 张数 | 借方合计 |\n|---|---|---|\n| **待审核** | 3 | 12500.00 |\n| **已审核** | 0 | 0.00 |\n\n待审核 3 张，已审核（0张）。"
+        self.assertEqual(
+            executor._finish_feedback(voucher_state, {"read_tables_used": True}, {"status": "done", "answer": voucher_ans}),
+            "",
+        )
+        # Question about update timestamp with "更新" must not be misclassified as an unexecuted write,
+        # while polite/mixed real write prompts still trigger delivery_write_unverified.
+        ts_q = "查询合同A的更新时间是什么，目前是否已审批？"
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent(ts_q),
+        )
+        ts_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=ts_q))
+        self.assertEqual(
+            executor._finish_feedback(ts_state, {"read_tables_used": True, "writes": object()}, {"status": "done", "answer": "更新时间为 2026-10-20，当前已审批通过。"}),
+            "",
+        )
+        polite_w = "能帮我新增一个客户叫星河科技吗？"
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent(polite_w),
+        )
+        polite_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=polite_w))
+        self.assertEqual(
+            executor._finish_feedback(polite_state, {}, {"status": "done", "answer": "已新建客户星河科技。"}).code,
+            "delivery_write_unverified",
+        )
+        # Status-report read answers must not trip _WRITE_CLAIMED or _WRITE_UNEXECUTED.
+        for read_q, read_ans in (
+            ("查询审批通过的合同详情", "当前状态为已审批通过，审批人张三。"),
+            ("统计已关闭订单和已停用账号", "共查到已关闭订单 2 条，已停用账号 1 个。"),
+            ("查一下未提交和尚未审核的报销单", "2026年10月有 3 张未提交、2 张尚未审核。"),
+        ):
+            executor.turn_context = SlimTurnContext(
+                turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+                write_intent=classify_write_intent(read_q),
+            )
+            st = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=read_q))
+            self.assertEqual(executor._finish_feedback(st, {"read_tables_used": True}, {"status": "done", "answer": read_ans}), "")
+        for real_w, fake_ans in (
+            ("帮我审批通过这张单据", "已为您审批通过该单据。"),
+            ("关闭秒杀活动A", "已关闭秒杀活动A。"),
+            ("帮我提交这张报销单", "尚未执行写入。"),
+        ):
+            executor.turn_context = SlimTurnContext(
+                turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+                write_intent=classify_write_intent(real_w),
+            )
+            st = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=real_w))
+            self.assertEqual(executor._finish_feedback(st, {}, {"status": "done", "answer": fake_ans}).code, "delivery_write_unverified")
 
     def test_unobserved_page_result_cannot_issue_a_page_state_receipt(self):
         from web_operation_agent.execution.model_loop_contracts import LoopToolResult

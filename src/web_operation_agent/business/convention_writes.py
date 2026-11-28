@@ -486,7 +486,7 @@ def _sortable_date_value(val: object) -> tuple[int, int | str] | None:
     if isinstance(val, (int, float)):
         return (0, int(val))
     if isinstance(val, str):
-        cleaned = val.strip()
+        cleaned = re.sub(r"\.0+$", "", re.sub(r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2})", r"\1 \2", val.strip()))
         if not cleaned:
             return None
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):

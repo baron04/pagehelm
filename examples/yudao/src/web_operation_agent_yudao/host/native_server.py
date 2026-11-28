@@ -170,8 +170,6 @@ class YudaoHostConfig:
     #: permit that releases exactly the requests the approved card shows. Needs the
     #: read-only-window profile and its guard; typed Skill writes stay as they are.
     native_submit: bool = False
-    #: Optional component-backed query/location batches; ordinary form boundaries remain.
-    location_bindings: bool = False
     #: Whether a loaded Skill's text reaches the slim turn's model. Off only to measure
     #: what that text changes; the operations and every check on a write are the same.
     slim_skill_knowledge: bool = True
@@ -215,12 +213,8 @@ class YudaoHostConfig:
             raise ValueError("native writes must be explicitly enabled")
         if type(self.native_write_preparation) is not bool:
             raise ValueError("native_write_preparation must be explicit")
-        if self.native_write_preparation and (self.native_writes or self.location_bindings):
-            raise ValueError("preparation requires disabled native writes and bindings")
-        if type(self.location_bindings) is not bool:
-            raise ValueError("location_bindings must be explicit")
-        if self.location_bindings and self.native_writes:
-            raise ValueError("location bindings do not enable business writes")
+        if self.native_write_preparation and self.native_writes:
+            raise ValueError("preparation requires disabled native writes")
         if type(self.native_submit) is not bool:
             raise ValueError("native_submit must be explicit")
         if self.native_writes and self.native_page_admission == "read-only-window":
@@ -812,7 +806,6 @@ class YudaoHost:
                 **common, config=replace(turn_config, step_budget=MODEL_STEPS),
                 goal_port=model_goal, draft_steps=draft_steps,
                 mutation_prefill=mutation_prefill,
-                location_bindings=self.config.location_bindings,
                 native_submit=native_submit, page_reads=submit_port.recent_reads,
                 disabled_page_actions=frozenset({"submit", "back", "apply_facet"}),
                 knowledge=ActorKnowledge(app.client, self._load_api_docs, self._fenced,
@@ -874,8 +867,7 @@ class YudaoHost:
 
         session = self.server.create_session(
             allowed_origin=bound.descriptor.origin,
-            page_controller_module=bound.descriptor.page_controller_module + (
-                "?bindings=1" if self.config.location_bindings else ""),
+            page_controller_module=bound.descriptor.page_controller_module,
             runner_factory=runner_factory, session_id=session_id,
             navigation_mode=bound.descriptor.navigation_mode,
             page_write_guard=bound.descriptor.page_write_guard,
@@ -1153,8 +1145,6 @@ def main(argv=None) -> int:
     ap.add_argument("--native-filter-semantics", type=Path,
                     help="optional release-bound query parameter semantics compiled from the server source")
     ap.add_argument("--native-guard-port", type=int, default=48093)
-    ap.add_argument("--location-bindings", action="store_true",
-                    help="enable component-backed location batches, excluding business form entry")
     ap.add_argument("--native-write-preparation", action="store_true",
                     help="offer existing preparation tools; mutation dispatch remains disabled")
     ap.add_argument("--native-submit", action="store_true",
@@ -1200,7 +1190,6 @@ def main(argv=None) -> int:
         or a.native_read_policy is None
         or not native_edit_prefill
         or a.native_write_preparation
-        or a.location_bindings
         or a.native_page_admission != "read-only-window"
     )
     has_env_config = any(
@@ -1274,7 +1263,6 @@ def main(argv=None) -> int:
             native_writes=native_writes,
             native_write_preparation=native_write_preparation,
             native_submit=native_submit,
-            location_bindings=a.location_bindings,
             max_sessions=int(toml_overrides.get("max_sessions", a.max_sessions)),
             daily_allowance_cny=float(toml_overrides.get("daily_allowance_cny", a.daily_allowance_cny)),
             daily_total_cap_cny=(

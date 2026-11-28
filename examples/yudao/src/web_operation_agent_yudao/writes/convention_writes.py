@@ -1139,6 +1139,8 @@ class YudaoConventionWritePort:
 
     def _parse_epoch_ms(self, raw_text: str, *, shown_label: str) -> tuple[int, str]:
         s_val = raw_text.strip()
+        s_val = re.sub(r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2})", r"\1 \2", s_val)
+        s_val = re.sub(r"\.0+$", "", s_val)
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s_val):
             s_val = s_val + " 00:00:00"
         elif re.fullmatch(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}", s_val):
@@ -1908,6 +1910,7 @@ class YudaoConventionWritePort:
 
         if field.date_kind == "date":
             s_val = str(raw_value).strip()
+            s_val = re.sub(r"[Tt\s]+00:00(?::00(?:\.0+)?)?$", "", s_val)
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s_val):
                 raise BusinessToolRequestError(f"字段「{shown_label}」日期格式须为 YYYY-MM-DD。")
             try:

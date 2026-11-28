@@ -100,7 +100,7 @@ profile = build_declarative_profile(adapter, goal_port, enable_sql=True, time_zo
 
 如果后台存在跨模块同名术语或检索返回多条同账号同名记录：
 
-- 在 `domain_playbooks/*.md` 中编写简明口径定义，供模型通过 `load_domain_guide` 按需读取。
+- 通过 `switch_domain` 与激活业务域契约按需注入跨模块术语消歧与读写口径。
 - 仅在白名单目录上挂载 `SourceTree` / `SourceCompiler` 规则索引（严格排除密钥、上传目录、数据库和用户内容）。
 - 同名查找命中 2–4 条同账号记录时，让模型调用 `finish(status="need_input", options=[...])` 生成可点选胶囊，由人工选定后再继续。
 

@@ -178,9 +178,7 @@ def fill(label="名称", value="Synthetic", **kwargs):
 
 
 def finish(status="done"):
-    return reply(call("finish", status=status, answer="Synthetic，备注为空，默认值保持原值。", items=[
-        {"item": "表单预填", "kind": "page",
-         "status": "delivered" if status == "done" else "undelivered", "receipts": []}]))
+    return reply(call("finish", status=status, answer="Synthetic，备注为空，默认值保持原值。"))
 
 
 class DraftCompletionTests(unittest.TestCase):
@@ -215,8 +213,7 @@ class DraftCompletionTests(unittest.TestCase):
         self.assertFalse(loop.turn.get("draft_form_entries"))
         loop = DraftLoop([
             reply(call("highlight", index=4)),
-            reply(call("finish", status="done", answer="已标出", items=[
-                {"item": "Review按钮", "kind": "page", "status": "delivered", "receipts": []}])),
+            reply(call("finish", status="done", answer="已标出")),
         ])
         self.assertEqual(loop.run(), "已标出")
 
@@ -343,8 +340,7 @@ class DraftCompletionTests(unittest.TestCase):
             reply(call("fill_fields",
                        fields=[{"label": "活动时间", "value": "2026-10-01 ~ 2026-10-31"}],
                        then_highlight="确定")),
-            reply(call("finish", status="done", answer="已预填活动时间，请核对后手动点击确定提交。",
-                       items=[{"item": "活动表单预填", "kind": "page", "status": "delivered", "receipts": []}])),
+            reply(call("finish", status="done", answer="已预填活动时间，请核对后手动点击确定提交。")),
         ], initial_obs=obs, request="请帮我把活动时间设为2026-10-01到2026-10-31，备注不变，由我确认提交",
             reindex_on_uncommitted_fill=True)
         answer = loop.run()
@@ -374,8 +370,7 @@ class DraftCompletionTests(unittest.TestCase):
             reply(call("fill_fields",
                        fields=[{"label": "活动时间", "value": "2026-10-01 ~ 2026-10-31"}],
                        then_highlight="保存")),
-            reply(call("finish", status="done", answer="已修改活动时间为2026-10-01至2026-10-31，请核对后手动点击保存。",
-                       items=[{"item": "活动编辑预填", "kind": "page", "status": "delivered", "receipts": []}])),
+            reply(call("finish", status="done", answer="已修改活动时间为2026-10-01至2026-10-31，请核对后手动点击保存。")),
         ], initial_obs=obs, request="请将活动时间修改为2026-10-01到2026-10-31，备注保持原样，由我点击保存")
         answer = loop.run()
         self.assertEqual(loop.state.terminal_reason, "")
@@ -400,10 +395,8 @@ class DraftCompletionTests(unittest.TestCase):
             reply(call("fill_fields",
                        fields=[{"label": "活动时间", "value": "2026-10-01 ~ 2026-10-31"}],
                        then_highlight="确定")),
-            reply(call("finish", status="done", answer="已填好",
-                       items=[{"item": "活动表单预填", "kind": "page", "status": "delivered", "receipts": []}])),
-            reply(call("finish", status="cannot", answer="表单最终回读未通过，尚未交接提交按钮。",
-                       items=[{"item": "活动表单预填", "kind": "page", "status": "undelivered", "receipts": []}])),
+            reply(call("finish", status="done", answer="已填好")),
+            reply(call("finish", status="cannot", answer="表单最终回读未通过，尚未交接提交按钮。")),
         ], initial_obs=obs, request="请帮我把活动时间设为2026-10-01到2026-10-31，由我确认提交")
         answer = loop.run()
         self.assertEqual(loop.actions, ["fill", "fill"])
