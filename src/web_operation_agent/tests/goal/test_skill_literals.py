@@ -99,3 +99,33 @@ class LiteralBindingTests(unittest.TestCase):
         result = bind_input_sources({"target": "@result:0", "changes": {"note": {"source": 0, "text": note}}},
                                     definition, (f'Update its note:\n{note}',))
         self.assertEqual(result, {"target": "@result:0", "changes": {"note": note}})
+
+    def test_composable_literal_inputs_allow_substring_heading_and_reject_invention(self):
+        definition = ToolDefinition("publish_notice", "Publish notice", json.dumps({
+            "type": "object",
+            "properties": {"title": {"type": "string", "minLength": 1}, "content": {"type": "string", "minLength": 1}},
+            "required": ["title", "content"], "additionalProperties": False}),
+            "write", "synthetic.write", ToolOperation("notice", "create"), self.definition().handler,
+            literal_inputs=("title", "content"), composable_literal_inputs=("title",))
+        msg = "发条通知：周五下午全员消防演练，下午3点在南广场集合"
+        # Short heading composed verbatim from segments of user's message passes `title`
+        require_literal_inputs(
+            {"title": "全员消防演练通知", "content": "周五下午全员消防演练，下午3点在南广场集合"},
+            definition,
+            (msg,),
+        )
+        # Strict literal field `content` still rejects partial/composed paraphrase
+        with self.assertRaises(BusinessToolRequestError):
+            require_literal_inputs(
+                {"title": "全员消防演练通知", "content": "全员消防演练通知"},
+                definition,
+                (msg,),
+            )
+        # Invented words inside composable `title` still fail closed
+        for bad_title in ("系统升级维护", "全员安全演习"):
+            with self.subTest(bad_title=bad_title), self.assertRaises(BusinessToolRequestError):
+                require_literal_inputs(
+                    {"title": bad_title, "content": "周五下午全员消防演练，下午3点在南广场集合"},
+                    definition,
+                    (msg,),
+                )

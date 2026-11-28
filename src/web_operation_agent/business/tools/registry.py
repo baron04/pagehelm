@@ -129,6 +129,7 @@ class ToolDefinition:
     version: str = "1"
     reference_inputs: tuple[str, ...] = ()
     literal_inputs: tuple[str, ...] = ()
+    composable_literal_inputs: tuple[str, ...] = ()
     # Reviewed input -> application vocabulary. These bindings describe request
     # coverage; they grant neither a capability nor permission to mutate.
     input_fields: tuple[tuple[str, str, str], ...] = ()
@@ -184,6 +185,17 @@ class ToolDefinition:
                 field = field.get("properties", {}).get(key, {})
             if field.get("type") != "string" or path in self.reference_inputs:
                 raise ValueError("literal inputs must name string fields distinct from references")
+        if (not isinstance(self.composable_literal_inputs, tuple)
+                or len(set(self.composable_literal_inputs)) != len(self.composable_literal_inputs)):
+            raise ValueError("composable literal inputs must be unique field paths")
+        for path in self.composable_literal_inputs:
+            if not isinstance(path, str):
+                raise ValueError("composable literal input paths must be strings")
+            field = schema
+            for key in path.split("."):
+                field = field.get("properties", {}).get(key, {})
+            if field.get("type") != "string" or path in self.reference_inputs:
+                raise ValueError("composable literal inputs must name string fields distinct from references")
         if not isinstance(self.input_fields, tuple) or len(self.input_fields) > 80:
             raise ValueError("input field bindings must be bounded immutable metadata")
         seen_fields = set()

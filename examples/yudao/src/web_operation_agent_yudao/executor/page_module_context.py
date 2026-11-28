@@ -205,10 +205,10 @@ _MODULE_CUE_PATTERNS: dict[str, re.Pattern[str]] = {
 #: Schema field keys exclusive among sibling create operations (used on `/index` create precheck).
 _EXCLUSIVE_CREATE_INPUT_KEYS: dict[str, frozenset[str]] = {
     "crm/customer": frozenset({"industryId", "level", "source", "qq", "wechat", "areaId", "detailAddress", "contactNextTime", "owner"}),
-    "erp/customer": frozenset({"sort", "taxNo", "taxPercent", "bankName", "bankAccount", "bankAddress", "fax", "contact"}),
-    "erp/warehouse": frozenset({"warehousePrice", "truckagePrice", "principal", "sort"}),
+    "erp/customer": frozenset({"taxNo", "taxPercent", "bankName", "bankAccount", "bankAddress", "fax", "contact"}),
+    "erp/warehouse": frozenset({"warehousePrice", "truckagePrice", "principal"}),
     "wms/warehouse": frozenset({"code", "chargeUserId", "warehouseType"}),
-    "erp/product": frozenset({"barCode", "unit", "unitId", "purchasePrice", "salePrice", "minPrice", "expiryDay", "standard", "weight"}),
+    "erp/product": frozenset({"barCode", "unitId", "purchasePrice", "salePrice", "minPrice", "expiryDay", "standard", "weight"}),
     "crm/product": frozenset({"no", "price", "ownerUserId"}),
     "oa/announcement": frozenset({"priority", "top", "audience"}),
 }

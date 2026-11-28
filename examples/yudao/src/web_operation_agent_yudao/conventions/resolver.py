@@ -493,30 +493,41 @@ def resolve_turn_conventions(
     targets = _prompt_targets(prompt, residual, catalog, convention_terms, conv_tuple)
     source = "prompt" if targets else "active_page"
     module_suppressed_convs: dict[int, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+    clean_active = _normalize_route(active_route)
+    if clean_active not in _HUB_ROUTES:
+        from ..executor.page_module_context import (
+            entity_module,
+            resolve_prompt_module_clues,
+            route_module,
+            sibling_entities_in_module,
+        )
+
+        page_mod = route_module(clean_active)
+        prompt_cues = resolve_prompt_module_clues(prompt)
+        other_target_mods = {
+            entity_module(ent)
+            for ent, _route in targets
+            if ent and entity_module(ent) not in {"", page_mod}
+        }
+        if page_mod != "hub" and not (prompt_cues - {page_mod}) and not other_target_mods:
+            for conv in conv_tuple:
+                conv_ent = _effective_target_entity(conv, known_entities)
+                if not conv_ent:
+                    continue
+                sibs = tuple(
+                    s
+                    for s in sibling_entities_in_module(conv_ent, page_mod)
+                    if s in known_entities or not known_entities
+                )
+                if sibs and any(t in prompt for t in (getattr(conv, "terms", ()) or ())):
+                    module_suppressed_convs[id(conv)] = (sibs, (clean_active,))
 
     if not targets:
-        clean_active = _normalize_route(active_route)
         if clean_active not in _HUB_ROUTES:
-            from ..executor.page_module_context import (
-                resolve_prompt_module_clues,
-                route_module,
-                sibling_entities_in_module,
-            )
-
             try:
                 active_ent = goal_data.route_entity(clean_active) if hasattr(goal_data, "route_entity") else ""
             except DataRefused:
                 return ConventionResolution(active=conv_tuple, suppressed=(), source="unresolved")
-            page_mod = route_module(clean_active)
-            prompt_cues = resolve_prompt_module_clues(prompt)
-            if page_mod != "hub" and not prompt_cues:
-                for conv in conv_tuple:
-                    conv_ent = _effective_target_entity(conv, known_entities)
-                    if not conv_ent:
-                        continue
-                    sibs = tuple(s for s in sibling_entities_in_module(conv_ent, page_mod) if s in known_entities or not known_entities)
-                    if sibs and any(t in prompt for t in (getattr(conv, "terms", ()) or ())):
-                        module_suppressed_convs[id(conv)] = (sibs, (clean_active,))
             targets = [(active_ent, clean_active)]
         else:
             conv_targets = _entity_convention_targets(prompt, conv_tuple, catalog)

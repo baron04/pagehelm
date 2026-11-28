@@ -609,7 +609,7 @@ class ActorKnowledge:
 
     def search_api(self, keyword: str, *, include_writes: bool = False, source=None, ui=None,
                    page_route: str = "", prompt: str = "") -> str:
-        from .page_module_context import entity_module, resolve_effective_module
+        from .page_module_context import MODULE_LABELS, entity_module, resolve_effective_module
 
         entries, col_idf = self._get_search_index(ui=ui)
         terms = [t for t in re.split(r"[\s,，、；;：:？?！!。/]+", str(keyword or "").lower()) if t]
@@ -627,7 +627,7 @@ class ActorKnowledge:
                 for sc, op in scored_raw
                 if sc > 3.2 and entity_module(op["path"])
             }
-            eff_mod, _ = (
+            eff_mod, eff_source = (
                 resolve_effective_module(
                     obs_or_route=page_route,
                     prompt=prompt or keyword,
@@ -641,9 +641,23 @@ class ActorKnowledge:
                     (sc * (1.35 if eff_mod and entity_module(op["path"]) == eff_mod else 1.0), op)
                     for sc, op in scored_raw
                 ),
-                key=lambda pair: (-pair[0], len(pair[1]["path"]), pair[1]["path"]),
+                key=lambda pair: (
+                    0 if (eff_mod and pair[0] > 3.2 and entity_module(pair[1]["path"]) == eff_mod) else 1,
+                    -pair[0],
+                    len(pair[1]["path"]),
+                    pair[1]["path"],
+                ),
             )
-            lines = [self._api_line(op) for score, op in ranked[:8] if score > 3.2]
+            top_ranked = [(score, op) for score, op in ranked[:8] if score > 3.2]
+            lines = [self._api_line(op) for _score_val, op in top_ranked]
+            if (
+                eff_mod
+                and eff_source == "page"
+                and len(hit_mods) > 1
+                and any(entity_module(op["path"]) == eff_mod for _sc_val, op in top_ranked)
+            ):
+                mod_lbl = MODULE_LABELS.get(eff_mod, eff_mod)
+                lines.insert(0, f"【页面模块上下文：当前页面位于 {mod_lbl}，跨模块同名接口优先使用本模块，无需追问模块】")
             if not lines:
                 legacy_ranked = sorted(
                     ((_score(keyword, (2, o["summary"]), (2, o["tag"]), (1, o["path"])), o)

@@ -314,7 +314,7 @@ def structured_write_routing_rules(
         return ""
     lines = ["", "写入路由与执行规范（三路分流）："]
     if ops_available:
-        if direct_skill_operations and cap.compiled_api_writes:
+        if direct_skill_operations and cap.compiled_api_writes and cap.has_compiled_create_update:
             lines.append(
                 "- 路 1（API 写入优先，严禁未请求预填时滑向网页表单）：当前编译写目录与专用 Skill 已覆盖的实体"
                 "（见末尾激活业务域契约、或用 search_api 查写入契约 / entity_rules 核对规则）"
@@ -326,6 +326,14 @@ def structured_write_routing_rules(
                 "若写入的目标金额或数量需由本轮已读原值按用户给定增减量算得，须先调 sql 算出结果留回执后再提案。"
                 "关联外键允许绑定本轮同账号已核实读取的目标实体记录（确切业务名称、父名称/第N期 或已读候选ID）；"
                 "非外键标量属性严禁跨记录借用；若所引用的前置计划或父记录（如回款计划、合同等）缺失或无权限，应直接如实说明原因或调 finish(status='need_input') 追问，**严禁在未获请求时擅自新建前置实体（如登记实际回款时擅自调用 crm_receivable_plan_create）**；只问流程或仅要求预填时禁止提出写入提案。"
+            )
+        elif direct_skill_operations and cap.compiled_api_writes:
+            lines.append(
+                "- 路 1（39 个专用 Skill + 轻量开关/关系直写走批准卡）：本部署仅对 39 个专用 Skill（propose_operation）"
+                "以及两态启停/上下架（toggle_record_status）、多对多关联分配（assign_record_relations）开放 API 直写；"
+                "缺失必填值或目标有同名歧义时调 finish(status='need_input') 追问，"
+                "修改备注除非明示追加否则按用户给定新文本写入，**专用 Skill 已覆盖的操作在用户未明示草稿预填时严禁滑向网页表单**；"
+                "若前置计划或父记录缺失/无权限，直接如实说明（cannot）或 need_input 追问，严禁擅自补建前置实体。"
             )
         elif direct_skill_operations:
             lines.append(
@@ -345,7 +353,7 @@ def structured_write_routing_rules(
             "其余无专用 API 操作覆盖且无表单弹窗的行内按钮（如单行状态开关）用 request_submit(index=按钮序号) 请求批准执行。"
         )
     if cap.page_form_mode == "prefill_handoff":
-        if cap.compiled_api_writes:
+        if cap.compiled_api_writes and cap.has_compiled_create_update:
             lines.append(
                 "- 路 3（安全边界与未覆盖草稿预填交接）：① 含密码硬排除新建（如 system/user）要求直接建号时如实说明安全边界（cannot），"
                 "仅当要求页面草稿预填时进页填非密码项；② 外部支付/异步网关或当前部署禁用的高危端点（如商城售后退款）直接说明安全围栏（cannot）；"
@@ -384,7 +392,7 @@ def apply_write_route_capability(
     if cap.page_form_mode == "prefill_handoff":
         row_clause = "；行内启停、审核、关闭等无表单动作可配合 request_submit 经批准卡提交" if cap.inline_row_status_submit else ""
         partial_row = "（行内动作可配合 request_submit）" if cap.inline_row_status_submit else ""
-        if direct_skill_operations and cap.compiled_api_writes:
+        if direct_skill_operations and cap.compiled_api_writes and cap.has_compiled_create_update:
             new_lead = (
                 "优先用常驻编译写（create_record / update_record / toggle_record_status / assign_record_relations）"
                 "或激活业务域契约与 propose_operation 覆盖的 API 操作办理；已覆盖且校验可通的实体在用户未明示草稿预填时不滑向网页表单"
@@ -397,6 +405,20 @@ def apply_write_route_capability(
                 "若所引用的前置计划/父记录缺失或无权限，禁止在未获用户明示时擅自新建该前置实体（如登记回款时不得代建回款计划）；"
                 f"若字段/动作确属编译写未覆盖的页面表单或行内场景，改走用户页表单预填交接{partial_row}，"
                 "若应用页面本身也不支持，则如实说明办不到的部分（cannot），不要只办能办的部分就说完成。"
+            )
+        elif direct_skill_operations and cap.compiled_api_writes:
+            new_lead = (
+                "专用 Skill（propose_operation）覆盖的高频操作与两态启停/关联绑定（toggle_record_status / assign_record_relations）"
+                "直接提出提案经批准卡办理；"
+                "**其余所有专用 Skill 未覆盖的新增与修改，统一在目标业务页打开原生表单预填字段并通过 then_highlight 标出提交按钮交由用户自行点击保存**"
+                "（完成预填交接即 finish(status=\"done\")，不对表单调用 request_submit，也不得因无对应 Skill 而拒绝）"
+                f"{row_clause}。"
+            )
+            new_partial = (
+                "若缺少用户必填值或目标存在多个候选，先用 finish(status=\"need_input\") 询问；"
+                "若所引用的前置计划/父记录缺失或无权限，禁止擅自代建前置实体；"
+                f"专用 Skill 未覆盖的字段或实体改走用户页原生表单预填交接{partial_row}，"
+                "若应用页面本身也不支持再如实说明办不到的部分（cannot）。"
             )
         elif direct_skill_operations:
             new_lead = (

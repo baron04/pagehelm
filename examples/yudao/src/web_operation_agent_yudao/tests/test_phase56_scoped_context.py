@@ -6,7 +6,15 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from web_operation_agent.business.convention_writes import resolve_write_route_capability
+from web_operation_agent.business.compiled_writes import compiled_write_tool_definitions
+from web_operation_agent.business.convention_writes import (
+    ConventionFieldSpec,
+    WriteRouteCapability,
+    resolve_write_route_capability,
+    validate_single_field_provenance,
+)
+from web_operation_agent.business.errors import BusinessToolRequestError
+from web_operation_agent.execution.value_source import SourceLedger
 from web_operation_agent.modeling.spend import price_for
 
 from web_operation_agent_yudao.conventions import REFERENCE_CONVENTIONS
@@ -37,7 +45,9 @@ from web_operation_agent_yudao.host.application import YudaoApplication
 from web_operation_agent_yudao.rules.skill_packages import packaged_skills
 from web_operation_agent_yudao.writes.convention_writes import (
     YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY,
+    YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY,
     YUDAO_WRITE_ROUTE_CAPABILITY,
+    YudaoConventionWritePort,
     build_yudao_write_directory,
     get_compiled_writes_mode,
     get_yudao_write_route_capability,
@@ -406,6 +416,233 @@ class Phase56ScopedContextTests(unittest.TestCase):
             # Page-module boost in `search_write_directory`
             hits_wms = search_write_directory("新建仓库", docs=docs, page_route="/wms/receipt-order")
             self.assertEqual(hits_wms[0]["entity"], "wms/warehouse")
+
+    def test_p56c_002_crm_page_suppresses_product_convention_and_ranks_search_api(self):
+        from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
+
+        convs = load_conventions(REFERENCE_CONVENTIONS)
+
+        class _CrmProductGoalData:
+            def _known(self):
+                return SimpleNamespace(
+                    pages=(
+                        SimpleNamespace(entity="crm/clue", key="/crm/clue", label="线索管理", breadcrumb="CRM > 线索管理"),
+                        SimpleNamespace(entity="crm/product", key="/crm/product", label="产品管理", breadcrumb="CRM > 产品管理"),
+                        SimpleNamespace(entity="erp/product", key="/erp/product", label="产品信息", breadcrumb="ERP > 产品信息"),
+                    ),
+                    entities=(),
+                )
+
+            def route_entity(self, route):
+                return {"/crm/clue": "crm/clue", "/crm/product": "crm/product"}.get(route, "")
+
+            def page_words(self, *, entity="", route=""):
+                if route == "/crm/clue":
+                    return ("线索名称", "来源", "备注")
+                return ()
+
+        res_crm = resolve_turn_conventions(
+            convs,
+            prompt="查一下线索关联产品的价格与单位",
+            goal_data=_CrmProductGoalData(),
+            active_route="/crm/clue",
+        )
+        suppressed_terms = {t for s in res_crm.suppressed for t in s.convention.terms}
+        self.assertIn("产品", suppressed_terms)
+
+        # Cross-module explicit ERP clue must preserve `产品 -> erp/product`
+        res_explicit_erp = resolve_turn_conventions(
+            convs,
+            prompt="查一下 ERP 产品的采购价",
+            goal_data=_CrmProductGoalData(),
+            active_route="/crm/clue",
+        )
+        active_terms = {t for c in res_explicit_erp.active for t in c.terms}
+        self.assertIn("产品", active_terms)
+
+        # search_api prioritizes `crm/product` on `/crm/clue` and adds module-context banner
+        prod_docs = {
+            "paths": {
+                "/admin-api/erp/product/page": {
+                    "get": {
+                        "tags": ["管理后台 - ERP 产品信息"],
+                        "summary": "获得ERP产品分页",
+                        "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/CommonResultPageResultErpProductRespVO"}}}}},
+                    }
+                },
+                "/admin-api/crm/product/page": {
+                    "get": {
+                        "tags": ["管理后台 - CRM 产品"],
+                        "summary": "获得CRM产品分页",
+                        "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/CommonResultPageResultCrmProductRespVO"}}}}},
+                    }
+                },
+            },
+            "components": {
+                "schemas": {
+                    "CommonResultPageResultErpProductRespVO": {
+                        "type": "object",
+                        "properties": {"data": {"type": "object", "properties": {"list": {"type": "array", "items": {"$ref": "#/components/schemas/ErpProductRespVO"}}}}},
+                    },
+                    "ErpProductRespVO": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "产品名称"},
+                            "salePrice": {"type": "number", "description": "销售价格"},
+                            "purchasePrice": {"type": "number", "description": "采购价格"},
+                            "unitName": {"type": "string", "description": "单位"},
+                        },
+                    },
+                    "CommonResultPageResultCrmProductRespVO": {
+                        "type": "object",
+                        "properties": {"data": {"type": "object", "properties": {"list": {"type": "array", "items": {"$ref": "#/components/schemas/CrmProductRespVO"}}}}},
+                    },
+                    "CrmProductRespVO": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "产品名称"},
+                            "price": {"type": "number", "description": "价格"},
+                            "unit": {"type": "string", "description": "单位"},
+                        },
+                    },
+                }
+            },
+        }
+        ak = ActorKnowledge(_StubClient(), prod_docs)
+        txt = ak.search_api("产品 价格 单位", page_route="/crm/clue", prompt="查一下产品价格和单位")
+        self.assertIn("【页面模块上下文：当前页面位于 CRM 客户管理", txt)
+        first_api_line = next(line for line in txt.splitlines() if line.startswith("GET "))
+        self.assertIn("/admin-api/crm/product/page", first_api_line)
+
+    def test_p56c_004_warehouse_sort_does_not_bypass_hub_homonym_check(self):
+        hub_obs = SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=())
+        amb = check_hub_cross_module_write_ambiguity(
+            entity="erp/warehouse",
+            is_create=True,
+            supplied_keys={"name", "sort", "remark"},
+            obs_or_route=hub_obs,
+            current_request="帮我新建一个仓库叫华南备件周转仓，排序10，备注广州片区售后备件周转",
+        )
+        self.assertIsNotNone(amb)
+        self.assertEqual(len(amb[1]), 2)
+        self.assertIn("ERP", amb[1][0])
+
+    def test_write_pipeline_enum_orthographic_folding_and_skills_notice_composable_title(self):
+        client = _StubClient()
+        docs = _sample_openapi()
+        # Add promotion_product_scope with rare glyph "劵" and validate_type with "之"
+        orig_get = client.get
+
+        def _get_with_coupon(path: str, **params):
+            if path.lstrip("/") == "system/dict-data/simple-list":
+                return [
+                    *orig_get(path, **params),
+                    {"dictType": "promotion_product_scope", "label": "通用劵", "value": "1"},
+                    {"dictType": "promotion_validity_type", "label": "领取之后", "value": "2"},
+                ]
+            return orig_get(path, **params)
+
+        client.get = _get_with_coupon
+        gd = YudaoGoalData(client, docs)
+        port = YudaoConventionWritePort(client, gd)
+
+        # Resolve "通用券" -> dictionary code 1 ("通用劵")
+        code, lbl, _info = port._resolve_dict_choice("promotion_product_scope", "通用券", "integer")
+        self.assertEqual((code, lbl), (1, "通用劵"))
+
+        # Enum provenance accepts "通用券" against "通用劵" and "领取后" against "领取之后"
+        f_scope = ConventionFieldSpec("productScope", "integer", label="优惠劵类型", enum_type="promotion_product_scope")
+        validate_single_field_provenance(
+            f_scope,
+            "通用劵",
+            texts=("新建一张通用券",),
+            prompt="新建一张通用券",
+            joined_words="新建一张通用券",
+            ledger=SourceLedger(),
+            receipt_vals=(),
+            existing_values=None,
+            enum_tokens_fn=port.enum_provenance_tokens,
+        )
+        f_val = ConventionFieldSpec("validityType", "integer", label="有效期类型", enum_type="promotion_validity_type")
+        validate_single_field_provenance(
+            f_val,
+            "领取之后",
+            texts=("满100减20，领取后7天内有效",),
+            prompt="满100减20，领取后7天内有效",
+            joined_words="满100减20，领取后7天内有效",
+            ledger=SourceLedger(),
+            receipt_vals=(),
+            existing_values=None,
+            enum_tokens_fn=port.enum_provenance_tokens,
+        )
+        with self.assertRaises(BusinessToolRequestError):
+            validate_single_field_provenance(
+                f_scope,
+                "商品劵",
+                texts=("新建一张通用券",),
+                prompt="新建一张通用券",
+                joined_words="新建一张通用券",
+                ledger=SourceLedger(),
+                receipt_vals=(),
+                existing_values=None,
+                enum_tokens_fn=port.enum_provenance_tokens,
+            )
+
+    def test_skills_plus_light_mode_registers_only_status_and_relations(self):
+        docs = _sample_openapi()
+        docs["paths"]["/admin-api/wms/warehouse/update-status"] = {
+            "put": {
+                "tags": ["管理后台 - WMS 仓库"],
+                "summary": "更新仓库状态",
+                "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["id", "status"], "properties": {"id": {"type": "integer"}, "status": {"type": "integer"}}}}}},
+                "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
+            }
+        }
+        client = _StubClient()
+        cap_default = WriteRouteCapability(compiled_api_writes=True)
+        self.assertTrue(cap_default.has_compiled_create_update)
+        self.assertFalse(YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY.has_compiled_create_update)
+
+        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "skills_plus_light"}):
+            self.assertEqual(get_compiled_writes_mode(), "skills_plus_light")
+            self.assertEqual(get_yudao_write_route_capability(), YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY)
+            conv_tools = yudao_convention_tools(client, YudaoGoalData(client, docs))
+            self.assertEqual([t.name for t in conv_tools], ["toggle_record_status", "assign_record_relations"])
+
+            wdir = build_yudao_write_directory(docs=docs)
+            kinds = {e["kind"] for e in wdir}
+            self.assertNotIn("compiled_create", kinds)
+            self.assertNotIn("compiled_update", kinds)
+            self.assertNotIn("compiled_aggregate_update", kinds)
+
+            app = YudaoApplication(
+                "http://localhost:40001",
+                None,
+                docs,
+                client=client,
+                native_tabs=True,
+                native_navigation=True,
+                page_write_guard="/woa/page-guard.js",
+                native_writes=True,
+            )
+            op_names = {d.name for d in app.ports.operations.tools.definitions}
+            self.assertEqual(len(op_names), 41)  # 39 curated Skill ops + toggle_record_status + assign_record_relations
+            self.assertNotIn("create_record", op_names)
+            self.assertNotIn("update_record", op_names)
+            self.assertIn("toggle_record_status", op_names)
+            self.assertIn("assign_record_relations", op_names)
+
+            rules = structured_write_routing_rules(YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY, ops_available=True)
+            self.assertIn("toggle_record_status", rules)
+            self.assertNotIn("create_record", rules)
+            self.assertIn("统一打开目标业务页面的原生表单", rules)
+
+            for pack in YUDAO_DOMAIN_PACKS:
+                rendered = format_domain_contract(pack, writes_enabled=True, docs=docs)
+                self.assertNotIn("create_record(", rendered)
+                self.assertNotIn("update_record(", rendered)
 
 
 if __name__ == "__main__":

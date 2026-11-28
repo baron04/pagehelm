@@ -501,6 +501,20 @@ def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
             "system_infra": "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；角色与用户修改走页面表单预填交接。",
         }
         return overrides.get(pack.domain_id, pack.write_contract_text)
+    if mode == "skills_plus_light":
+        overrides = {
+            "crm": (
+                "客户/联系人/线索/跟进/回款计划用专用 propose_operation；实际回款登记等非专用实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（若指定回款计划无权或已用，如实说明或追问，严禁擅自调 crm_receivable_plan_create 代建计划）。"
+            ),
+            "erp_wms": "ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；ERP 供应商/客户/仓库/产品/计量单位/账户用专用 propose_operation；两态启停开关可用 toggle_record_status；WMS 仓库与单据等非专用实体打开页面原生表单预填交接。",
+            "mall_promotion": "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员标签分组用专用 propose_operation；两态上下架/启停用 toggle_record_status；其余商品与会员修改打开页面原生表单预填交接。",
+            "fms_pay": "财务凭证与科目等新增/修改打开目标页面原生表单预填并 then_highlight 保存按钮交接；两态开关可用 toggle_record_status；注意区分日历月与账套当前会计期（year/period）。",
+            "hrm": "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认；两态开关可用 toggle_record_status。",
+            "oa_bpm": "OA 公告发布用 propose_operation('oa_announcement_create', ...)；流程分类用 bpm_category_create；两态开关/分类启停可用 toggle_record_status；其余会议室/日程/用品与审批流申请走页面原生表单预填交接。",
+            "mes_iot": "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面原生表单预填并用 then_highlight 标出保存按钮交接；两态开关可用 toggle_record_status。",
+            "system_infra": "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；两态启停用 toggle_record_status，角色/菜单分配用 assign_record_relations；用户/角色其它字段修改走页面表单预填交接。",
+        }
+        return overrides.get(pack.domain_id, pack.write_contract_text)
     if mode == "clean_flat":
         if pack.domain_id == "fms_pay":
             return "fms/voucher 等含分录明细单据的新增/修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。"

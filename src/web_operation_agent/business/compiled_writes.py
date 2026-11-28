@@ -2278,6 +2278,7 @@ def compiled_write_tool_definitions(
     *,
     scope: str,
     entity_example: str = "records",
+    include_tools: frozenset[str] | None = None,
 ) -> tuple[ToolDefinition, ...]:
     """Build all 4 compiled write ``ToolDefinition`` entries (create, flat/aggregate update, status, relation)."""
     create_schema = {
@@ -2471,7 +2472,7 @@ def compiled_write_tool_definitions(
     status_handler = ConventionStatusHandler(port)
     relation_handler = CompiledRelationHandler(port)
 
-    return (
+    all_tools = (
         ToolDefinition(
             "create_record",
             "通过已编译 API 创建业务记录（覆盖平铺实体及 1–2 层主子表 lines；支持为外键关联字段绑定本轮同账号已核实的目标实体记录；页面合法初始默认值与主数据固有衍生属性自动补齐并显式标出「（页面默认值）」/「（主数据属性）」上批准卡；缺失必填值或占位哨兵将追问；严禁代填含密码新建接口，非外键标量属性不跨记录借用）。",
@@ -2520,6 +2521,9 @@ def compiled_write_tool_definitions(
             preserves_unmentioned=True,
         ),
     )
+    if include_tools is None:
+        return all_tools
+    return tuple(td for td in all_tools if td.name in include_tools)
 
 
 __all__ = [

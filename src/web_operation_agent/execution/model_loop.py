@@ -660,7 +660,13 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
             if self.direct_skill_operations:
                 route_cap = resolve_write_route_capability(self.goal_port)
                 has_updates = "updates" in capabilities_of(self.goal_port)
-                if has_updates and route_cap.compiled_api_writes:
+                op_names = {d.name for _sk, defs in catalog for d in defs}
+                has_compiled_cu = (
+                    route_cap.compiled_api_writes
+                    and route_cap.has_compiled_create_update
+                    and ({"create_record", "update_record"} & op_names)
+                )
+                if has_updates and has_compiled_cu:
                     conv_hint = (
                         "；已安装的专用操作优先，其余扁平新建优先用 create_record，"
                         "单表或 1–2 层嵌套明细修改优先用 update_record，"
@@ -668,7 +674,15 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         "角色/关联集合分配优先用 assign_record_relations"
                     )
                     fallback_desc = "以上操作均不适用时，页面表单可按" + route_cap.form_fallback_phrase() + "办理；表格行内按钮动作可用 request_submit 提出批准。"
-                elif has_updates:
+                elif route_cap.compiled_api_writes and ({"toggle_record_status", "assign_record_relations"} & op_names):
+                    light_parts = []
+                    if "toggle_record_status" in op_names:
+                        light_parts.append("两态启停/上下架优先用 toggle_record_status")
+                    if "assign_record_relations" in op_names:
+                        light_parts.append("角色/关联集合分配优先用 assign_record_relations")
+                    conv_hint = "；" + "，".join(light_parts)
+                    fallback_desc = "其余新建与修改一律" + route_cap.form_fallback_phrase() + "办理；表格行内无表单按钮可用 request_submit 提出批准。"
+                elif has_updates and route_cap.compiled_api_writes:
                     conv_hint = (
                         "；对于扁平单表记录字段修改优先用 update_record，"
                         "两态启停/上下架优先用 toggle_record_status，专用状态或新建优先用对应专用操作"
