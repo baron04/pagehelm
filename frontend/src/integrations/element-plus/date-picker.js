@@ -18,6 +18,41 @@ export function isElRangePickerInput(element) {
   return isElDateOrDatetimeRangeInput(element) || isElMonthRangeInput(element)
 }
 
+function escapeRangeTitleAttr(value) {
+  const clean = String(value).replace(/\s+/g, ' ').trim()
+  return /[\s"'`=<>]/.test(clean)
+    ? `"${clean.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`
+    : clean
+}
+
+/** Annotate unlabelled Element Plus range end inputs with `<startLabel>·结束` in the observed tree. */
+export function annotateElRangeEndControls(selectorMap, html) {
+  if (!html || !selectorMap?.size) return html
+  const texts = html.split('\n')
+  const indexOf = new Map()
+  for (const [index, node] of selectorMap) {
+    if (node?.ref) indexOf.set(node.ref, index)
+  }
+  const at = index => texts.findIndex(line => new RegExp(`^\\s*\\*?\\[${index}\\]<`).test(line))
+  for (const [index, node] of selectorMap) {
+    const el = node?.ref
+    if (!isElRangePickerInput(el)) continue
+    const root = el.closest('.el-date-editor')
+    const inputs = root ? [...root.querySelectorAll(':scope > .el-range-input')] : []
+    if (inputs.length !== 2 || inputs[1] !== el) continue
+    if (el.labels?.length || el.getAttribute('name') || el.getAttribute('title')) continue
+    const startLabel = inputs[0]?.labels?.[0]?.textContent?.replace(/\s+/g, ' ').trim() || ''
+    if (!startLabel || startLabel.length > 80) continue
+    const position = at(index)
+    if (position < 0) continue
+    const record = /^(\s*\*?\[\d+\]<\w+)([^>]*?)\s*\/>$/.exec(texts[position])
+    if (record && !/\stitle=/.test(record[2])) {
+      texts[position] = `${record[1]}${record[2]} title=${escapeRangeTitleAttr(`${startLabel}·结束`)} />`
+    }
+  }
+  return texts.join('\n')
+}
+
 export function rangePopupDialog(element) {
   const id = element?.getAttribute?.('aria-controls')
   if (!id || !/^[A-Za-z][A-Za-z0-9_:.-]{0,199}$/.test(id) || element.getAttribute('aria-haspopup') !== 'dialog') return null

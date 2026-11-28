@@ -3,6 +3,7 @@ import {PageController as GenericPageController, getElementByIndex as controller
   scrollIntoViewIfNeeded} from './page-controller.js'
 import {findElSelectWrapperForClick, isElSubMenuContainer,
   shouldAvoidSelectInnerInput} from '../element-plus/select.js'
+import {annotateElRangeEndControls} from '../element-plus/date-picker.js'
 import {
   isElMonthRangeInput,
   isElRangePickerInput,
@@ -141,7 +142,8 @@ export class PageController extends GenericPageController {
       const next = withObservedSurfaceDetails(
         withObservedRowColumns(withUserStatusControls(this.selectorMap,
           withTreeQueryControls(this.selectorMap,
-            withLineControls(this.selectorMap, this.simplifiedHTML, lineControls()))), document, this.selectorMap),
+            annotateElRangeEndControls(this.selectorMap,
+              withLineControls(this.selectorMap, this.simplifiedHTML, lineControls())))), document, this.selectorMap),
         document,
       )
       this.simplifiedHTML = next

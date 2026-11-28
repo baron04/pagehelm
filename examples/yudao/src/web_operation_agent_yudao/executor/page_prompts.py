@@ -225,7 +225,8 @@ SYSTEM_PAGE = """2. 页面操作用 search_menu / goto（有详情地址直接 g
 - 无写工具的办理请求精确定位记录后 highlight 归属按钮并说明尚未点击；无法确认归属才 cannot。
 """
 SYSTEM_FORM = """3. 页面表单只预填不代点提交。新建草稿的名称是待填值，已有修改才定位原记录；有详情先从详情进编辑，缺入口不等于无权限。
-- goto(open=入口) 后按观察用 fill_fields 填齐用户明确给出的字段（未要求字段保原值，明细用 add_lines，不编单价/税率；一个具体值也未给则 need_input），最后一批带 then_highlight 标出提交按钮交由用户点击。
+- goto(open=入口) 后按观察用 fill_fields 填齐用户明确给出的字段（未要求字段保原值，明细用 add_lines，不编单价/税率；一个具体值也未给则 need_input）。若弹窗/表单内存在用户未提供的必填（*）空字段，或状态变更词（如“停用/关闭”）对应多个非正常选项而用户未指明，禁止猜测或带 then_highlight 强行交接，先用 finish(status="need_input", options=[...]) 问清后再填；确认齐全后最后一批带 then_highlight 标出提交按钮交由用户点击。
+- 整页多行表单（如记账凭证/单据）手工用 input/click 填完所有字段与分录后，务必调 highlight 标出保存/提交按钮并说明尚未提交，不要只调 finish。
 - 原生关联下拉填确切名称，已关闭不可选则说明并停止；漏填字段或未知/禁用编辑须如实说明。
 """
 SYSTEM_RULES = """

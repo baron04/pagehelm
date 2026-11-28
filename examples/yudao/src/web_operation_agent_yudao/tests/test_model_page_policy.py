@@ -644,3 +644,61 @@ class QueryTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ActionAdmissionRefused):
                         admission.verify(intent,permit,receipt,context=self.context,checkpoint=lambda:None)
+
+    def test_dialog_datetimerange_start_uncommitted_and_end_datetime_readback_verify(self):
+        start_attrs = {
+            "form_scope": "dialog:coupon", "form_instance": "live", "form_mode": "create",
+            "field_label": "固定日期", "aria-haspopup": "dialog", "aria-controls": "dt-pop",
+            "aria-expanded": "false", "value": "",
+        }
+        end_attrs = {
+            "form_scope": "dialog:coupon", "form_instance": "live", "form_mode": "create",
+            "aria-haspopup": "dialog", "aria-controls": "dt-pop", "aria-expanded": "false", "value": "",
+        }
+        start_el = ElementRef("e38", "combobox", "", "input", 1, start_attrs)
+        end_el = ElementRef("e39", "combobox", "", "input", 1, end_attrs)
+        before = self.page(path="/crm/customer", elements=[start_el, end_el])
+        forms = NS(
+            _evidence=NS(mark=lambda: 0, since=lambda mark: ()),
+            adopt_open=lambda obs, pairs, context=None: (None, ()),
+        )
+        admission0 = DraftStepAdmission(NativeDraftSteps(self.policy.data, forms, self.policy.page_review), "yudao")
+
+        args0 = {"ref": "e38", "value": "2026-10-25", "commit": False}
+        intent0, permit0 = admission0.prepare(
+            "fill", args0, before,
+            context=self.context, checkpoint=lambda: None,
+        )
+        admission0.consume(intent0, permit0, before, context=self.context, checkpoint=lambda: None)
+        mid = replace(
+            before, epoch=2,
+            elements=[
+                replace(start_el, epoch=2, attrs={**start_attrs, "aria-expanded": "true", "value": ""}),
+                replace(end_el, epoch=2, attrs={**end_attrs, "aria-expanded": "true", "value": ""}),
+            ],
+        )
+        r0 = ActionReceipt(
+            1, "dt-start", "fill", _remote_args_echo({**args0, "epoch": 1}), True,
+            observation=mid, url_before=before.url, url_after=mid.url, write_guard_held=True,
+        )
+        admission0.verify(intent0, permit0, r0, context=self.context, checkpoint=lambda: None)
+
+        admission1 = DraftStepAdmission(NativeDraftSteps(self.policy.data, forms, self.policy.page_review), "yudao")
+        args1 = {"ref": "e39", "value": "2026-11-15", "commit": True}
+        intent1, permit1 = admission1.prepare(
+            "fill", args1, mid,
+            context=self.context, checkpoint=lambda: None,
+        )
+        admission1.consume(intent1, permit1, mid, context=self.context, checkpoint=lambda: None)
+        after = replace(
+            before, epoch=3,
+            elements=[
+                replace(start_el, epoch=3, attrs={**start_attrs, "value": "2026-10-25 00:00:00"}),
+                replace(end_el, epoch=3, attrs={**end_attrs, "value": "2026-11-15 23:59:59"}),
+            ],
+        )
+        r1 = ActionReceipt(
+            1, "dt-end", "fill", _remote_args_echo({**args1, "epoch": 2}), True,
+            observation=after, url_before=mid.url, url_after=after.url, write_guard_held=True,
+        )
+        admission1.verify(intent1, permit1, r1, context=self.context, checkpoint=lambda: None)

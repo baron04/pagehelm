@@ -59,7 +59,7 @@ const carriedLayers = new WeakMap()
 const recordDetailRoute = route => /^\/(crm\/(?:customer|contract|business|contact|clue|product)|hrm\/employee)\/detail\/([0-9]+)$/.exec(route)
 const genericDetailRoute = route => /^\/([a-z0-9-]+(?:\/[a-z0-9-]+)*)\/detail\/([0-9]+)$/i.exec(route)
 const SIMPLE_LOOKUP_PATH = /(?:\/|-)(?:simple-list|list-all-simple|simple)$/i
-const PERMISSION_TOAST_TEXT = /^(?:没有该操作权限|无权限|权限不足)[!！。.\s]*$/
+const PERMISSION_TOAST_TEXT = /^(?:没有该操作权限|无权限|权限不足|请求出错[，,]?\s*请稍候重试\s*403)[!！。.\s]*$/
 const FORM_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,119}$/
 
 function carriedLayerBlocks(doc) {

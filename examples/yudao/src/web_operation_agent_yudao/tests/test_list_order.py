@@ -288,6 +288,56 @@ class YudaoListOrderTests(unittest.TestCase):
         finally:
             tables.close()
 
+    def test_write_turn_simple_list_lookup_does_not_bounce_on_finish(self):
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        executor = YudaoTurnExecutor.__new__(YudaoTurnExecutor)
+        tables = TurnTables(BASELINE_SESSION_HANDOFFS)
+        self.addCleanup(tables.close)
+        tables.add(
+            path="demo/items/simple-list",
+            params={},
+            rows=[
+                {"id": 1, "name": "560201 办公费"},
+                {"id": 2, "name": "1002 银行存款"},
+            ],
+            total=2,
+            complete=True,
+        )
+        receipt = tables.issue_receipt()
+        executor.turn_context = SlimTurnContext(
+            current_request="录一张凭证",
+            explicit_sort=False,
+            write_intent=WriteIntent("draft"),
+            turn_tables=(tables, "2026-10-19", "Asia/Shanghai"),
+        )
+        executor.knowledge = NS(handoffs=BASELINE_SESSION_HANDOFFS)
+        executor.procedures = NS(form_fill=None)
+        executor.config = NS(disabled_actions=frozenset(), max_user_answer_chars=4000)
+
+        s = NS(
+            obs=NS(url="https://synthetic.test/fms/voucher/create", page_route="/fms/voucher/create", elements=()),
+            ledger=Ledger(),
+            delivered_list=None,
+            mutation_outcomes=[],
+        )
+        turn = {
+            "reads": [],
+            "written": [],
+            "trace": [],
+            "touched": [],
+            "simple_list_substitutes": {"/admin-api/demo/items/simple-list": "/admin-api/demo/items/page"},
+        }
+        args_done = {
+            "status": "done",
+            "answer": "已在页面预填：560201 办公费 与 1002 银行存款，请核对后点击保存。",
+            "items": [{"item": "科目", "kind": "data", "status": "delivered", "receipts": [receipt]}],
+        }
+        with patch.object(ModelDrivenTurnExecutor, "_finish_feedback", return_value=""):
+            fb = YudaoTurnExecutor._finish_feedback(executor, s, turn, args_done)
+        self.assertEqual(fb, "")
+        self.assertNotIn("list_order_enforced", [ev for ev, _ in s.ledger.events])
+
     def test_turn_start_ordinal_missing_and_out_of_range_return_needs_input_with_zero_model_calls(self):
         class _NeverCallChat:
             def complete(self, *args, **kwargs):

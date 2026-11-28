@@ -93,7 +93,7 @@ HOMONYM_ENTITY_FAMILIES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...
     ),
     (
         "notice",
-        ("公告", "通知", "通知公告"),
+        ("公告", "通知公告"),
         ("system/notice", "oa/announcement"),
     ),
     (

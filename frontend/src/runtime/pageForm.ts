@@ -305,6 +305,33 @@ async function selectRadioChoice(
   }
 }
 
+/** Dismiss an open combobox popup and wait for any close transition so observe() sees unoccluded form controls. */
+async function dismissComboboxPopup(
+  element: HTMLInputElement,
+  popup: Element,
+  state: {content: string} | null,
+  bridge: FormControllerBridge,
+  current: () => boolean,
+): Promise<void> {
+  if (element.getAttribute('aria-expanded') === 'true' && state) {
+    const controls = [...state.content.matchAll(/(?:^|\n)\s*\*?\[(\d+)]</g)]
+      .map(m => Number(m[1])).filter(i => bridge.lookupIndex(i) === element)
+    if (controls.length === 1 && current()) {
+      await bridge.clickIndex(controls[0]!)
+      await sleep(50)
+    }
+  }
+  if ((element.getAttribute('aria-expanded') === 'true' || visibleElement(popup)) && current()) {
+    try {
+      element.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true}))
+      element.blur()
+    } catch { /* Non-DOM test elements may not support KeyboardEvent/blur. */ }
+  }
+  for (let wait = 0; wait < 8 && visibleElement(popup) && current(); wait++) {
+    await sleep(50)
+  }
+}
+
 async function selectComboboxChoice(
   index: number,
   element: HTMLInputElement,
@@ -368,6 +395,7 @@ async function selectComboboxChoice(
             browserContract.choice_failure.max_candidates,
             browserContract.choice_failure.max_label_chars,
           )
+          await dismissComboboxPopup(element, popup, null, bridge, () => current() && ownedListbox(element) === list)
           const afterDraft = draft()
           const bound = current() && ownedListbox(element) === list
           const unchanged = beforeDraft.length === afterDraft.length &&
@@ -471,19 +499,15 @@ async function selectComboboxChoice(
           browserContract.choice_failure.max_candidates,
           browserContract.choice_failure.max_label_chars,
         )
-        // Try the current control to dismiss the list. Some widgets only open on
-        // input clicks: an open popup alone is not a changed draft or selection.
-        if (element.getAttribute('aria-expanded') === 'true') {
-          const controls = [...state.content.matchAll(/(?:^|\n)\s*\*?\[(\d+)]</g)]
-            .map(m => Number(m[1])).filter(i => bridge.lookupIndex(i) === element)
-          // An open popup may remove its input from the controller's viewport
-          // indexes. Dismiss only with a unique fresh ref; no selection was
-          // made, so the unchanged-draft proof below does not require closing.
-          if (controls.length === 1 && current()) {
-            await bridge.clickIndex(controls[0]!)
-            await sleep(50)
-          }
-        }
+        // Try the current control to dismiss the list and wait for any close transition
+        // so the post-action observation sees unoccluded form controls.
+        await dismissComboboxPopup(
+          element,
+          popup,
+          state,
+          bridge,
+          () => current() && (tree ? ownedTree(element) === tree : ownedListbox(element) === list),
+        )
          const afterDraft = draft()
          const bound = current() && (tree ? ownedTree(element) === tree : ownedListbox(element) === list)
          const unchanged = beforeDraft.length === afterDraft.length &&

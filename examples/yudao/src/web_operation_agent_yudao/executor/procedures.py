@@ -1350,7 +1350,8 @@ class YudaoProceduresBase:
                 if failed or s.terminal_reason:
                     break
                 dispatched_any = True
-                expected.append((field_identity(element), text))
+                if not pair:
+                    expected.append((field_identity(element), text))
                 if pair and at == 0:
                     continue
                 coalesce_plain = False
@@ -1365,6 +1366,18 @@ class YudaoProceduresBase:
                     last_rcpt = getattr(self, "_last_action_receipt", None)
                     if not (kind in ("〔下拉〕", "〔单选〕") and _is_settled_action_receipt("select", last_rcpt)):
                         self._settled(s, waits=2)
+                if pair and at == 1:
+                    committed = _date_pair(anchor, s.obs.elements)
+                    if committed:
+                        for el_i, end_text, suffix in (
+                            (committed[0], ends[0], " 00:00:00"),
+                            (committed[1], ends[1], " 23:59:59"),
+                        ):
+                            obs_val = str(el_i.attrs.get("value") or "")
+                            val = obs_val if obs_val in {end_text, end_text + suffix} else end_text
+                            expected.append((field_identity(el_i), val))
+                    else:
+                        expected.append((field_identity(element), text))
             if s.terminal_reason:
                 detail = "；".join(said)
                 detail += ("；" if detail else "") + f"{label}：" + (

@@ -68,6 +68,23 @@ class NativeWriteHandler:
                 for g in grants if isinstance(g, dict)):
             raise BusinessToolPermissionError("related follow-up requires the actor's OWNER or WRITE permission")
 
+    def _require_crm_record_write(self, biz_type: int, record_id, actor: dict) -> None:
+        """Fail closed before approval/dispatch when the acting user lacks CRM OWNER/WRITE access."""
+        actor_info = self.client.get("system/auth/get-permission-info") or {}
+        roles = actor_info.get("roles")
+        if isinstance(roles, list) and "crm_admin" in roles:
+            return
+        grants = self.client.get("crm/permission/list", bizType=biz_type, bizId=record_id)
+        if not isinstance(grants, list):
+            raise BusinessToolRequestError("current CRM permission facts are unavailable")
+        if not any(
+            isinstance(g, dict)
+            and str(g.get("userId")) == str(actor["id"])
+            and str(g.get("level")) in {"1", "3"}
+            for g in grants
+        ):
+            raise BusinessToolPermissionError("当前账号没有该 CRM 记录的修改权限（需负责人或读写团队成员权限）。")
+
     def _require_follow_up_target_write(self, biz_type, record_id):
         """Reject an empty permission set before the nontransactional native create.
 
@@ -129,6 +146,8 @@ class NativeWriteHandler:
         aliases = {r.field: r.input for r in contract.relations}
         if update:
             record = self._target(contract.entity, args["target"], name_field=contract.name_field)
+            if contract.owner_type:
+                self._require_crm_record_write(contract.owner_type, record["id"], actor)
             snapshot = record
             if any(record.get(k) is None for k in contract.required):
                 raise BusinessToolRequestError("required current record fields are unavailable")

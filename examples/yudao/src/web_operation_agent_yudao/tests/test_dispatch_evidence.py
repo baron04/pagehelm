@@ -25,6 +25,7 @@ class DispatchEvidenceTests(unittest.TestCase):
     def test_native_ack_refusal_invalid_ack_and_partial_error_remain_distinct(self):
         replies = [({"code": 0, "data": 31}, "applied", None),
             ({"code": 403}, "rejected", BusinessToolPermissionError),
+            ({"code": 1020007001, "msg": "客户操作失败，原因：没有权限"}, "rejected", BusinessToolPermissionError),
             ({"code": 400, "msg": "请求参数类型错误:synthetic-invalid"}, "rejected", BusinessMutationRefusedError),
             ({"code": 400, "msg": "请求参数不正确:synthetic-invalid"}, "unknown", BusinessMutationIndeterminate),
             ({"code": 0}, "unknown", BusinessMutationIndeterminate),

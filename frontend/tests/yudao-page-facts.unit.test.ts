@@ -532,6 +532,9 @@ describe('native Yudao record and read completion facts', () => {
     facts.begin('/admin-api/member/user/get?id=105')!(200, {code: 0, data: {id: 105, nickname: 'Member 105'}})
     facts.begin('/admin-api/member/level/list-all-simple')!(403, null)
     expect(facts.readPageBlocker()).toBe(false)
+    // Http-level 403 toast emitted on auxiliary subcard/tab requests is also isolated once primary detail succeeds
+    document.body.querySelector('.el-message--error')!.textContent = '请求出错，请稍候重试403'
+    expect(facts.readPageBlocker()).toBe(false)
     // Non-permission error toast still blocks immediately
     document.body.insertAdjacentHTML('beforeend', '<div class="el-message--error">系统内部异常</div>')
     for (const el of document.querySelectorAll('.el-message--error')) {

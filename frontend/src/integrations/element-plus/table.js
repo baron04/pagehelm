@@ -17,6 +17,45 @@ export function collectVisibleElTableData(doc, findComponent, visibleFn = isElVi
   return tables
 }
 
+function _flattenElTableData(binding, store, rows) {
+  const data = store?.states?.data?.value
+  if (!Array.isArray(data) || !rows.length) return undefined
+  if (rows.some(item => item.querySelector(':scope > .el-table__expanded-cell'))) return undefined
+  const isTree = rows.some(item => item.matches('.el-table__row[class*="el-table__row--level-"]'))
+  if (!isTree) {
+    if (rows.length !== data.length) return undefined
+    const ids = data.map(item => item?.id)
+    if (ids.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(ids).size !== ids.length) return undefined
+    return data
+  }
+  const treeData = store?.states?.treeData?.value
+  const props = binding?.instance?.props || {}
+  const rowKey = typeof props.rowKey === 'string' && props.rowKey ? props.rowKey : 'id'
+  const childrenKey = typeof props.treeProps?.children === 'string' && props.treeProps.children
+    ? props.treeProps.children : 'children'
+  const defaultExpandAll = props.defaultExpandAll === true || props.defaultExpandAll === ''
+  const flat = []
+  const walk = (nodes, level) => {
+    if (!Array.isArray(nodes)) return
+    for (const node of nodes) {
+      if (!node || typeof node !== 'object') continue
+      flat.push({record: node, level})
+      const children = node[childrenKey]
+      if (!Array.isArray(children) || !children.length) continue
+      const key = node[rowKey] !== undefined && node[rowKey] !== null ? String(node[rowKey]) : ''
+      const expanded = treeData && key && Object.hasOwn(treeData, key)
+        ? Boolean(treeData[key]?.expanded) : defaultExpandAll
+      if (expanded) walk(children, level + 1)
+    }
+  }
+  walk(data, 0)
+  if (flat.length !== rows.length) return undefined
+  if (flat.some((item, idx) => !rows[idx].classList.contains(`el-table__row--level-${item.level}`))) return undefined
+  const ids = flat.map(item => item.record?.id)
+  if (ids.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(ids).size !== ids.length) return undefined
+  return flat.map(item => item.record)
+}
+
 /** Read a row from the same mounted `.el-table` that renders it. A row index alone
  * never survives sorting, filtering, replacement or a credential/page change. */
 export function boundElTableRecord(element, findComponent) {
@@ -38,17 +77,11 @@ export function boundElTableRecord(element, findComponent) {
   const store = body.instance.props?.store
   const stores = [binding.instance.store, binding.instance.proxy?.store, binding.instance.setupState?.store].filter(Boolean)
   if (!store || stores.some(item => item !== store)) return undefined
-  const data = store.states?.data?.value
   const rows = [...table.querySelectorAll('.el-table__body-wrapper tbody > tr')]
     .filter(item => item.closest('.el-table') === table)
   const index = rows.indexOf(row)
-  // Tree/expanded/virtual tables need their own component contract. Never align
-  // a DOM row against a differently shaped data array.
-  if (!Array.isArray(data) || rows.length !== data.length || index < 0 ||
-      rows.some(item => item.matches('.el-table__row[class*="el-table__row--level-"]') ||
-        item.querySelector(':scope > .el-table__expanded-cell')) ||
-      !Number.isSafeInteger(data[index]?.id) || data[index].id < 1 ||
-      data.filter(item => item?.id === data[index].id).length !== 1) return undefined
+  const data = _flattenElTableData(binding, store, rows)
+  if (!data || index < 0) return undefined
   const heads = [...table.querySelectorAll('.el-table__header-wrapper thead tr:last-child th')]
   const cells = [...row.children]
   if (heads.length !== cells.length || heads.length > 80) return undefined
@@ -72,9 +105,15 @@ export function readElTableRowToggle(element, row, findComponent) {
   const cell = area.closest('td')
   const store = table.instance.store || table.instance.proxy?.store || table.instance.setupState?.store
   const column = store?.states?.columns?.value?.find(c => cell?.classList.contains(c.id))
-  const field = column?.property
-  const records = store?.states?.data?.value
+  const rows = [...tableRoot.querySelectorAll('.el-table__body-wrapper tbody > tr')]
+    .filter(item => item.closest('.el-table') === tableRoot)
+  const records = _flattenElTableData(table, store, rows) || store?.states?.data?.value
   const record = Array.isArray(records) && records.find(r => String(r.id) === row.id)
+  const rawProp = column?.property
+  const field = typeof rawProp === 'string' && rawProp
+    ? rawProp
+    : (/^(?:状态|启用|开关|status)$/i.test((column?.label || '').trim()) && record && Object.hasOwn(record, 'status')
+      ? 'status' : undefined)
   const props = binding.instance.props
   const scalar = value => ['string', 'boolean', 'number'].includes(typeof value) &&
     (typeof value !== 'number' || Number.isFinite(value))
@@ -189,17 +228,28 @@ export function annotateObservedElTableRows(
       const start = marker.exec(html)
       if (!start) continue
       const end = html.indexOf(' />', start.index)
-      if (end < 0 || end - start.index > 8192) continue
+      if (end < 0 || end - start.index > 32768) continue
       observed = html.slice(start.index, end + 3)
       break
     }
     const body = observed.slice(observed.indexOf('>') + 1, -3)
-    const identities = rows.map(row => [...row.children].map(text).find(value =>
-      value.length >= 2 && value.length <= 80 && /[^\d.,-]/.test(value)))
+    const rowCells = rows.map(row => [...row.children].map(text))
+    const allCells = rowCells.flat()
+    const identities = rowCells.map(cells =>
+      cells.find(v => v.length >= 2 && v.length <= 80 && body.includes(v) && allCells.filter(x => x === v).length === 1)
+      || cells.find(v => v.length >= 2 && v.length <= 80 && /[^\d.,-]/.test(v) && body.includes(v))
+      || cells.find(v => v.length >= 2 && v.length <= 80 && /[^\d.,-]/.test(v))
+    )
     if (identities.some(identity => !identity) || new Set(identities).size !== rows.length) continue
-    const positions = identities.map(identity => body.indexOf(identity))
-    if (positions.some((position, index) => position < 0 || body.indexOf(identities[index], position + 1) >= 0 ||
-        index > 0 && position <= positions[index - 1])) continue
+    const positions = []
+    let cursor = 0
+    for (let index = 0; index < identities.length; index++) {
+      const pos = body.indexOf(identities[index], cursor)
+      if (pos < 0) { positions.length = 0; break }
+      positions.push(pos)
+      cursor = pos + identities[index].length
+    }
+    if (positions.length !== rows.length) continue
     for (let rowIndex = 0; rowIndex < rows.length && facts.length < 20; rowIndex++) {
       const cells = [...rows[rowIndex].children]
       if (cells.length !== heads.length) continue

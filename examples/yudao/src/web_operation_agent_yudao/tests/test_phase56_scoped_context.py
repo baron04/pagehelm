@@ -316,6 +316,26 @@ class Phase56ScopedContextTests(unittest.TestCase):
         self.assertIsNotNone(amb_upd)
         self.assertEqual(len(amb_upd[1]), 2)
 
+        # 6. `发条通知` maps to system/notice without hub ambiguity; bare `发条公告` stays ambiguous
+        self.assertIsNone(
+            check_hub_cross_module_write_ambiguity(
+                entity="system/notice",
+                is_create=True,
+                supplied_keys={"title", "content", "type", "status"},
+                obs_or_route=hub_obs,
+                current_request="发条通知：周五下午全员消防演练",
+            )
+        )
+        amb_ann = check_hub_cross_module_write_ambiguity(
+            entity="system/notice",
+            is_create=True,
+            supplied_keys={"title", "content", "type", "status"},
+            obs_or_route=hub_obs,
+            current_request="发条公告：周五放假",
+        )
+        self.assertIsNotNone(amb_ann)
+        self.assertEqual(len(amb_ann[1]), 2)
+
     def test_conventions_resolver_sibling_suppression_and_cross_module_preservation(self):
         convs = load_conventions(REFERENCE_CONVENTIONS)
 

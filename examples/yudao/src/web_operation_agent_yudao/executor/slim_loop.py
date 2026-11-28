@@ -1558,6 +1558,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             if (
                 not turn.get("written")
                 and not turn.get("handoff")
+                and not (isinstance(ctx.write_intent, WriteIntent) and ctx.write_intent.mode in {"draft", "save"})
                 and not ctx.explicit_sort
                 and simple_subs
                 and not turn.get("simple_list_bounced")
@@ -1620,6 +1621,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             if (
                 not turn.get("written")
                 and not turn.get("handoff")
+                and not (isinstance(ctx.write_intent, WriteIntent) and ctx.write_intent.mode in {"draft", "save"})
                 and not ctx.explicit_sort
                 and not args.get("table_ref")
                 and not turn.get("list_order_bounced")

@@ -186,6 +186,30 @@ describe('adapter-issued single-choice combobox drafts', () => {
       expect(s.option.getAttribute('aria-selected')).toBe('false')
     } finally {s.form.remove()}
   })
+  it('waits for popup dismissal transition and falls back to Escape on option_unavailable', async () => {
+    const s = setup()
+    let escaped = false
+    const page = new Page(s.api, (_, index) => index === 2 ? s.option : s.input, createRedactor())
+    s.api.getBrowserState = vi.fn(async () => ({url: location.href, title: '', content: '[2]<li role=option>Alex />'}))
+    s.api.clickElement = vi.fn(async () => {
+      s.list.hidden = false
+      s.input.setAttribute('aria-expanded', 'true')
+      return {success: true}
+    })
+    s.input.addEventListener('keydown', ev => {
+      if ((ev as KeyboardEvent).key === 'Escape') {
+        escaped = true
+        s.input.setAttribute('aria-expanded', 'false')
+        setTimeout(() => { s.list.hidden = true }, 80)
+      }
+    })
+    try {
+      await expect(page.select('e1', '99', 'Nobody')).rejects.toMatchObject({
+        code: 'option_unavailable', candidate_labels: ['Alex'], no_effect: true})
+      expect(escaped).toBe(true)
+      expect(s.list.hidden).toBe(true)
+    } finally {s.form.remove()}
+  })
   it('does not claim no effect when opening the list changed another local field', async () => {
     const s = setup()
     const other = document.createElement('input')

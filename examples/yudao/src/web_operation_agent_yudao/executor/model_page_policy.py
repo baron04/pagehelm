@@ -407,7 +407,19 @@ class NativeModelReadActions(NativeReadActions):
                 return False
             shown = controls[0].attrs.get("selected_option") if expected["option"] else controls[0].attrs.get("value", "")
             wanted = expected["option"] or expected["value"]
-            if shown != wanted and not (expected["option"] and controls[0].attrs.get("selected_option_path") == wanted):
+            pair_match = (
+                "pair_position" in expected
+                and not expected["option"]
+                and (
+                    (bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", wanted))
+                     and shown == wanted + (" 00:00:00" if expected["pair_position"] == 0 else " 23:59:59"))
+                    or (expected["pair_position"] == 0
+                        and expected.get("commit") is False
+                        and shown == ""
+                        and controls[0].attrs.get("aria-expanded") == "true")
+                )
+            )
+            if shown != wanted and not pair_match and not (expected["option"] and controls[0].attrs.get("selected_option_path") == wanted):
                 return False
             digests = expected["digests"]
             if expected.get("choice_readback"):
@@ -553,6 +565,7 @@ class NativeDraftSteps:
                     raise ActionAdmissionRefused("invalid_target")
                 prepared["pair_position"] = pair.index(element)
                 prepared["pair_label"] = pair[0].attrs.get("field_label", label)
+                prepared["commit"] = bool(args.get("commit", True))
             elif line:
                 prepared["line"] = line[1]
             else:
@@ -652,6 +665,19 @@ class NativeDraftSteps:
                 return False
         wanted = expected["option"] or expected["value"]
         if shown == wanted:
+            return True
+        if (
+            "pair_position" in expected
+            and not expected["option"]
+            and (
+                (bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", wanted))
+                 and shown == wanted + (" 00:00:00" if expected["pair_position"] == 0 else " 23:59:59"))
+                or (expected["pair_position"] == 0
+                    and expected.get("commit") is False
+                    and shown == ""
+                    and matches[0].attrs.get("aria-expanded") == "true")
+            )
+        ):
             return True
         return bool(expected["option"] and matches[0].attrs.get("selected_option_path") == wanted)
 
