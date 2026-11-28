@@ -46,8 +46,13 @@ class WriteIntentTests(unittest.TestCase):
             "按新增日期排序": "neutral",
             "这些已审核订单里还没入库的多少": "neutral",
             "已经审批的申请有多少": "neutral",
+            "帮我查下2026年10月待审核和已审核的记账凭证共有多少张，借方发生额合计多少？": "neutral",
+            "查一下未审核和已关闭的采购单数量": "neutral",
+            "统计待审批和免审核的报销单金额": "neutral",
+            "待提交的费用报销单有几张？": "neutral",
             "创建一个用户": "save",
             "审核这些订单": "save",
+            "把该账号关闭": "save",
         }
         for request, expected in examples.items():
             with self.subTest(request=request):

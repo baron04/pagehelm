@@ -1504,7 +1504,14 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             answer_text = str(args.get("answer") or "")
             simple_subs = turn.get("simple_list_substitutes") or {}
             main_called = turn.get("main_list_paths_called") or set()
-            if not ctx.explicit_sort and simple_subs and not turn.get("simple_list_bounced") and table_ctx is not None:
+            if (
+                not turn.get("written")
+                and not turn.get("handoff")
+                and not ctx.explicit_sort
+                and simple_subs
+                and not turn.get("simple_list_bounced")
+                and table_ctx is not None
+            ):
                 matched_simple = _match_turn_list_table(table_ctx[0], answer_text, min_matches=2)
                 if matched_simple is not None:
                     src_p = "/" + str(matched_simple[2].get("path") or "").lstrip("/")
@@ -1559,7 +1566,14 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         f"但当前答复引用了其它行（{wrong_row.display}）。请基于第 {binding.resolved_position} 行"
                         f"（{bound_item.display}）的真实读取结果重新作答。",
                     )
-            if not ctx.explicit_sort and not args.get("table_ref") and not turn.get("list_order_bounced") and table_ctx is not None:
+            if (
+                not turn.get("written")
+                and not turn.get("handoff")
+                and not ctx.explicit_sort
+                and not args.get("table_ref")
+                and not turn.get("list_order_bounced")
+                and table_ctx is not None
+            ):
                 matched_tbl = _match_turn_list_table(
                     table_ctx[0],
                     answer_text,
@@ -1630,13 +1644,14 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         "答复说已交接，但交接的表单或提交按钮已不在用户页上；核对当前页面，必要时重新交接。",
                     )
                 prompt_text = getattr(getattr(s, "message", None), "text", "") or ""
+                words_prompt = _words(prompt_text)
                 intent = ctx.write_intent
                 is_save_request = (
                     (isinstance(intent, WriteIntent) and intent.mode == "save")
                     or (
                         turn.get("writes") is not None
-                        and bool(re.search(r"修改|更新|更改", _words(prompt_text)))
-                        and not _QUESTION_PROMPT.search(_words(prompt_text))
+                        and bool(re.search(r"修改|更新|更改", words_prompt))
+                        and not _QUESTION_PROMPT.search(words_prompt)
                     )
                 )
                 if (is_save_request
@@ -1654,7 +1669,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         unexecuted_write = bool(_WRITE_UNEXECUTED.search(answer_str))
                         no_read_direct_done = (
                             not turn.get("read_tables_used")
-                            and not _QUESTION_PROMPT.search(_words(prompt_text))
+                            and not _QUESTION_PROMPT.search(words_prompt)
                         )
                         if claimed_write or unexecuted_write or no_read_direct_done:
                             return DeliveryFeedback(
@@ -1993,8 +2008,17 @@ _NEGATED_PAGE_OBLIGATION = re.compile(
 _ALREADY_SATISFIED = re.compile(r"已是|已经为|已经是|无需修改|原本就是|保持一致|未发生变化")
 _WRITE_UNEXECUTED = re.compile(r"未(?:执行|完成|成功|提交|保存|修改|写入)|尚未|未能")
 _WRITE_CLAIMED = re.compile(
-    r"(?:已(?:为您|经)?(?:成功)?[^，。；！？\n]{0,16}?(?:处理|完成|修改|更新|更改|改为|改成|设为|置为|新建|创建|添加|"
-    r"删除|关闭|启用|停用|审批|审核|反审批|提交|保存|写入|清空|分配|领取|放入公海|登记|记入))(?!的)"
+    r"(?:"
+    r"(?:已(?:为您|经|成功)(?:成功)?[^，。；！？\n]{0,16}?(?:处理|完成|修改|更新|更改|改为|改成|设为|置为|新建|创建|添加|"
+    r"删除|关闭|启用|停用|审批|审核|反审批|提交|保存|写入|清空|分配|领取|放入公海|登记|记入))"
+    r"|"
+    r"(?:已[^，。；！？|\n]{0,16}?(?:修改|更新|更改|改为|改成|设为|置为|新建|创建|添加|删除|清空|分配|领取|放入公海|写入|登记|记入))"
+    r"|"
+    r"(?:已(?:把|将|对|替|给)[^，。；！？|\n]{1,20}?(?:处理|完成|关闭|启用|停用|审批|审核|反审批|提交|保存))"
+    r"|"
+    r"(?:已(?:处理|完成|关闭|启用|停用|审批|审核|反审批|提交|保存)"
+    r"(?!(?:的|\s*(?:[|｜:：—*\-_`()（）【】\[\]、,，;；/]|\d|共|合计|总计|笔数|张数|条数|数量|金额|状态|单据|凭证|记录|订单|合同|流程|客户|任务))))"
+    r")(?!的)"
 )
 _WRITE_HANDOFF_DISCLAIMER = re.compile(r"尚未提交|未提交|手动点击|预填")
 _QUESTION_PROMPT = re.compile(r"[?？]|什么|哪些|多少|几个|能否|能不能|是否|为什么|怎么|如何|查一下|查询|统计|列出")

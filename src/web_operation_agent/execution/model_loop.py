@@ -103,6 +103,20 @@ from .loop_guard import (
 )
 from .turn_trace import render_expanded_table_text
 
+
+def _goto_cycle_route(name: str, args: dict) -> str:
+    """Return normalized SPA route + query for plain navigations to detect repeated loops."""
+    if name != "goto" or not isinstance(args, dict) or args.get("open"):
+        return ""
+    raw = str(args.get("path") or args.get("url") or "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    if parsed.fragment.startswith("/"):
+        parsed = urlsplit(parsed.fragment)
+    path = parsed.path.rstrip("/") or "/"
+    return f"{path}?{parsed.query}" if parsed.query else path
+
 COMPLETION_REVIEW_SPEC = ProgramCheckSpec(
     name="completion_review",
     checks_what="independent completion verification confirms the final answer satisfies the full request when required",
@@ -1652,6 +1666,10 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
             )
             if handoff_payload is not None and hasattr(s, "handoff_payload"):
                 s.handoff_payload = handoff_payload
+        written_count = len(turn.get("written") or ())
+        if (confirmed and handoff is not None and result.marked) or written_count > turn.get("_goto_written_count", 0):
+            turn["_goto_written_count"] = written_count
+            turn.pop("goto_route_counts", None)
         if has_observation:
             read_observation_available = True
             if has_page_action:
@@ -2359,6 +2377,35 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     position += 1
                     continue
                 where = (name, json.dumps(args, sort_keys=True, ensure_ascii=False), self._page_fingerprint(s.obs))
+                goto_route = _goto_cycle_route(name, args)
+                if goto_route and not turn.get("handoff"):
+                    goto_counts = turn.setdefault("goto_route_counts", {})
+                    seen_count = goto_counts.get(goto_route, 0)
+                    if seen_count >= 3:
+                        turn["stalled"] = max(turn.get("stalled", 0), 3) + (1 if seen_count > 3 else 0)
+                        goto_counts[goto_route] = seen_count + 1
+                        if turn["stalled"] > 3:
+                            record_check_fired(
+                                s.ledger,
+                                s=s,
+                                trace=trace,
+                                check=SAME_STEP_STALLED_SPEC.name,
+                                outcome="blocked",
+                                attempt=turn["stalled"],
+                                answer_preserved=False,
+                            )
+                            s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
+                            harness.set_stop_reason(s, "same_step_stalled", trace=trace)
+                            return "同一步重复了几次都没有效果，本次没有完成。"
+                        unseen = unseen or name
+                        if "stalled_summary_at" not in turn:
+                            turn["stalled_summary_at"] = taken
+                        self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                            "未执行：本轮已连续多次重复跳转同一页面但未取得新进展。"
+                            "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"})
+                        position += 1
+                        continue
+                    goto_counts[goto_route] = seen_count + 1
                 if acts and where in turn["done"]:
                     # The same step from a page that shows the same: it led nowhere the first time.
                     turn["stalled"] += 1

@@ -232,6 +232,40 @@ class TurnTablesTest(unittest.TestCase):
             executor._finish_feedback(read_state, {"read_tables_used": True}, {"status": "done", "answer": "共有 2 家供应商。"}),
             "",
         )
+        # Pure query with status words ("待审核/已审核") in Markdown table or counts must never trip delivery_write_unverified.
+        voucher_q = "帮我查下2026年10月待审核和已审核的记账凭证共有多少张，借方发生额合计多少？"
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent(voucher_q),
+        )
+        voucher_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=voucher_q))
+        voucher_ans = "| 状态 | 张数 | 借方合计 |\n|---|---|---|\n| **待审核** | 3 | 12500.00 |\n| **已审核** | 0 | 0.00 |\n\n待审核 3 张，已审核（0张）。"
+        self.assertEqual(
+            executor._finish_feedback(voucher_state, {"read_tables_used": True}, {"status": "done", "answer": voucher_ans}),
+            "",
+        )
+        # Question about update timestamp with "更新" must not be misclassified as an unexecuted write,
+        # while polite/mixed real write prompts still trigger delivery_write_unverified.
+        ts_q = "查询合同A的更新时间是什么，目前是否已审批？"
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent(ts_q),
+        )
+        ts_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=ts_q))
+        self.assertEqual(
+            executor._finish_feedback(ts_state, {"read_tables_used": True, "writes": object()}, {"status": "done", "answer": "更新时间为 2026-10-20，当前已审批通过。"}),
+            "",
+        )
+        polite_w = "能帮我新增一个客户叫星河科技吗？"
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent(polite_w),
+        )
+        polite_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text=polite_w))
+        self.assertEqual(
+            executor._finish_feedback(polite_state, {}, {"status": "done", "answer": "已新建客户星河科技。"}).code,
+            "delivery_write_unverified",
+        )
 
     def test_unobserved_page_result_cannot_issue_a_page_state_receipt(self):
         from web_operation_agent.execution.model_loop_contracts import LoopToolResult

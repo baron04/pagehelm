@@ -576,6 +576,62 @@ class CoreCheckEmissionTests(unittest.TestCase):
                 [{"check": "same_step_stalled", "outcome": "blocked", "attempt": 4, "answer_preserved": False}],
             )
 
+    def test_repeated_goto_navigation_cycle_forces_finish_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            goto_step = _call("goto", path="/mall/trade/after-sale")
+            c1 = _call("click", index=55)
+            c2 = _call("click", index=70)
+            replies = [
+                _reply(goto_step),
+                _reply(c1),
+                _reply(c2),
+                _reply(goto_step),
+                _reply(c1),
+                _reply(c2),
+                _reply(goto_step),
+                _reply(c1),
+                _reply(c2),
+                _reply(goto_step),
+                _reply(_call("finish", status="cannot", answer="已通过接口查到售后单号，但页面反复跳转详情未果。")),
+            ]
+            executed = []
+
+            def _run(_ex, name, arguments):
+                executed.append(name)
+                ep = _ex.state.obs.epoch + 1
+                _ex.state.obs = PageObservation(
+                    1,
+                    ep,
+                    "https://synthetic.test/mall/trade/after-sale",
+                    "List",
+                    [],
+                    [ElementRef("e1", "button", f"Btn-{ep}", "button", ep)],
+                    content=f"List-{ep}",
+                    render_state="ready",
+                    page_route="/mall/trade/after-sale",
+                )
+                return LoopToolResult("ok", kind="page")
+
+            ex = _CheckExecutor(Path(tmp), replies, handler=_run)
+            ex.model_steps = 40
+            ex._tools = lambda turn: [
+                {"type": "function", "function": {"name": "goto", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "click", "parameters": {"type": "object"}}},
+                FINISH_TOOL,
+            ]
+            answer = ex.run()
+            self.assertEqual(answer, "已通过接口查到售后单号，但页面反复跳转详情未果。")
+            self.assertEqual(executed.count("goto"), 3)
+            self.assertEqual(ex.state.chat.offered_tools[-1], ["finish"])
+            self._assert_checks(ex, [])
+
+        # Distinct hash routes (#/...) and query parameters (?id=1..4) must not be conflated.
+        from web_operation_agent.execution.model_loop import _goto_cycle_route
+        hash_routes = {_goto_cycle_route("goto", {"url": f"https://app.test/#/{p}"}) for p in ("a", "b", "c", "d")}
+        self.assertEqual(hash_routes, {"/a", "/b", "/c", "/d"})
+        detail_routes = {_goto_cycle_route("goto", {"path": f"/detail?id={i}"}) for i in range(1, 5)}
+        self.assertEqual(len(detail_routes), 4)
+
     def test_model_answer_not_delivered_returned_and_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             ex = _CheckExecutor(
