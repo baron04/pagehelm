@@ -155,7 +155,8 @@ class TurnTablesTest(unittest.TestCase):
         self.assertFalse(executor._completion_proved(state, "goto", {"answer": "已打开"}, result))
         feedback = executor._tool_feedback(state, turn, "goto", result, result.feedback)
         reference = next(iter(turn["page_delivery_receipts"]))
-        self.assertIn(reference, feedback)
+        self.assertEqual(feedback, "已打开")
+        self.assertNotIn(reference, feedback)
         # A current page receipt is sufficient; a separate API read is optional.
         args = {"answer": "已打开", "items": [
             {"item": "用户页", "kind": "page", "status": "delivered",
@@ -188,6 +189,49 @@ class TurnTablesTest(unittest.TestCase):
         self.assertEqual(executor._finish_feedback(state, turn, args).code, "delivery_page_handoff")
         args["answer"] = "已打开"
         self.assertEqual(executor._finish_feedback(state, turn, args), "")
+        # Without explicit items, server-side deterministic checks still catch stale handoff & leaked credentials.
+        self.assertEqual(
+            executor._finish_feedback(state, turn, {"status": "done", "answer": "表单已填好并标出提交按钮。"}).code,
+            "delivery_page_handoff",
+        )
+        self.assertEqual(
+            executor._finish_feedback(state, turn, {"status": "done", "answer": "password=very-secret-value"}).code,
+            "delivery_sensitive",
+        )
+        # P0 #1: mixed page + API read wipes self._tool_receipts, but turn["page_action_completed"] preserves page proof.
+        from web_operation_agent_yudao.writes.write_intent import classify_write_intent
+        mixed_obs = SimpleNamespace(url="https://synthetic.invalid/crm/customer", page_route="/crm/customer", elements=[],
+            to_json=lambda: {"url": "https://synthetic.invalid/crm/customer", "epoch": 5, "content": "List", "elements": []})
+        mixed_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text="打开客户列表并统计总数"))
+        executor._tool_receipts = [SimpleNamespace(action="goto", ok=True, observation=mixed_obs, command_id="g1")]
+        mixed_turn = {}
+        executor._tool_feedback(mixed_state, mixed_turn, "goto", LoopToolResult("已打开", kind="page"), "已打开")
+        executor._tool_receipts = []  # wiped by subsequent call_api/sql
+        executor._tool_feedback(mixed_state, mixed_turn, "call_api", LoopToolResult("total=2", kind="read"), "total=2")
+        self.assertEqual(executor._finish_feedback(mixed_state, mixed_turn, {"status": "done", "answer": "已打开并共 2 条。"}), "")
+        # P0 #2: fabricated write completion without items is caught; already-satisfied and read queries pass.
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent("把林舟的职位改为总监"),
+        )
+        write_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text="把林舟的职位改为总监"))
+        self.assertEqual(
+            executor._finish_feedback(write_state, {}, {"status": "done", "answer": "已为您将林舟的职位改为总监。"}).code,
+            "delivery_write_unverified",
+        )
+        self.assertEqual(
+            executor._finish_feedback(write_state, {}, {"status": "done", "answer": "林舟当前职位已是总监，无需修改。"}),
+            "",
+        )
+        executor.turn_context = SlimTurnContext(
+            turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
+            write_intent=classify_write_intent("查一下今年添加的供应商有哪些"),
+        )
+        read_state = SimpleNamespace(obs=mixed_obs, ledger=Mock(), message=SimpleNamespace(text="查一下今年添加的供应商有哪些"))
+        self.assertEqual(
+            executor._finish_feedback(read_state, {"read_tables_used": True}, {"status": "done", "answer": "共有 2 家供应商。"}),
+            "",
+        )
 
     def test_unobserved_page_result_cannot_issue_a_page_state_receipt(self):
         from web_operation_agent.execution.model_loop_contracts import LoopToolResult

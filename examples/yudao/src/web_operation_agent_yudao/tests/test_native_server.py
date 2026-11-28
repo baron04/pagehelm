@@ -308,8 +308,8 @@ class NativeHostTests(unittest.TestCase):
         self.assertNotIn("summary", tools["call_api"]["properties"])
         self.assertNotIn("deliver", tools["call_api"]["properties"])
         self.assertNotIn("read_answer", tools["finish"]["properties"])
-        self.assertIn("items", tools["finish"]["required"])
-        self.assertIn("kind", tools["finish"]["properties"]["items"]["items"]["required"])
+        self.assertNotIn("items", tools["finish"]["properties"])
+        self.assertEqual(tools["finish"]["required"], ["status", "answer"])
         # The untraced-number closing check is wired for row-table turns too
         # (v1.10): the profile hook is present on every product executor.
         self.assertIsNotNone(executor.profile.untraced_numbers)

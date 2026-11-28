@@ -103,13 +103,6 @@ TOOLS = [
     _tool("entity_rules", "查询业务对象在源码中的拒绝条件、跨表连带影响、操作可见与字段可改规则。", {
         "target": {"type": "string", "description": "业务对象名或接口前缀，如 秒杀活动、promotion/seckill-activity"},
         "operation": {"type": "string", "description": "可选：操作词，如 删除、关闭、审批"}}, ["target"]),
-    _tool("load_domain_guide", "读取某个业务域的只读口径与消歧说明（读写定位通用，不构成写入授权）。"
-          "可选域：crm-sales、erp-trade-stock、erp-finance、mall-catalog-promo、"
-          "mall-trade-aftersale、hrm-org-salary、fms-accounting、oa-bpm-system。", {
-        "domain": {"type": "string", "enum": [
-            "crm-sales", "erp-trade-stock", "erp-finance", "mall-catalog-promo",
-            "mall-trade-aftersale", "hrm-org-salary", "fms-accounting", "oa-bpm-system",
-        ]}}, ["domain"]),
     SWITCH_DOMAIN_SCHEMA,
     _tool("call_api", "以当前用户身份调用只读接口（GET）。分页接口须带 pageNo 和 pageSize。", {
         "path": {"type": "string"},
@@ -183,11 +176,11 @@ SYSTEM_READ = """1. 读同账号接口。search_api 找接口，call_api 读数�
 3）缺接口/字段/记录或读取失败不能核实时用 cannot 或追问；不把已提交的参数当作返回行确已满足条件的证明；用已读字段核对，范围未读全不报全量合计、极值或不存在。
 4）同名先按组织用语约定和所在模块消歧，仍有多条列候选追问（2~4条附 options）；关联条件和分组用同账号编号，展示用名称。组织审阅过的业务用语约定照用，不自行套用额外默认条件。
 5）问单条记录详情优先查详情接口，不用列表摘要代替。
-6）改数据先读现值，已满足则说明；追加备注时保留原值再追加。删改/作废/关闭/反审或问限制与连带影响时先调 entity_rules 再读现值；跨模块消歧或金额口径拿不准时用 load_domain_guide。
-7）API 写入须经用户批准、程序执行及同账号回读核验，无已核验回执不声称写成；仅 API 未覆盖或明示草稿预填时走页面原生表单预填交接。
+6）改数据先读现值，已满足则说明；追加备注时保留原值再追加。删改/作废/关闭/反审或问限制与连带影响时先调 entity_rules 再读现值；跨业务域时调 switch_domain。
+7）API 写入须经用户批准、程序执行及同账号回读核验，无已核验结果不声称写成；仅 API 未覆盖或明示草稿预填时走页面原生表单预填交接。
 8）查无结果要说清条件和范围（主体存在而绑定子集读全为 0 条时直接 finish(status="done") 说明 0 条，不用 cannot）；CRM sceneType 只按明示负责/参与/下属使用；历史答复不算当前证据。
 9）最早、最晚、最大、最小等有并列（含全 0）须列全所有并列记录，不擅自挑 1 条；取前 N 名保留第 N 名并列。
-- 最后调用 finish：answer 写正文，items 列交付项与回执号（20 行以上大表优先带 table_ref="t1"|"q1" 由服务端渲染完整表格，answer 写摘要）。
+- 最后调用 finish 交付（20 行以上大表优先带 table_ref="t1"|"q1" 由服务端渲染完整表格，answer 写摘要）。
 """
 TABLE_READ_RULES = SYSTEM_READ
 
@@ -195,8 +188,7 @@ PAGE_DELIVERY_RULES = """
 页面落点要求：
 - 用户要求定位、调出、打开详情、切页签、点树节点或列表筛选时，结果必须落在当前用户页上（“调出”须在列表页按条件筛好并停在列表，不点进单条记录；接口数据或文字名单不能代替）。
 - 用户已在具体业务页或弹窗并用“这单、当前页、这个”指代时，直接基于当前页面观察操作，不脱离当前页盲搜。
-- 筛选须核对观察中“页面生效的查询”与可见表格行（0 行说明已核验条件与空结果；未核验不称筛选成功）。
-- 定位动作不带 answer，看清最新观察后再用 finish 交付（finish.items 的 kind 用 data/page/write；页面交付用 kind=page，receipts 可为空；交付当前详情弹窗时写 container=dialog；程序会核验用户页不在首页、无无关弹窗遮罩且表单交接仍在）。
+- 筛选须核对观察中“页面生效的查询”与可见表格行（0 行说明已核验条件与空结果；未核验不称筛选成功）。定位动作不带 answer，看清最新观察后再调 finish；程序会核验用户页不在首页、无无关弹窗遮罩且表单交接仍在。
 """
 
 TABLE_TOOLS = (

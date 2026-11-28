@@ -930,13 +930,14 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         dynamic_tools: list[dict] = []
         writes = turn.get("writes")
         if writes is not None:
-            tools += WRITE_TOOLS
             if self.direct_skill_operations:
                 tools.append(PROPOSE_OPERATION_TOOL)
+            else:
+                tools += WRITE_TOOLS
             resident_fn = getattr(writes, "resident_definitions", None)
             dynamic_fn = getattr(writes, "dynamic_definitions", None)
             resident_defs = resident_fn() if callable(resident_fn) else writes.definitions()
-            dynamic_defs = dynamic_fn() if callable(dynamic_fn) else ()
+            dynamic_defs = () if self.direct_skill_operations else (dynamic_fn() if callable(dynamic_fn) else ())
             for definition in resident_defs:
                 schema = definition.schema
                 schema["function"]["description"] = _OPERATION_NOTE + definition.description
@@ -1327,6 +1328,9 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         else:
             schema = next((item["function"]["parameters"] for item in self._tools(turn)
                            if item["function"]["name"] == name), None)
+            if schema is None and writes is not None and self.direct_skill_operations:
+                schema = next((item["function"]["parameters"] for item in WRITE_TOOLS
+                               if item["function"]["name"] == name), None)
             if schema is None:
                 owned = writes.owner_for_operation(name) if writes is not None else None
                 if owned is not None and self.direct_skill_operations:
@@ -1695,7 +1699,11 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
             rest = {(c.get("function") or {}).get("name") for c in calls[position + 1:]}
             hidden = self._completion_conflict(s.obs, answer)
             if not self.program_read_delivery and turn.get("read_tables_used"):
-                text += " 此处的 answer 未交付；请先看本次回执，再用 finish 逐项交付。"
+                has_items = "items" in self._finish_tool(turn)["function"]["parameters"].get("properties", ())
+                text += (
+                    " 此处的 answer 未交付；请先看本次回执，再用 finish 逐项交付。"
+                    if has_items else " 此处的 answer 未交付；请先看本次结果，再用 finish 交付。"
+                )
             elif turn.get("query_answers"):
                 text += (" 这一步带的answer没有用上：本轮已有服务端读取交付。页面操作回执返回后，"
                          "用finish选择完整read_answer；不能通过页面答复省略或改抄这份结果。")
@@ -2072,11 +2080,14 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     attempt=1,
                     answer_preserved=False,
                 )
+                has_items = "items" in self._finish_tool(turn)["function"]["parameters"].get("properties", ())
                 self._messages.append({"role": "user", "content":
                     "刚才的普通中间输出没有发送给用户。请用工具继续；全部完成或确实做不到时调用 finish，"
                     "把完整正文写入 finish.answer。" + (
                         "已有列表交付引用则用read_answer且answer为空，正文由程序交付。"
-                        if self.program_read_delivery else "逐项填写交付状态与回执。") +
+                        if self.program_read_delivery else (
+                            "逐项填写交付状态与回执。" if has_items else "按 finish 工具定义填写 status 与 answer。"
+                        )) +
                     "不能引用未发送的‘上一条答复’；未核实或未完整交付的部分如实说明。"})
                 continue
             finish, changed_page, unwritten, unseen = None, False, False, ""
@@ -2248,8 +2259,12 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                             if selected is not None and rendering.text not in args["answer"]:
                                 raise BusinessToolRequestError("source composition would omit read-answer rows")
                     except BusinessToolRequestError:
-                        feedback = DeliveryFeedback("invalid_finish_schema",
-                            "结束参数不符合工具定义；请核对交付项、状态及本轮回执。")
+                        has_items = "items" in self._finish_tool(turn)["function"]["parameters"].get("properties", ())
+                        feedback = DeliveryFeedback(
+                            "invalid_finish_schema",
+                            "结束参数不符合工具定义；请核对交付项、状态及本轮回执。"
+                            if has_items else "结束参数不符合工具定义；请按 finish 定义提供 status 与 answer。",
+                        )
                         corrected = self._delivery_correction(s, turn, args, feedback)
                         if corrected is not None:
                             finish = corrected
@@ -2261,8 +2276,10 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                             "content": "没有结束：结束参数不符合工具定义。" + (
                                 "已经请求列表交付时，done必须选择工具给出的read_answer且answer为空；"
                                 "所选结果须完整并能在最终文本预算内全部显示。不完整或超出预算时用cannot如实说明，"
-                                "不可压缩为规律后声称全部列出。" if self.program_read_delivery
-                                else "请按 finish 的定义提供交付项、状态和回执。")})
+                                "不可压缩为规律后声称全部列出。" if self.program_read_delivery else (
+                                    "请按 finish 的定义提供交付项、状态和回执。"
+                                    if has_items else "请按 finish 的定义提供 status 与 answer。"
+                                ))})
                         position += 1
                         continue
                     except (ValueError, KeyError):

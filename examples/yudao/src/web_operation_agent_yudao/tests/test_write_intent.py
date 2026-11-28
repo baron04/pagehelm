@@ -92,7 +92,17 @@ class WriteIntentTests(unittest.TestCase):
             "在用户列表筛选财务部门，再统计人数": True,
         }
         for request, expected in cases.items():
-            with self.subTest(request=request), patch.object(parent, "_tools", return_value=[]):
+            with self.subTest(request=request, verify=False), patch.object(parent, "_tools", return_value=[]):
+                executor.verify = False
+                executor.turn_context = SlimTurnContext(
+                    current_request=request,
+                    write_intent=classify_write_intent(request),
+                )
+                turn = {"writes": None, "query_answers": {"read_1": object()}}
+                executor._tools(turn)
+                self.assertFalse(bool(turn.get("review_completion")))
+            with self.subTest(request=request, verify=True), patch.object(parent, "_tools", return_value=[]):
+                executor.verify = True
                 executor.turn_context = SlimTurnContext(
                     current_request=request,
                     write_intent=classify_write_intent(request),

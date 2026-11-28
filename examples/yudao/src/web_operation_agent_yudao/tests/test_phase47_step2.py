@@ -129,7 +129,8 @@ class Phase47Step2Tests(unittest.TestCase):
         self.assertIn("hrm/recruit/post", books["hrm-org-salary"])
         self.assertIn("hrm/salary/employee-info", books["hrm-org-salary"])
         self.assertIn("entity_rules", TABLE_READ_RULES)
-        self.assertIn("load_domain_guide", TABLE_READ_RULES)
+        self.assertIn("switch_domain", TABLE_READ_RULES)
+        self.assertNotIn("load_domain_guide", TABLE_READ_RULES)
 
         # Missing directory degrades to {} instead of raising FileNotFoundError
         with patch("importlib.resources.files") as mock_files:

@@ -984,22 +984,9 @@ class Phase51G0Tests(unittest.TestCase):
                         {"field": "entryTime", "value": "2026-10-25 00:00:00"},
                     ],
                 })),
-                lambda msgs: _reply(("finish", {
+                lambda _msgs: _reply(("finish", {
                     "status": "done",
                     "answer": "已创建员工档案张三（ID=901）。",
-                    "items": [{
-                        "item": "新增员工张三",
-                        "kind": "write",
-                        "status": "delivered",
-                        "receipts": [
-                            next(
-                                line.split("：", 1)[1].strip()
-                                for m in reversed(msgs)
-                                for line in str(m.get("content") or "").splitlines()
-                                if "本轮工具回执：" in line
-                            )
-                        ],
-                    }],
                 })),
             ])
             executor = YudaoTurnExecutor(
@@ -1072,7 +1059,6 @@ class Phase51G0Tests(unittest.TestCase):
                 _reply(("finish", {
                     "status": "cannot",
                     "answer": "合同缺少对应回款计划，未擅自新建回款计划。",
-                    "items": [{"item": "登记实际回款", "kind": "write", "status": "undelivered", "receipts": []}],
                 })),
             ])
             channel_guard = _Channel(page_url="https://app.test/#/index", decision="approved", principal=principal)

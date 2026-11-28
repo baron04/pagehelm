@@ -251,10 +251,7 @@ class Wave3Arc04Arc06Ux02Tests(unittest.TestCase):
                     return reply(call("call_api", path="orders/page", params='{"pageNo": 1, "pageSize": 10}'))
                 if idx == 1:
                     return reply(call("sql", query="SELECT no, price FROM t1 ORDER BY no"))
-                receipts = sorted(ex._ctx().turn_tables[0].receipts)
-                return reply(call("finish", status="done", answer="共 2 条订单。", table_ref="q1", items=[
-                    {"item": "订单表", "kind": "data", "status": "delivered", "receipts": [receipts[-1]]},
-                ]))
+                return reply(call("finish", status="done", answer="共 2 条订单。", table_ref="q1"))
 
             ex.chat.complete_cancellable = dynamic_chat
             ex.channel.session_id = "s"
@@ -291,9 +288,7 @@ class Wave3Arc04Arc06Ux02Tests(unittest.TestCase):
             mclient,
             replies=[
                 reply(call("call_api", path="orders/page", params='{"pageNo": 1, "pageSize": 2}', fields=["no", "price"])),
-                reply(call("finish", status="cannot", answer="读取完成", items=[
-                    {"item": "订单", "kind": "data", "status": "undelivered", "receipts": []},
-                ])),
+                reply(call("finish", status="cannot", answer="读取完成")),
             ],
         )
         published_step_payloads = []
@@ -340,7 +335,6 @@ class Wave3Arc04Arc06Ux02Tests(unittest.TestCase):
                         {"id": "c1", "label": "星河科技（#101）", "prompt": "查看编号 101 的星河科技"},
                         {"id": "c2", "label": "星河科技（#202）", "prompt": "查看编号 202 的星河科技"},
                     ],
-                    items=[{"item": "客户详情", "kind": "data", "status": "undelivered", "receipts": []}],
                 )),
             ],
         )

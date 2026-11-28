@@ -740,14 +740,6 @@ class YudaoProceduresBase:
         if name == "entity_rules":
             self._note(s, stage="search", what="rules", term=args["target"], tool=name, arguments=said)
             return LoopToolResult(self._entity_rules(s, args["target"], args.get("operation", "")), kind="read")
-        if name == "load_domain_guide":
-            from ..rules.skill_packages import domain_playbooks
-            domain = str(args.get("domain") or "").strip()
-            self._note(s, stage="search", what="guide", term=domain, tool=name, arguments=said)
-            guide = domain_playbooks().get(domain)
-            if not guide:
-                return LoopToolResult(f"未知业务域：{domain}", kind="read", state="refused", error_code="unknown_domain")
-            return LoopToolResult(guide, kind="read")
         if name == "switch_domain":
             from .domain_toolpacks import YUDAO_DOMAIN_PACKS, format_domain_contract, resolve_domain_pack
             domain_arg = str(args.get("domain") or "").strip()
@@ -2028,10 +2020,6 @@ class YudaoProceduresBase:
     def prepare_read(self, name: str, arguments: dict, *, observation=None, operation=None):
         """Pure-read worker preparation; never mutates `TurnTables`, `ActorKnowledge`, or `SlimTurnContext`."""
         del observation
-        if name == "load_domain_guide":
-            from ..rules.skill_packages import domain_playbooks
-            domain = str(arguments.get("domain") or "").strip()
-            return {"domain": domain, "guide": domain_playbooks().get(domain)}
         with self._worker_read_scope(operation):
             if name == "search_api":
                 _docs, cat_src, cat_ui = self._compiled_catalog_inputs()
@@ -2139,13 +2127,6 @@ class YudaoProceduresBase:
             key: value for key, value in arguments.items()
             if isinstance(value, (str, int, float)) and not isinstance(value, bool)
         }
-        if name == "load_domain_guide":
-            domain = prepared["domain"]
-            self._note(context, stage="search", what="guide", term=domain, tool=name, arguments=said)
-            guide = prepared["guide"]
-            if not guide:
-                return LoopToolResult(f"未知业务域：{domain}", kind="read", state="refused", error_code="unknown_domain")
-            return LoopToolResult(guide, kind="read")
         if name == "search_api":
             self._note(context, stage="search", what="source", term=prepared["keyword"], tool=name, arguments=said)
             return LoopToolResult(prepared["text"])

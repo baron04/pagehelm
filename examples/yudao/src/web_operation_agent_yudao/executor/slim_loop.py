@@ -71,7 +71,11 @@ from web_operation_agent.execution.model_loop_contracts import (
 from web_operation_agent.execution.native_submit import _confirm_words
 from web_operation_agent.execution.value_source import note_receipt
 from web_operation_agent.goal.data import DataRefused
-from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS, SessionHandoffPolicy
+from web_operation_agent.privacy import (
+    BASELINE_SESSION_HANDOFFS,
+    SessionHandoffPolicy,
+    has_unredacted_sensitive_assignment,
+)
 from web_operation_agent.schemas.browser import FORM_INPUT_CONTROLS
 
 from ..reads.answer_numbers import untraced as untraced_answer_numbers
@@ -131,8 +135,8 @@ from .procedures import (
     build_handoff_facts,
 )
 
-_STATUS_READ_TOOLS = frozenset({"find_record", "search_api", "call_api", "entity_rules", "load_domain_guide", "switch_domain", "finish"})
-_CONCURRENT_READ_TOOLS = frozenset({"call_api", "find_record", "search_api", "entity_rules", "load_domain_guide"})
+_STATUS_READ_TOOLS = frozenset({"find_record", "search_api", "call_api", "entity_rules", "switch_domain", "finish"})
+_CONCURRENT_READ_TOOLS = frozenset({"call_api", "find_record", "search_api", "entity_rules"})
 
 YUDAO_CHECK_SPECS: dict[str, ProgramCheckSpec] = {
     "read_only_question": ProgramCheckSpec(
@@ -836,13 +840,14 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
     def _tools(self, turn):
         ctx = self._ctx()
         intent = ctx.write_intent
-        page_request = re.search(
-            r"打开|进入|跳转|切到|切换.{0,20}(?:页签|视图)|翻页|翻到|标出|高亮|"
-            r"(?:查看|看看|看一下).{0,30}(?:页面|详情)|"
-            r"(?:在|把).{0,30}(?:页面|列表).{0,20}(?:筛选|过滤)", ctx.current_request)
-        if (turn.get("writes") is None and not turn.get("read_only") and (page_request and turn.get("query_answers") or
-                isinstance(intent, WriteIntent) and intent.mode in {"draft", "save"})):
-            turn["review_completion"] = True
+        if getattr(self, "verify", False):
+            page_request = re.search(
+                r"打开|进入|跳转|切到|切换.{0,20}(?:页签|视图)|翻页|翻到|标出|高亮|"
+                r"(?:查看|看看|看一下).{0,30}(?:页面|详情)|"
+                r"(?:在|把).{0,30}(?:页面|列表).{0,20}(?:筛选|过滤)", ctx.current_request)
+            if (turn.get("writes") is None and not turn.get("read_only") and (page_request and turn.get("query_answers") or
+                    isinstance(intent, WriteIntent) and intent.mode in {"draft", "save"})):
+                turn["review_completion"] = True
         offered = super()._tools(turn)
         if _read_only_status_question(ctx.current_request):
             return [tool for tool in offered
@@ -925,6 +930,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             result = super()._invoke_tool(s, name, args, turn)
         finally:
             ctx.executor_turn = prev_turn
+        if result.review_completion and not getattr(self, "verify", False):
+            result = replace(result, review_completion=False)
         if result.state == "refused" and result.error_code == "unrequested_draft_field":
             self._emit_check_fired(s, "unrequested_draft_field")
         if self.native_submit is not None:
@@ -1434,15 +1441,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
     def _finish_tool(self, turn):
         tool = super()._finish_tool(turn)
         parameters = tool["function"]["parameters"]
-        parameters["properties"]["items"] = {"type": "array", "minItems": 1, "maxItems": 16, "items": {
-            "type": "object", "properties": {
-                "item": {"type": "string", "minLength": 1, "maxLength": 240},
-                "kind": {"type": "string", "enum": ["data", "page", "write"]},
-                "status": {"type": "string", "enum": ["delivered", "undelivered"]},
-                "container": {"type": "string", "enum": ["page", "dialog"]},
-                "receipts": {"type": "array", "maxItems": 12,
-                             "items": {"type": "string", "minLength": 1, "maxLength": 48}}},
-            "required": ["item", "kind", "status", "receipts"], "additionalProperties": False}}
         parameters["properties"]["table_ref"] = {
             "type": "string", "minLength": 2, "maxLength": 12,
             "description": "可选：引用 sql 返回的 q1..qN 或 t1..tN 表句柄，由服务端直接渲染完整数据表格。",
@@ -1461,8 +1459,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 "additionalProperties": False,
             },
         }
-        if turn.get("sources") is None or turn.get("runtime_used"):
-            parameters["required"].append("items")
         return tool
 
     def _completion_proved(self, s, name, args, result=None, *, target=None):
@@ -1603,23 +1599,94 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 return DeliveryFeedback("invalid_input_options", "options 仅可在 status=need_input 时使用。")
             if not _normalize_input_options(args.get("options")):
                 return DeliveryFeedback("invalid_input_options", "options 必须包含 2 到 4 个非空且不重复 label 的候选项。")
+        page_state = {}
+
+        def page_facts():
+            if not page_state:
+                route = getattr(s.obs, "page_route", "") or urlsplit(
+                    getattr(s.obs, "url", "") or "").path
+                page_state["home"] = route.rstrip("/") in {"", "/index"}
+                page_state["masked"] = any(
+                    str(getattr(e, "attrs", {}).get("form_scope", "")).startswith("dialog")
+                    or getattr(e, "role", "") == "dialog"
+                    for e in getattr(s.obs, "elements", ()) or ())
+            return page_state
+
         if "items" not in args:
+            answer_str = str(args.get("answer") or "")
+            handoffs = (
+                table_ctx[0].handoffs
+                if table_ctx is not None
+                else (getattr(getattr(self, "knowledge", None), "handoffs", None) or BASELINE_SESSION_HANDOFFS)
+            )
+            if has_unredacted_sensitive_assignment(answer_str) or handoffs.has_unredacted(answer_str):
+                return DeliveryFeedback("delivery_sensitive", "交付内容含凭据；删去后重新交付。")
+            if args.get("status") == "done":
+                handoff_made = turn.get("handoff")
+                if (handoff_made and handoff_made[0] != self._page_fingerprint(s.obs)
+                        and re.search(r"交接|标出|高亮|已填|提交按钮", answer_str)):
+                    return DeliveryFeedback(
+                        "delivery_page_handoff",
+                        "答复说已交接，但交接的表单或提交按钮已不在用户页上；核对当前页面，必要时重新交接。",
+                    )
+                prompt_text = getattr(getattr(s, "message", None), "text", "") or ""
+                intent = ctx.write_intent
+                is_save_request = (
+                    (isinstance(intent, WriteIntent) and intent.mode == "save")
+                    or (
+                        turn.get("writes") is not None
+                        and bool(re.search(r"修改|更新|更改", _words(prompt_text)))
+                        and not _QUESTION_PROMPT.search(_words(prompt_text))
+                    )
+                )
+                if (is_save_request
+                        and not turn.get("written")
+                        and not turn.get("handoff")
+                        and not turn.get("submit_started")
+                        and not turn.get("review_completion")
+                        and getattr(getattr(self, "procedures", None), "form_fill", None) is None):
+                    satisfied = bool(_ALREADY_SATISFIED.search(answer_str) and not _WRITE_UNEXECUTED.search(answer_str))
+                    if not satisfied:
+                        claimed_write = bool(
+                            _WRITE_CLAIMED.search(answer_str)
+                            and not _WRITE_HANDOFF_DISCLAIMER.search(answer_str)
+                        )
+                        unexecuted_write = bool(_WRITE_UNEXECUTED.search(answer_str))
+                        no_read_direct_done = (
+                            not turn.get("read_tables_used")
+                            and not _QUESTION_PROMPT.search(_words(prompt_text))
+                        )
+                        if claimed_write or unexecuted_write or no_read_direct_done:
+                            return DeliveryFeedback(
+                                "delivery_write_unverified",
+                                "答复声称已完成写入或变更，但本轮没有已核验的写入结果或表单交接；"
+                                "请先完成批准提交，或以 status=cannot 如实说明未执行。",
+                            )
+                if ("goto" not in getattr(getattr(self, "config", None), "disabled_actions", frozenset())
+                        and not turn.get("written") and not turn.get("handoff")
+                        and _requires_page_delivery(prompt_text)):
+                    facts = page_facts()
+                    page_acted = not facts["home"] and (
+                        bool(turn.get("page_action_completed"))
+                        or any(getattr(r, "ok", False)
+                               and getattr(r, "action", "") in {"goto", "click", "fill", "select", "highlight"}
+                               for r in self._tool_receipts)
+                    )
+                    if facts["home"] or not page_acted:
+                        return DeliveryFeedback(
+                            "delivery_page_obligation",
+                            "用户的请求要求在页面上调出、打开或筛选，不能仅用接口文字代替页面落点。"
+                            "请在用户页完成对应导航与筛选；若页面本身无对应入口或筛选控件，请以 status=cannot 如实说明。",
+                        )
+                    if facts["masked"] and "调出" in _words(prompt_text):
+                        return DeliveryFeedback(
+                            "delivery_page_masked",
+                            "“调出”请求须停在已筛选列表页，当前页面仍有弹窗遮罩未关闭；请关闭弹窗回到列表后再交付。",
+                        )
+            s.ledger.append("model_delivery_validated", status=str(args.get("status") or "done"))
             return ""
         try:
             self._ctx().turn_tables[0].validate_delivery(args["answer"], args["items"])
-            page_state = {}
-
-            def page_facts():
-                if not page_state:
-                    route = getattr(s.obs, "page_route", "") or urlsplit(
-                        getattr(s.obs, "url", "") or "").path
-                    page_state["home"] = route.rstrip("/") in {"", "/index"}
-                    page_state["masked"] = any(
-                        str(getattr(e, "attrs", {}).get("form_scope", "")).startswith("dialog")
-                        or getattr(e, "role", "") == "dialog"
-                        for e in getattr(s.obs, "elements", ()) or ())
-                return page_state
-
             for item in args["items"]:
                 if item["kind"] == "page" and item["status"] == "delivered":
                     facts = page_facts()
@@ -1688,6 +1755,12 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
     def _tool_feedback(self, s, turn, name, result, text):
         if name in {"call_api", "tables", "sql"}:
             turn["read_tables_used"] = True
+        if result.kind == "page" and any(
+            getattr(r, "ok", False)
+            and getattr(r, "action", "") in {"goto", "click", "fill", "select", "highlight"}
+            for r in self._tool_receipts
+        ):
+            turn["page_action_completed"] = True
         if result.state == "completed" and result.kind in {"read", "page", "write"} and name != "tables":
             reference = self._ctx().turn_tables[0].issue_receipt()
             s.ledger.append("model_delivery_receipt", tool=name, reference=reference)
@@ -1699,8 +1772,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     turn.setdefault("page_delivery_receipts", {})[reference] = digest
                     s.ledger.append("model_page_delivery_receipt", reference=reference,
                                     command_id=observed[-1].command_id, state_sha256=digest)
-                    return text + f"\n本轮页面状态回执：{reference}。核对当前页面后用于kind=page的交付。"
-            return text + f"\n本轮工具回执：{reference}"
         return text
 
     def _page(self, s, turn):
@@ -1831,6 +1902,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         self._date_override, self._time_zone = today, time_zone
         self.conventions = tuple(conventions or ())
         kwargs.setdefault("model_steps", MODEL_STEPS)
+        kwargs.setdefault("verify", False)
         application, goal_port = kwargs["application"], kwargs["goal_port"]
         self.knowledge = knowledge
         self.turn_context = SlimTurnContext()
@@ -1848,7 +1920,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         procedures = tuple(LoopProcedure(json.dumps(schema, ensure_ascii=False),
             (_ConcurrentReadProcedure if schema["function"]["name"] in _CONCURRENT_READ_TOOLS else _Procedure)(
                 owner, schema["function"]["name"]),
-            "read" if schema["function"]["name"] in {"call_api", "find_record", "entity_rules", "load_domain_guide", "switch_domain"} | _TABLE_TOOLS else
+            "read" if schema["function"]["name"] in {"call_api", "find_record", "entity_rules", "switch_domain"} | _TABLE_TOOLS else
             "metadata" if schema["function"]["name"] in {"search_menu", "search_api"} else "page",
             "yudao.read", frozenset({"handoffs"}) if schema["function"]["name"] == "highlight" else frozenset(),
             lambda arguments, observation, name=schema["function"]["name"]:
@@ -1920,6 +1992,12 @@ _NEGATED_PAGE_OBLIGATION = re.compile(
 )
 _ALREADY_SATISFIED = re.compile(r"已是|已经为|已经是|无需修改|原本就是|保持一致|未发生变化")
 _WRITE_UNEXECUTED = re.compile(r"未(?:执行|完成|成功|提交|保存|修改|写入)|尚未|未能")
+_WRITE_CLAIMED = re.compile(
+    r"(?:已(?:为您|经)?(?:成功)?[^，。；！？\n]{0,16}?(?:处理|完成|修改|更新|更改|改为|改成|设为|置为|新建|创建|添加|"
+    r"删除|关闭|启用|停用|审批|审核|反审批|提交|保存|写入|清空|分配|领取|放入公海|登记|记入))(?!的)"
+)
+_WRITE_HANDOFF_DISCLAIMER = re.compile(r"尚未提交|未提交|手动点击|预填")
+_QUESTION_PROMPT = re.compile(r"[?？]|什么|哪些|多少|几个|能否|能不能|是否|为什么|怎么|如何|查一下|查询|统计|列出")
 
 
 def _requires_page_delivery(prompt: str) -> bool:
