@@ -444,6 +444,37 @@ class LauncherTests(unittest.TestCase):
             (fake / ".env").write_text("SYNTHETIC_SECRET=never-a-real-key")
             self.assertEqual(changed, cfg.source_digest())
 
+    def test_local_compose_disables_synthetic_mysql_durability_without_touching_cloud(self):
+        deploy_dir = DIRECTORY.parent
+        local_text = (DIRECTORY / "compose.yaml").read_text(encoding="utf-8")
+        cloud_text = (deploy_dir / "compose.cloud.yaml").read_text(encoding="utf-8")
+        for flag in ("--innodb-flush-log-at-trx-commit=0", "--skip-log-bin", "--sync-binlog=0", "--innodb-doublewrite=0"):
+            self.assertIn(flag, local_text)
+        self.assertNotIn("innodb-doublewrite", cloud_text)
+
+    def test_agent_startup_waits_for_extended_ready_timeout_before_stopping(self):
+        self.assertGreaterEqual(command.AGENT_READY_TIMEOUT_S, 180)
+        config = cfg.Configuration(2)
+        clock = {"now": 100.0}
+
+        def fake_sleep(seconds):
+            clock["now"] += 30.0 if seconds < 1 else seconds
+
+        with patch.object(command, "container", return_value=self.current(config)), \
+                patch.object(command, "prepare", return_value=True), \
+                patch.object(command.assets, "build_frontend"), \
+                patch.object(command.assets, "ensure_image"), \
+                patch.object(command, "ensure_application"), \
+                patch.object(command, "health", return_value=None), \
+                patch.object(command.time, "monotonic", side_effect=lambda: clock["now"]), \
+                patch.object(command.time, "sleep", side_effect=fake_sleep), \
+                patch.object(cfg, "compose") as compose:
+            with self.assertRaises(cfg.LocalError) as exc:
+                command.start(config)
+        self.assertIn(f"{command.AGENT_READY_TIMEOUT_S}秒内未就绪", str(exc.exception))
+        self.assertGreaterEqual(clock["now"], 100.0 + command.AGENT_READY_TIMEOUT_S)
+        self.assertEqual(("stop", "agent"), compose.call_args_list[-1].args[1:])
+
 
 class FrontTests(unittest.TestCase):
     def setUp(self):

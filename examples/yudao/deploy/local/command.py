@@ -23,6 +23,7 @@ import configuration as cfg
 import test_clock
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+AGENT_READY_TIMEOUT_S = 180
 
 
 def read_json(url: str, *, timeout=3):
@@ -221,7 +222,7 @@ def start(config: cfg.Configuration, *, restart=False):
     else:
         cfg.ensure_resources(config)
         cfg.compose(config, "up", "-d", "--no-deps", "--no-build", "--force-recreate", "agent")
-    deadline = time.monotonic() + 45
+    deadline = time.monotonic() + AGENT_READY_TIMEOUT_S
     while time.monotonic() < deadline:
         value = health(config)
         if value and value.get("ready"):
@@ -232,7 +233,7 @@ def start(config: cfg.Configuration, *, restart=False):
             raise cfg.LocalError(f"助手启动失败；运行 {config.command} logs 查看日志。")
         time.sleep(.3)
     cfg.compose(config, "stop", "agent")
-    raise cfg.LocalError(f"助手45秒内未就绪，已停止本次启动；运行 {config.command} logs 排查。")
+    raise cfg.LocalError(f"助手{AGENT_READY_TIMEOUT_S}秒内未就绪，已停止本次启动；运行 {config.command} logs 排查。")
 
 
 def status(config: cfg.Configuration):

@@ -4,7 +4,18 @@ services:
   mysql:
     cgroup_parent: ${LOCAL_CGROUP_PARENT}
     ports: !reset []
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--lower-case-table-names=1", "--innodb-buffer-pool-size=128M", "--performance-schema=OFF", "--max-connections=60"]
+    command: [
+      "--character-set-server=utf8mb4",
+      "--collation-server=utf8mb4_unicode_ci",
+      "--lower-case-table-names=1",
+      "--innodb-buffer-pool-size=128M",
+      "--performance-schema=OFF",
+      "--max-connections=60",
+      "--innodb-flush-log-at-trx-commit=0",
+      "--skip-log-bin",
+      "--sync-binlog=0",
+      "--innodb-doublewrite=0",
+    ]
   redis:
     cgroup_parent: ${LOCAL_CGROUP_PARENT}
   server:
