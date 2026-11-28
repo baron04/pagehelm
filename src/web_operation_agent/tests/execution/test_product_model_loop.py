@@ -1563,3 +1563,140 @@ class FormHandoffSettlementTests(unittest.TestCase):
         self.assertEqual(res.state, "needs_input")
         self.assertEqual(res.error_code, "cross_module_ambiguous")
         self.assertEqual(res.feedback, "blocked:demo-skill")
+
+    def test_selective_thinking_default_off_and_bounded_recovery_stagnation_caps(self):
+        import os
+        from web_operation_agent.modeling.reasoning import ReasoningScenario, scenario_options
+
+        class RecordingChat(Chat):
+            def __init__(self, replies):
+                super().__init__(replies)
+                self.kwargs_seen = []
+
+            def complete_cancellable(self, messages, tools, run_id, **kwargs):
+                self.kwargs_seen.append(dict(kwargs))
+                return super().complete_cancellable(messages, tools, run_id, **kwargs)
+
+        def run_case(replies, handler, env_overrides, *, steps=10):
+            fx = LoopFixture(replies, handler)
+            fx.model_steps = steps
+            fx.verify = False
+            fx.state.chat = RecordingChat(replies)
+            with patch.dict(os.environ, env_overrides, clear=False):
+                fx.run()
+            return fx
+
+        # 1. Default OFF: even after refused steps & taken >= 4, never attaches options/max_tokens
+        def refused_then_ok(_s, name, _args, _turn):
+            if name == "goto":
+                return LoopToolResult("failed", state="refused", error_code="invalid_target")
+            return LoopToolResult("ok", state="completed")
+
+        off_fx = run_case(
+            [
+                reply(call("goto", path="/a")),
+                reply(call("goto", path="/b")),
+                reply(call("observe")),
+                reply(call("finish", status="done", answer="done")),
+            ],
+            refused_then_ok,
+            {"WOA_SELECTIVE_THINKING": "false"},
+        )
+        for kw in off_fx.state.chat.kwargs_seen:
+            self.assertNotIn("options", kw)
+            self.assertNotIn("max_tokens", kw)
+        self.assertEqual([e for e in off_fx.events if e[0] == "selective_thinking_enabled"], [])
+
+        # 2. Enabled: never step 1; fires recovery on step 2; cooldown blocks step 3 even if failed;
+        # fires recovery again on step 4; caps at 2 calls so step 6 stays routine; emits ledger events.
+        def always_refuse(_s, _name, _args, _turn):
+            return LoopToolResult("failed", state="refused", error_code="invalid_target")
+
+        on_fx = run_case(
+            [
+                reply(call("goto", path="/1")),   # call 1 -> fails -> triggers step 2
+                reply(call("goto", path="/2")),   # call 2 (thinking #1, recovery) -> fails -> cooldown blocks step 3!
+                reply(call("goto", path="/3")),   # call 3 (routine due to cooldown) -> fails -> triggers step 4
+                reply(call("goto", path="/4")),   # call 4 (thinking #2, recovery) -> fails -> max_calls=2 reached!
+                reply(call("goto", path="/5")),   # call 5 (routine) -> fails
+                reply(call("finish", status="done", answer="ok")),  # call 6 (routine)
+            ],
+            always_refuse,
+            {
+                "WOA_SELECTIVE_THINKING": "true",
+                "WOA_SELECTIVE_THINKING_MAX_CALLS": "2",
+                "WOA_SELECTIVE_THINKING_EFFORT": "low",
+                "WOA_SELECTIVE_THINKING_MAX_TOKENS": "2048",
+            },
+        )
+        kw_list = on_fx.state.chat.kwargs_seen
+        self.assertEqual(len(kw_list), 6)
+        self.assertNotIn("options", kw_list[0])
+        self.assertEqual(kw_list[1].get("options"), scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="low"))
+        self.assertEqual(kw_list[1].get("max_tokens"), 2048)
+        self.assertNotIn("options", kw_list[2])
+        self.assertEqual(kw_list[3].get("options"), scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="low"))
+        self.assertEqual(kw_list[3].get("max_tokens"), 2048)
+        self.assertNotIn("options", kw_list[4])
+        self.assertNotIn("options", kw_list[5])
+        st_events = [f for ev, f in on_fx.events if ev == "selective_thinking_enabled"]
+        self.assertEqual(len(st_events), 2)
+        self.assertEqual([e["reason"] for e in st_events], ["recovery", "recovery"])
+
+        # 3. Stagnation fires once at taken >= 4 when prior steps succeeded without write/handoff;
+        # and DeliveryFeedback bounce triggers recovery thinking on the next call.
+        def ok_tool(_fx, _name, _args):
+            return LoopToolResult("ok", state="completed", kind="read")
+
+        stag_fx = LoopFixture(
+            [
+                reply(call("read_step", k="1")),
+                reply(call("read_step", k="2")),
+                reply(call("read_step", k="3")),
+                reply(call("finish", status="done", answer="good")),
+            ],
+            ok_tool,
+        )
+        stag_fx.model_steps = 8
+        stag_fx.verify = False
+        stag_fx.state.chat = RecordingChat(stag_fx.state.chat.replies)
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true"}, clear=False):
+            stag_fx.run()
+        kw_stag = stag_fx.state.chat.kwargs_seen
+        self.assertEqual(len(kw_stag), 4)
+        self.assertNotIn("options", kw_stag[0])
+        self.assertNotIn("options", kw_stag[1])
+        self.assertNotIn("options", kw_stag[2])
+        self.assertIn("options", kw_stag[3])  # step 4: stagnation
+        st_ev = [f for ev, f in stag_fx.events if ev == "selective_thinking_enabled"]
+        self.assertEqual(len(st_ev), 1)
+        self.assertEqual(st_ev[0]["reason"], "stagnation")
+
+        # 4. DeliveryFeedback bounce on finish triggers recovery thinking on next call
+        bounce_fx = LoopFixture(
+            [
+                reply(call("read_step", k="1")),
+                reply(call("finish", status="done", answer="bad")),
+                reply(call("finish", status="done", answer="good")),
+            ],
+            ok_tool,
+        )
+        bounce_fx.model_steps = 8
+        bounce_fx.verify = False
+        bounce_fx.state.chat = RecordingChat(bounce_fx.state.chat.replies)
+        bounces = {"n": 0}
+
+        def bounce_once(_s, _turn, _args):
+            bounces["n"] += 1
+            return DeliveryFeedback("missing_detail", "请补齐") if bounces["n"] == 1 else None
+
+        bounce_fx._finish_feedback = bounce_once
+        bounce_fx._delivery_correction = lambda *_a, **_kw: None
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true"}, clear=False):
+            bounce_fx.run()
+        kw_bounce = bounce_fx.state.chat.kwargs_seen
+        self.assertEqual(len(kw_bounce), 3)
+        self.assertNotIn("options", kw_bounce[0])
+        self.assertNotIn("options", kw_bounce[1])
+        self.assertEqual(kw_bounce[2].get("options"), scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="low"))
+        self.assertEqual([f["reason"] for ev, f in bounce_fx.events if ev == "selective_thinking_enabled"], ["recovery"])

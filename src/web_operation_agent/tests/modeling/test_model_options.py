@@ -736,6 +736,14 @@ class ReasoningScenarios(unittest.TestCase):
         with self.assertRaises(ValueError):
             request_options("qwen3.8-flash", "https://provider.example/v1",
                             {"_woa_reasoning_scenario": "unbounded"})
+
+    def test_selective_recovery_scenario_applies_bounded_low_effort_and_strips_meta(self):
+        selected = scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="low")
+        official = request_options("deepseek-flash", "https://api.deepseek.com/v1", selected)
+        self.assertEqual(official, {"thinking": {"type": "enabled"}, "reasoning_effort": "low"})
+        self.assertFalse(any(k.startswith("_woa_reasoning") for k in official))
+        with self.assertRaises(ValueError):
+            scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="extreme")
 class WhatTheAgentIsToldAfterAWrite(unittest.TestCase):
     """After a write is permitted, the agent may stop and verify instead of submitting again."""
 
