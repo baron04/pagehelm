@@ -52,4 +52,7 @@ def request_options(model: str, endpoint: str, options: dict) -> dict:
         if enabled:
             result["reasoning_effort"] = "low" if model in {
                 "deepseek-v4.1-flash", "deepseek-flash"} else "high"
+    elif model.startswith("gpt-"):
+        if enabled:
+            result["reasoning_effort"] = "medium"
     return result
