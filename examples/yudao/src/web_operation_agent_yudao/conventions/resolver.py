@@ -504,15 +504,11 @@ def resolve_turn_conventions(
 
         page_mod = route_module(clean_active)
         prompt_cues = resolve_prompt_module_clues(prompt)
-        other_target_mods = {
-            entity_module(ent)
-            for ent, _route in targets
-            if ent and entity_module(ent) not in {"", page_mod}
-        }
-        if page_mod != "hub" and not (prompt_cues - {page_mod}) and not other_target_mods:
+        target_ents = {ent for ent, _route in targets if ent}
+        if page_mod != "hub" and not (prompt_cues - {page_mod}):
             for conv in conv_tuple:
                 conv_ent = _effective_target_entity(conv, known_entities)
-                if not conv_ent:
+                if not conv_ent or conv_ent in target_ents:
                     continue
                 sibs = tuple(
                     s

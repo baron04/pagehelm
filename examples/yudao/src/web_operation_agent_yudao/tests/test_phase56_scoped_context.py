@@ -644,6 +644,170 @@ class Phase56ScopedContextTests(unittest.TestCase):
                 self.assertNotIn("create_record(", rendered)
                 self.assertNotIn("update_record(", rendered)
 
+    def test_p56_r3_suggest_non_destructive_subsumption_and_page_filtering(self):
+        from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
+
+        prod_docs = {
+            "paths": {
+                "/admin-api/erp/product/page": {
+                    "get": {
+                        "tags": ["管理后台 - ERP 产品"],
+                        "summary": "获得ERP产品分页",
+                        "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
+                    }
+                },
+                "/admin-api/crm/product/page": {
+                    "get": {
+                        "tags": ["管理后台 - CRM 产品"],
+                        "summary": "获得CRM产品分页",
+                        "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
+                    }
+                },
+                "/admin-api/erp/product-unit/page": {
+                    "get": {
+                        "tags": ["管理后台 - ERP 产品单位"],
+                        "summary": "获得ERP产品单位分页",
+                        "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
+                    }
+                },
+                "/admin-api/wms/warehouse/page": {
+                    "get": {
+                        "tags": ["管理后台 - WMS 仓库"],
+                        "summary": "获得WMS仓库分页",
+                        "parameters": [],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
+                    }
+                },
+                "/admin-api/erp/warehouse/page": {
+                    "get": {
+                        "tags": ["管理后台 - ERP 仓库"],
+                        "summary": "获得ERP仓库分页",
+                        "parameters": [],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
+                    }
+                },
+                "/admin-api/mes/wm/warehouse/page": {
+                    "get": {
+                        "tags": ["管理后台 - MES 仓库"],
+                        "summary": "获得MES仓库分页",
+                        "parameters": [],
+                        "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
+                    }
+                },
+            },
+            "components": {"schemas": {}},
+        }
+        client = _StubClient()
+
+        def _get_menus(path: str, **params):
+            if path.lstrip("/") == "system/auth/get-permission-info":
+                return {
+                    "user": {"nickname": "测试"},
+                    "menus": [
+                        {"name": "ERP 系统", "path": "/erp", "children": [
+                            {"name": "产品信息", "path": "/erp/product/product", "component": "erp/product/product/index"},
+                            {"name": "产品单位", "path": "/erp/product/unit", "component": "erp/product/unit/index"},
+                            {"name": "仓库信息", "path": "/erp/stock/warehouse", "component": "erp/stock/warehouse/index"},
+                        ]},
+                        {"name": "CRM 系统", "path": "/crm", "children": [
+                            {"name": "产品管理", "path": "/crm/product", "component": "crm/product/index"},
+                        ]},
+                        {"name": "WMS 系统", "path": "/wms", "children": [
+                            {"name": "仓库管理", "path": "/wms/md/warehouse", "component": "wms/md/warehouse/index"},
+                        ]},
+                    ],
+                }
+            return []
+
+        client.get = _get_menus
+        ak = ActorKnowledge(client, prod_docs)
+
+        # p56c-002: on /crm/clue asking 产品 + 产品单位 keeps crm/product AND erp/product-unit, drops erp/product
+        s002 = ak.suggest("帮我查一下产品「X」的价格和产品单位分别是什么？", page_route="/crm/clue")
+        self.assertIn("【页面模块上下文：当前页面位于 CRM 客户管理", s002)
+        self.assertIn("/admin-api/crm/product/page", s002)
+        self.assertIn("/admin-api/erp/product-unit/page", s002)
+        self.assertNotIn("/admin-api/erp/product/page", s002)
+        self.assertIn("页面 /crm/product", s002)
+        self.assertIn("页面 /erp/product/unit", s002)
+        self.assertNotIn("页面 /erp/product/product", s002)
+
+        # Standalone 产品单位 still subsumes 产品
+        s_unit = ak.suggest("查一下所有产品单位列表", page_route="/index")
+        self.assertIn("/admin-api/erp/product-unit/page", s_unit)
+        self.assertNotIn("/admin-api/erp/product/page", s_unit)
+        self.assertNotIn("/admin-api/crm/product/page", s_unit)
+
+        # p56c-001: on /wms/receipt filters out erp/mes warehouse homonyms and shows page banner
+        s001 = ak.suggest("咱们现在一共配了几个仓库？", page_route="/wms/receipt")
+        self.assertIn("【页面模块上下文：当前页面位于 WMS 仓储管理", s001)
+        self.assertIn("/admin-api/wms/warehouse/page", s001)
+        self.assertNotIn("/admin-api/erp/warehouse/page", s001)
+        self.assertNotIn("/admin-api/mes/wm/warehouse/page", s001)
+        self.assertIn("页面 /wms/md/warehouse", s001)
+        self.assertNotIn("页面 /erp/stock/warehouse", s001)
+
+        # Hub (/index) preserves multi-module candidates
+        s_hub = ak.suggest("帮我新建一个仓库", page_route="/index")
+        self.assertNotIn("【页面模块上下文", s_hub)
+        self.assertIn("/admin-api/wms/warehouse/page", s_hub)
+        self.assertIn("/admin-api/erp/warehouse/page", s_hub)
+
+        # Convention resolution for 002 suppresses "产品" even when "erp/product-unit" is in targets
+        class _CrmProductWithUnitGoalData:
+            def _known(self):
+                return SimpleNamespace(
+                    pages=(
+                        SimpleNamespace(entity="crm/clue", key="/crm/clue", label="线索管理", breadcrumb="CRM > 线索管理"),
+                        SimpleNamespace(entity="crm/product", key="/crm/product", label="产品管理", breadcrumb="CRM > 产品管理"),
+                        SimpleNamespace(entity="erp/product", key="/erp/product/product", label="产品信息", breadcrumb="ERP > 产品信息"),
+                        SimpleNamespace(entity="erp/product-unit", key="/erp/product/unit", label="产品单位", breadcrumb="ERP > 产品单位"),
+                    ),
+                    entities=(),
+                )
+
+            def route_entity(self, route):
+                return {"/crm/clue": "crm/clue", "/crm/product": "crm/product", "/erp/product/unit": "erp/product-unit"}.get(route, "")
+
+            def page_words(self, *, entity="", route=""):
+                return ()
+
+        res = resolve_turn_conventions(
+            load_conventions(REFERENCE_CONVENTIONS),
+            prompt="帮我查一下产品「X」的价格和产品单位分别是什么？",
+            goal_data=_CrmProductWithUnitGoalData(),
+            knowledge=ak,
+            active_route="/crm/clue",
+        )
+        sup_terms = {t for s in res.suppressed for t in getattr(s.convention, "terms", ())}
+        self.assertIn("产品", sup_terms)
+
+    def test_p56_r3_precheck_runs_before_missing_required_field_on_hub_warehouse(self):
+        from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
+
+        loop = object.__new__(YudaoTurnExecutor)
+        loop._earlier_words = ()
+        loop.goal_port = SimpleNamespace(data=None)
+        loop.knowledge = SimpleNamespace(turn_targets=None)
+        s = SimpleNamespace(
+            obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=()),
+            message=SimpleNamespace(text="帮我新建一个仓库，名称叫「华南备件周转仓」，排序填 10，备注写「广州片区售后备件周转」。"),
+        )
+        res = loop._precheck_propose(
+            s,
+            None,
+            "erp_warehouse_create",
+            {"name": "华南备件周转仓", "sort": 10, "remark": "广州片区售后备件周转"},
+            {},
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(res.state, "needs_input")
+        self.assertEqual(res.error_code, "cross_module_ambiguous")
+        self.assertEqual(len(res.input_options), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

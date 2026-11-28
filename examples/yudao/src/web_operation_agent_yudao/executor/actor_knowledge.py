@@ -793,10 +793,28 @@ class ActorKnowledge:
             return core[2:]
         return core
 
+    @staticmethod
+    def _has_independent_token_occurrence(text: str, token: str, all_tokens: list[str]) -> bool:
+        working = text
+        longer = sorted(
+            {other for other in all_tokens if len(other) > len(token) and token in other},
+            key=len,
+            reverse=True,
+        )
+        for other in longer:
+            working = working.replace(other, "\x00" * len(other))
+        return token in working
+
     def suggest(self, sentence: str, *, page_route: str = "") -> str:
         """Pages and lists whose own names the person's words contain, found without a
         model request. A first step usually asks for exactly these."""
-        from .page_module_context import entity_module, resolve_effective_module, route_module
+        from .page_module_context import (
+            MODULE_LABELS,
+            entity_module,
+            extract_clean_route,
+            resolve_effective_module,
+            route_module,
+        )
 
         self._load()
         said = re.sub(r"\s+", "", sentence)
@@ -805,15 +823,29 @@ class ActorKnowledge:
                       and len(self._stem(m["leaf"])) >= 2 and self._stem(m["leaf"]) in said]
         all_matched_pages = exact_pages + stem_pages
         cand_page_mods = {route_module(m["path"]) for m in all_matched_pages if route_module(m["path"]) != "hub"}
-        eff_page_mod, _ = (
+        eff_page_mod, eff_page_src = (
             resolve_effective_module(obs_or_route=page_route, prompt=sentence, candidate_modules=cand_page_mods)
             if page_route and len(cand_page_mods) > 1
             else ("", "")
         )
-        pages = (
-            sorted(exact_pages, key=lambda m: (0 if eff_page_mod and route_module(m["path"]) == eff_page_mod else 1, -len(m["leaf"])))
-            + sorted(stem_pages, key=lambda m: (0 if eff_page_mod and route_module(m["path"]) == eff_page_mod else 1, -len(self._stem(m["leaf"]))))
-        )[:4]
+        exact_page_set = {m["path"] for m in exact_pages}
+        matched_pages = sorted(
+            all_matched_pages,
+            key=lambda m: (
+                0 if (eff_page_mod and route_module(m["path"]) == eff_page_mod) else 1,
+                0 if m["path"] in exact_page_set else 1,
+                -len(m["leaf"] if m["path"] in exact_page_set else self._stem(m["leaf"])),
+            ),
+        )
+        if eff_page_mod and eff_page_src == "page" and len(cand_page_mods) > 1:
+            eff_page_stems = {
+                self._stem(m["leaf"]) for m in matched_pages if route_module(m["path"]) == eff_page_mod
+            }
+            matched_pages = [
+                m for m in matched_pages
+                if route_module(m["path"]) == eff_page_mod or self._stem(m["leaf"]) not in eff_page_stems
+            ]
+        pages = matched_pages[:4]
         lists = []
         for op in self._ops:
             if not op["path"].endswith(("/page", "/list")):
@@ -824,7 +856,7 @@ class ActorKnowledge:
             if token:
                 lists.append((len(noun in said and noun or ""), len(token), op["path"].endswith("/page"), op, token))
         cand_api_mods = {entity_module(item[3]["path"]) for item in lists if entity_module(item[3]["path"])}
-        eff_api_mod, _ = (
+        eff_api_mod, eff_api_src = (
             resolve_effective_module(obs_or_route=page_route, prompt=sentence, candidate_modules=cand_api_mods)
             if page_route and len(cand_api_mods) > 1
             else ("", "")
@@ -838,9 +870,16 @@ class ActorKnowledge:
             )
         )
         nouns = [item[4] for item in lists]
+        eff_api_tokens = (
+            {item[4] for item in lists if entity_module(item[3]["path"]) == eff_api_mod}
+            if eff_api_mod and eff_api_src == "page" and len(cand_api_mods) > 1
+            else set()
+        )
         picked, seen_paths = [], set()
         for _exact_len, _tok_len, _is_page, op, noun in lists:
-            if any(noun != other and noun in other for other in nouns):
+            if not self._has_independent_token_occurrence(said, noun, nouns):
+                continue
+            if eff_api_tokens and entity_module(op["path"]) != eff_api_mod and noun in eff_api_tokens:
                 continue
             if op["path"] not in seen_paths:
                 seen_paths.add(op["path"])
@@ -849,7 +888,20 @@ class ActorKnowledge:
                 break
         if not pages and not picked:
             return ""
-        out = ["程序按字面先找到的（可能不全、也可能不是用户指的那个；不合适就用 search_menu / search_api 自己找）:"]
+        out = []
+        page_banner_mod = (
+            eff_api_mod if (eff_api_mod and eff_api_src == "page" and len(cand_api_mods) > 1)
+            else eff_page_mod if (eff_page_mod and eff_page_src == "page" and len(cand_page_mods) > 1)
+            else ""
+        )
+        if page_banner_mod:
+            mod_lbl = MODULE_LABELS.get(page_banner_mod, page_banner_mod)
+            clean_route = extract_clean_route(page_route) or page_route
+            out.append(
+                f"【页面模块上下文：当前页面位于 {mod_lbl}（{clean_route}），"
+                f"用户未提及跨模块时直接优先使用本模块（{mod_lbl}）的页面与接口作答，无需跨模块穷举或反问模块】"
+            )
+        out.append("程序按字面先找到的（可能不全、也可能不是用户指的那个；不合适就用 search_menu / search_api 自己找）:")
         out += [f"页面 {m['path']}  {m['name']}" for m in pages]
         out += [self._api_line(op) for op in picked]
         return "\n".join(out)

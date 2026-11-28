@@ -1343,6 +1343,9 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 writes.load(skill.skill_id, step=s.step)
                 turn["skills"].add(skill.skill_id)
             op_inputs = _normalize_compiled_inputs(op_name, op_inputs)
+            precheck = self._precheck_propose(s, writes, op_name, op_inputs, turn)
+            if precheck is not None:
+                return precheck
             op_schema = definition.schema["function"]["parameters"]
             try:
                 validate_input(op_schema, op_inputs)
@@ -1370,6 +1373,10 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     return LoopToolResult("当前应用没有提供这个工具。", state="unavailable",
                                           error_code="tool_unavailable")
             args = _normalize_compiled_inputs(name, args)
+            if writes is not None and writes.owner_for_operation(name) is not None:
+                precheck = self._precheck_propose(s, writes, name, args, turn)
+                if precheck is not None:
+                    return precheck
             try:
                 validate_input(schema, args)
             except BusinessToolRequestError as exc:
@@ -2732,6 +2739,10 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         """The person's own words in this conversation, oldest first: the earlier turns
         the conversation state holds, then this turn's."""
         return [*self._earlier_words, prompt]
+
+    def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
+        """Hook for subclasses to inspect write proposals before schema validation."""
+        return None
 
     def _propose(self, s, writes, operation: str, inputs: dict, turn: dict, *,
                  spec_decorator=None) -> LoopToolResult:

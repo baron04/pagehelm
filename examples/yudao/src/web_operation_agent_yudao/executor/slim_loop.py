@@ -1738,6 +1738,128 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
     def _with_not_executed(self, s, turn, answer):
         return self._clean_answer(super()._with_not_executed(s, turn, answer))
 
+    def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
+        return self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)
+
+    def _check_hub_write_ambiguity(
+        self,
+        s,
+        operation: str,
+        inputs: dict,
+        *,
+        turn: dict | None = None,
+    ) -> LoopToolResult | None:
+        if not isinstance(inputs, dict):
+            return None
+        obs = getattr(s, "obs", None)
+        if obs is not None:
+            if not is_yudao_hub_route(obs):
+                return None
+            obs_or_route: object = obs
+        else:
+            start_route = str((turn or {}).get("start_route") or "").strip()
+            from .page_module_context import route_module
+
+            if route_module(start_route) != "hub":
+                return None
+            obs_or_route = start_route
+
+        from ..writes.write_definitions import RECORD_OPERATIONS
+        from ..writes.write_special import STATE_PATHS
+        from .page_module_context import check_hub_cross_module_write_ambiguity
+
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        prop_entity = ""
+        prop_is_create = False
+        prop_target = ""
+        prop_keys: set[str] = set()
+        if operation in RECORD_OPERATIONS:
+            rc = RECORD_OPERATIONS[operation]
+            prop_entity = rc.entity
+            prop_is_create = operation.endswith("_create")
+            if prop_is_create:
+                prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
+            else:
+                prop_target = str(inputs.get("target") or "")
+                chg = inputs.get("changes")
+                if isinstance(chg, dict):
+                    prop_keys = {k for k, v in chg.items() if v not in (None, "")}
+        elif operation == "oa_announcement_create":
+            prop_entity, prop_is_create = "oa/announcement", True
+            prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
+        elif operation in STATE_PATHS:
+            prop_entity, prop_is_create = "crm/customer", False
+            prop_target = str(inputs.get("target") or "")
+        elif operation == "create_record":
+            prop_entity = str(inputs.get("entity") or "")
+            prop_is_create = True
+            raw_fields = inputs.get("fields")
+            if isinstance(raw_fields, list):
+                prop_keys = {
+                    str(item.get("field") or "")
+                    for item in raw_fields
+                    if isinstance(item, dict) and item.get("value") not in (None, "")
+                }
+            elif isinstance(raw_fields, dict):
+                prop_keys = {k for k, v in raw_fields.items() if v not in (None, "")}
+        elif operation in {"update_record", "toggle_record_status", "assign_record_relations"}:
+            prop_entity = str(inputs.get("entity") or "")
+            prop_is_create = False
+            prop_target = str(inputs.get("target") or "")
+
+        def _sibling_has_exact_record(sib_ent: str, target_nm: str) -> bool:
+            data = getattr(self.goal_port, "data", None)
+            if data is None or not hasattr(data, "find"):
+                return False
+            found = data.find(sib_ent, target_nm, limit=6)
+            cf = target_nm.strip().casefold()
+            return any(
+                str(getattr(r, "name", "") or "").strip().casefold() == cf
+                or str(getattr(r, "display", "") or "").strip().casefold() == cf
+                for r in (found or ())
+            )
+
+        if not prop_entity:
+            return None
+        amb = check_hub_cross_module_write_ambiguity(
+            entity=prop_entity,
+            is_create=prop_is_create,
+            target_name=prop_target,
+            supplied_keys=prop_keys,
+            obs_or_route=obs_or_route,
+            current_request=(ctx.current_request if ctx is not None else "") or s.message.text,
+            earlier_requests=(ctx.earlier_requests if ctx is not None else ()) or tuple(self._earlier_words),
+            turn_targets=getattr(self.knowledge, "turn_targets", None),
+            sibling_record_checker=_sibling_has_exact_record,
+        )
+        if amb is None:
+            return None
+        amb_msg, amb_choices = amb
+        if not amb_choices:
+            return LoopToolResult(
+                amb_msg,
+                kind="write",
+                state="refused",
+                dispatch="not_dispatched",
+                error_code="wrong_module_for_cue",
+            )
+        opts = tuple(
+            {
+                "id": f"mod_{idx}",
+                "label": ch[:80],
+                "prompt": f"选择 {ch}",
+            }
+            for idx, ch in enumerate(amb_choices[:4], start=1)
+        )
+        return LoopToolResult(
+            amb_msg + "\n可选模块：" + "；".join(amb_choices),
+            kind="write",
+            state="needs_input",
+            dispatch="not_dispatched",
+            error_code="cross_module_ambiguous",
+            input_options=opts,
+        )
+
     def _propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult:
         ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
         table_ctx = getattr(ctx, "turn_tables", None) if ctx is not None else None
@@ -1767,99 +1889,9 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；用户确认后下一轮再提出写入提案。",
                 kind="write", state="needs_input", dispatch="not_dispatched", error_code="dangerous_unconfirmed",
             )
-        if getattr(s, "obs", None) is not None and is_yudao_hub_route(s.obs) and isinstance(inputs, dict):
-            from ..writes.write_definitions import RECORD_OPERATIONS
-            from ..writes.write_special import STATE_PATHS
-            from .page_module_context import check_hub_cross_module_write_ambiguity
-
-            prop_entity = ""
-            prop_is_create = False
-            prop_target = ""
-            prop_keys: set[str] = set()
-            if operation in RECORD_OPERATIONS:
-                rc = RECORD_OPERATIONS[operation]
-                prop_entity = rc.entity
-                prop_is_create = operation.endswith("_create")
-                if prop_is_create:
-                    prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
-                else:
-                    prop_target = str(inputs.get("target") or "")
-                    chg = inputs.get("changes")
-                    if isinstance(chg, dict):
-                        prop_keys = {k for k, v in chg.items() if v not in (None, "")}
-            elif operation == "oa_announcement_create":
-                prop_entity, prop_is_create = "oa/announcement", True
-                prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
-            elif operation in STATE_PATHS:
-                prop_entity, prop_is_create = "crm/customer", False
-                prop_target = str(inputs.get("target") or "")
-            elif operation == "create_record":
-                prop_entity = str(inputs.get("entity") or "")
-                prop_is_create = True
-                raw_fields = inputs.get("fields")
-                if isinstance(raw_fields, list):
-                    prop_keys = {
-                        str(item.get("field") or "")
-                        for item in raw_fields
-                        if isinstance(item, dict) and item.get("value") not in (None, "")
-                    }
-                elif isinstance(raw_fields, dict):
-                    prop_keys = {k for k, v in raw_fields.items() if v not in (None, "")}
-            elif operation in {"update_record", "toggle_record_status", "assign_record_relations"}:
-                prop_entity = str(inputs.get("entity") or "")
-                prop_is_create = False
-                prop_target = str(inputs.get("target") or "")
-
-            def _sibling_has_exact_record(sib_ent: str, target_nm: str) -> bool:
-                data = getattr(self.goal_port, "data", None)
-                if data is None or not hasattr(data, "find"):
-                    return False
-                found = data.find(sib_ent, target_nm, limit=6)
-                cf = target_nm.strip().casefold()
-                return any(
-                    str(getattr(r, "name", "") or "").strip().casefold() == cf
-                    or str(getattr(r, "display", "") or "").strip().casefold() == cf
-                    for r in (found or ())
-                )
-
-            if prop_entity:
-                amb = check_hub_cross_module_write_ambiguity(
-                    entity=prop_entity,
-                    is_create=prop_is_create,
-                    target_name=prop_target,
-                    supplied_keys=prop_keys,
-                    obs_or_route=s.obs,
-                    current_request=(ctx.current_request if ctx is not None else "") or s.message.text,
-                    earlier_requests=(ctx.earlier_requests if ctx is not None else ()) or tuple(self._earlier_words),
-                    turn_targets=getattr(self.knowledge, "turn_targets", None),
-                    sibling_record_checker=_sibling_has_exact_record,
-                )
-                if amb is not None:
-                    amb_msg, amb_choices = amb
-                    if not amb_choices:
-                        return LoopToolResult(
-                            amb_msg,
-                            kind="write",
-                            state="refused",
-                            dispatch="not_dispatched",
-                            error_code="wrong_module_for_cue",
-                        )
-                    opts = tuple(
-                        {
-                            "id": f"mod_{idx}",
-                            "label": ch[:80],
-                            "prompt": f"选择 {ch}",
-                        }
-                        for idx, ch in enumerate(amb_choices[:4], start=1)
-                    )
-                    return LoopToolResult(
-                        amb_msg + "\n可选模块：" + "；".join(amb_choices),
-                        kind="write",
-                        state="needs_input",
-                        dispatch="not_dispatched",
-                        error_code="cross_module_ambiguous",
-                        input_options=opts,
-                    )
+        amb_result = self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)
+        if amb_result is not None:
+            return amb_result
         prefill_port = getattr(getattr(self, "profile", None), "mutation_prefill", None)
         if prefill_port is not None and hasattr(prefill_port, "last_handoff_facts"):
             prefill_port.last_handoff_facts = None

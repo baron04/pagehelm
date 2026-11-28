@@ -1487,3 +1487,53 @@ class FormHandoffSettlementTests(unittest.TestCase):
                                             explicit_category=fx.state.reason_category),
                     (expected_status, expected_cat),
                 )
+
+    def test_precheck_propose_runs_before_input_schema_validation_for_propose_operation_and_direct_tool(self):
+        seen_calls = []
+
+        class PrecheckFixture(LoopFixture):
+            direct_skill_operations = True
+
+            def _invoke_tool(self, state, name, arguments, turn):
+                return ModelDrivenTurnExecutor._invoke_tool(self, state, name, arguments, turn)
+
+            def _precheck_propose(self, s, writes, operation, inputs, turn):
+                seen_calls.append((operation, dict(inputs)))
+                return LoopToolResult(
+                    "need_module_choice",
+                    kind="write",
+                    state="needs_input",
+                    dispatch="not_dispatched",
+                    error_code="cross_module_ambiguous",
+                )
+
+        op_schema = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "status": {"type": "string"},
+            },
+            "required": ["name", "status"],
+            "additionalProperties": False,
+        }
+        definition = NS(name="warehouse_create", schema={"function": {"name": "warehouse_create", "parameters": op_schema}})
+        skill = NS(skill_id="sk-1", name="warehouse-skill", write_operations=("warehouse_create",))
+        writes = NS(
+            loaded_ids=set(),
+            load=lambda sid, step=0: None,
+            owner_for_operation=lambda op: (skill, definition) if op == "warehouse_create" else None,
+        )
+
+        for tool_name, tool_args in (
+            ("propose_operation", {"operation": "warehouse_create", "inputs": {"name": "华南仓"}}),
+            ("warehouse_create", {"name": "华南仓"}),
+        ):
+            seen_calls.clear()
+            fx = PrecheckFixture([], lambda *_: None)
+            fx.profile = None
+            fx.turn["writes"] = writes
+            fx.turn["skills"] = set()
+            res = fx._invoke_tool(fx.state, tool_name, tool_args, fx.turn)
+            self.assertEqual(seen_calls, [("warehouse_create", {"name": "华南仓"})])
+            self.assertEqual(res.state, "needs_input")
+            self.assertEqual(res.error_code, "cross_module_ambiguous")
