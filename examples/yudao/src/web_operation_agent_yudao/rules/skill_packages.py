@@ -43,7 +43,11 @@ _SHARED_REFERENCES = {
 }
 
 
-def packaged_skills():
+def packaged_skills(*, include_convention_mutation: bool | None = None):
+    if include_convention_mutation is None:
+        from ..writes.convention_writes import get_compiled_writes_mode
+
+        include_convention_mutation = get_compiled_writes_mode() != "skills_only"
     root = resources.files("web_operation_agent_yudao").joinpath("skills")
     shared_root = resources.files("web_operation_agent_yudao").joinpath("skill_references")
     shared = {name: shared_root.joinpath(name).read_bytes() for name in _SHARED_REFERENCES}
@@ -54,6 +58,8 @@ def packaged_skills():
     artifacts = []
     for package in sorted(root.iterdir(), key=lambda p: p.name):
         if not package.is_dir(): continue
+        if not include_convention_mutation and package.name == "convention-record-mutation":
+            continue
         files = {}
         def collect(directory, prefix=""):
             for entry in directory.iterdir():

@@ -991,9 +991,9 @@ class YudaoGoalData:
         return template.format(id=id) if template else page
 
     def write_route_capability(self) -> WriteRouteCapability:
-        from ..writes.convention_writes import YUDAO_WRITE_ROUTE_CAPABILITY
+        from ..writes.convention_writes import get_yudao_write_route_capability
 
-        return YUDAO_WRITE_ROUTE_CAPABILITY
+        return get_yudao_write_route_capability()
 
     def code_names(self, list_path: str) -> dict[str, dict[str, str]]:
         """Coded values of the exact entity's list or detail API, by field.

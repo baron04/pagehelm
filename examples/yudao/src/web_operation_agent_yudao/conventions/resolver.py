@@ -492,14 +492,31 @@ def resolve_turn_conventions(
     residual = _prompt_residual(prompt, conv_tuple)
     targets = _prompt_targets(prompt, residual, catalog, convention_terms, conv_tuple)
     source = "prompt" if targets else "active_page"
+    module_suppressed_convs: dict[int, tuple[tuple[str, ...], tuple[str, ...]]] = {}
 
     if not targets:
         clean_active = _normalize_route(active_route)
         if clean_active not in _HUB_ROUTES:
+            from ..executor.page_module_context import (
+                resolve_prompt_module_clues,
+                route_module,
+                sibling_entities_in_module,
+            )
+
             try:
                 active_ent = goal_data.route_entity(clean_active) if hasattr(goal_data, "route_entity") else ""
             except DataRefused:
                 return ConventionResolution(active=conv_tuple, suppressed=(), source="unresolved")
+            page_mod = route_module(clean_active)
+            prompt_cues = resolve_prompt_module_clues(prompt)
+            if page_mod != "hub" and not prompt_cues:
+                for conv in conv_tuple:
+                    conv_ent = _effective_target_entity(conv, known_entities)
+                    if not conv_ent:
+                        continue
+                    sibs = tuple(s for s in sibling_entities_in_module(conv_ent, page_mod) if s in known_entities or not known_entities)
+                    if sibs and any(t in prompt for t in (getattr(conv, "terms", ()) or ())):
+                        module_suppressed_convs[id(conv)] = (sibs, (clean_active,))
             targets = [(active_ent, clean_active)]
         else:
             conv_targets = _entity_convention_targets(prompt, conv_tuple, catalog)
@@ -529,6 +546,17 @@ def resolve_turn_conventions(
     active: list[object] = []
     suppressed: list[SuppressedConvention] = []
     for conv in conv_tuple:
+        if id(conv) in module_suppressed_convs:
+            sib_ents, sib_routes = module_suppressed_convs[id(conv)]
+            suppressed.append(
+                SuppressedConvention(
+                    convention=conv,
+                    matched_words=tuple(getattr(conv, "terms", ()) or ()),
+                    target_entities=sib_ents,
+                    target_routes=sib_routes,
+                )
+            )
+            continue
         conv_entity = _effective_target_entity(conv, known_entities)
         if conv_entity and conv_entity in target_entity_set:
             active.append(conv)

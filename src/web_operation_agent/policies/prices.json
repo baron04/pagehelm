@@ -41,5 +41,12 @@
     "cache_read_per_m": 0.67195,
     "currency": "CNY",
     "taken": "2026-10-28, https://developers.openai.com/api/docs/models/gpt-6.1-sol ($2.00/$0.10/$10.00 per M USD) converted at fixed 6.7195 CNY/USD reference (2026-10-22 CFETS); gateway invoice may differ"
+  },
+  "gpt-6.2-sol": {
+    "input_per_m": 13.439,
+    "output_per_m": 67.195,
+    "cache_read_per_m": 0.67195,
+    "currency": "CNY",
+    "taken": "2026-11-28, OpenAI-compatible gpt-6.2-sol diagnostic reference rate aligned with gpt-6.1-sol ($2.00/$0.10/$10.00 per M USD at 6.7195 CNY/USD); gateway invoice may differ"
   }
 }

@@ -607,7 +607,10 @@ class ActorKnowledge:
         mult = entry["stats_multiplier"] if allow_stats else entry["multiplier"]
         return score * mult
 
-    def search_api(self, keyword: str, *, include_writes: bool = False, source=None, ui=None) -> str:
+    def search_api(self, keyword: str, *, include_writes: bool = False, source=None, ui=None,
+                   page_route: str = "", prompt: str = "") -> str:
+        from .page_module_context import entity_module, resolve_effective_module
+
         entries, col_idf = self._get_search_index(ui=ui)
         terms = [t for t in re.split(r"[\s,，、；;：:？?！!。/]+", str(keyword or "").lower()) if t]
         compact = "".join(terms)
@@ -615,9 +618,29 @@ class ActorKnowledge:
         allow_stats = bool(_QUERY_STATS_RE.search(compact))
         lines = []
         if compact:
+            scored_raw = [
+                (self._score_api_entry(terms, compact, want_grams, entry, col_idf, allow_stats=allow_stats), entry["op"])
+                for entry in entries
+            ]
+            hit_mods = {
+                entity_module(op["path"])
+                for sc, op in scored_raw
+                if sc > 3.2 and entity_module(op["path"])
+            }
+            eff_mod, _ = (
+                resolve_effective_module(
+                    obs_or_route=page_route,
+                    prompt=prompt or keyword,
+                    candidate_modules=hit_mods,
+                )
+                if (page_route or prompt) and len(hit_mods) > 1
+                else ("", "")
+            )
             ranked = sorted(
-                ((self._score_api_entry(terms, compact, want_grams, entry, col_idf, allow_stats=allow_stats), entry["op"])
-                 for entry in entries),
+                (
+                    (sc * (1.35 if eff_mod and entity_module(op["path"]) == eff_mod else 1.0), op)
+                    for sc, op in scored_raw
+                ),
                 key=lambda pair: (-pair[0], len(pair[1]["path"]), pair[1]["path"]),
             )
             lines = [self._api_line(op) for score, op in ranked[:8] if score > 3.2]
@@ -635,7 +658,15 @@ class ActorKnowledge:
                 self._docs if isinstance(self._docs, dict) else None
             )
             effective_ui = ui if ui is not None else self._ui
-            write_hits = search_write_directory(keyword, docs=docs, source=source, ui=effective_ui, limit=6)
+            write_hits = search_write_directory(
+                keyword,
+                docs=docs,
+                source=source,
+                ui=effective_ui,
+                limit=6,
+                page_route=page_route,
+                prompt=prompt or keyword,
+            )
             lines.extend(format_write_entry_line(entry) for entry in write_hits)
         return "\n".join(lines) or "没有匹配的只读接口。换一个业务词再试。"
 
@@ -748,16 +779,27 @@ class ActorKnowledge:
             return core[2:]
         return core
 
-    def suggest(self, sentence: str) -> str:
+    def suggest(self, sentence: str, *, page_route: str = "") -> str:
         """Pages and lists whose own names the person's words contain, found without a
         model request. A first step usually asks for exactly these."""
+        from .page_module_context import entity_module, resolve_effective_module, route_module
+
         self._load()
         said = re.sub(r"\s+", "", sentence)
         exact_pages = [m for m in self._menu if len(m["leaf"]) >= 2 and re.sub(r"\s+", "", m["leaf"]) in said]
         stem_pages = [m for m in self._menu if m not in exact_pages
                       and len(self._stem(m["leaf"])) >= 2 and self._stem(m["leaf"]) in said]
-        pages = (sorted(exact_pages, key=lambda m: -len(m["leaf"]))
-                 + sorted(stem_pages, key=lambda m: -len(self._stem(m["leaf"]))))[:4]
+        all_matched_pages = exact_pages + stem_pages
+        cand_page_mods = {route_module(m["path"]) for m in all_matched_pages if route_module(m["path"]) != "hub"}
+        eff_page_mod, _ = (
+            resolve_effective_module(obs_or_route=page_route, prompt=sentence, candidate_modules=cand_page_mods)
+            if page_route and len(cand_page_mods) > 1
+            else ("", "")
+        )
+        pages = (
+            sorted(exact_pages, key=lambda m: (0 if eff_page_mod and route_module(m["path"]) == eff_page_mod else 1, -len(m["leaf"])))
+            + sorted(stem_pages, key=lambda m: (0 if eff_page_mod and route_module(m["path"]) == eff_page_mod else 1, -len(self._stem(m["leaf"]))))
+        )[:4]
         lists = []
         for op in self._ops:
             if not op["path"].endswith(("/page", "/list")):
@@ -767,7 +809,20 @@ class ActorKnowledge:
             token = noun if (len(noun) >= 2 and noun in said) else (stem if (len(stem) >= 2 and stem in said) else "")
             if token:
                 lists.append((len(noun in said and noun or ""), len(token), op["path"].endswith("/page"), op, token))
-        lists.sort(key=lambda item: (-item[0], -item[1], -int(item[2])))
+        cand_api_mods = {entity_module(item[3]["path"]) for item in lists if entity_module(item[3]["path"])}
+        eff_api_mod, _ = (
+            resolve_effective_module(obs_or_route=page_route, prompt=sentence, candidate_modules=cand_api_mods)
+            if page_route and len(cand_api_mods) > 1
+            else ("", "")
+        )
+        lists.sort(
+            key=lambda item: (
+                -int(bool(eff_api_mod and entity_module(item[3]["path"]) == eff_api_mod)),
+                -item[0],
+                -item[1],
+                -int(item[2]),
+            )
+        )
         nouns = [item[4] for item in lists]
         picked, seen_paths = [], set()
         for _exact_len, _tok_len, _is_page, op, noun in lists:

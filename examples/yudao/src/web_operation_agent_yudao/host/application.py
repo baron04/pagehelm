@@ -186,7 +186,8 @@ class YudaoApplication:
                                    session_handoff_query_keys=SESSION_HANDOFF_KEYS)
         from .reconciliation import YudaoMutationReconciler
         self.identity = YudaoIdentityPort(api_base, self.client, native_writes=native_writes or native_write_preparation)
-        resident_skills = frozenset({"yudao.convention-record-mutation"})
+        has_convention_skill = any(s.name == "convention-record-mutation" for s in skills.artifacts)
+        resident_skills = frozenset({"yudao.convention-record-mutation"}) if has_convention_skill else frozenset()
         self.business_tools = BusinessToolRuntime(
             (), CombinedTools(reads, registry, write_tracker=write_tracker) if registry else reads, application_id=APPLICATION_ID,
             required_scopes={**{name: "yudao.read" for name in names}, **{name: "yudao.write" for name in mutation_names}}, data_classifier=data,
@@ -210,9 +211,7 @@ class YudaoApplication:
                 skills,
                 self.goal_data.invalidate_reads,
                 observed_mutation_operations=frozenset(d.name for d in registry.definitions),
-                default_loaded_skill_ids=(
-                    frozenset({"yudao.convention-record-mutation"}) if registry.definitions else frozenset()
-                ),
+                default_loaded_skill_ids=(resident_skills if registry.definitions else frozenset()),
             ),
             goal_scopes=YudaoIdentityPort.required_scopes,
             forms=forms if forms is not None else NoApplicationForms())
