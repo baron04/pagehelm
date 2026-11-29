@@ -207,6 +207,8 @@ export function inputFormControl(
   })
 }
 
+const COMBOBOX_SELECT_BUDGET_MS = 12_000
+
 export function selectFormControl(
   ref: unknown,
   element: ElementLike | null | undefined,
@@ -216,6 +218,7 @@ export function selectFormControl(
   entered: EnteredControlTracker,
   redactor: Redactor,
   interrupted: () => boolean,
+  selectBudgetMs = COMBOBOX_SELECT_BUDGET_MS,
 ): Promise<unknown> {
   if (!element || element.isConnected === false) {
     throw new Error('bad_arguments: select target is no longer on the page')
@@ -230,7 +233,9 @@ export function selectFormControl(
         isSensitiveFormControl(element, redactor)) {
       throw new Error('bad_arguments: select requires one enabled single-choice combobox')
     }
-    return selectComboboxChoice(refIndex(ref), element, optionLabel, bridge, entered, redactor, interrupted)
+    return selectComboboxChoice(
+      refIndex(ref), element, optionLabel, bridge, entered, redactor, interrupted, selectBudgetMs,
+    )
   }
   if (element.disabled || element.readOnly) {
     throw new Error('bad_arguments: select target is disabled or read-only')
@@ -346,6 +351,7 @@ async function selectComboboxChoice(
   entered: EnteredControlTracker,
   redactor: Redactor,
   interrupted: () => boolean,
+  selectBudgetMs = COMBOBOX_SELECT_BUDGET_MS,
 ): Promise<unknown> {
   const scope = formControlScope(element), instance = formInstance(element), url = location.href
   const labelBefore = formControlLabel(element), fieldBefore = formFieldName(element)
@@ -357,6 +363,18 @@ async function selectComboboxChoice(
   const popup = tree ?? list
   if (!popup || !scope || !instance || !current()) {
     throw new Error('bad_arguments: combobox has no unique current form listbox')
+  }
+  const deadline = Date.now() + selectBudgetMs
+  const failIfTimedOut = async () => {
+    if (Date.now() < deadline) return
+    await dismissComboboxPopup(
+      element,
+      popup,
+      null,
+      bridge,
+      () => current() && (tree ? ownedTree(element) === tree : ownedListbox(element) === list),
+    )
+    throw new Error('execution_failed: combobox selection timed out')
   }
   const matchesCurrent = () => (tree ? treeSelectionMatches(element, label) : selectedOption(element) === label)
   // Keep values browser-local. Equality of this complete local draft, together
@@ -378,56 +396,61 @@ async function selectComboboxChoice(
     const opened = await bridge.clickIndex(index)
     if (!opened || (opened as {success?: unknown}).success !== true) return opened
   }
-  // Fast path for very large listboxes (>200 options, e.g. thousands of customers):
-  // avoid running PageController's full-DOM readState() scan over thousands of <li>
-  // option nodes, which can exceed the 30s action timeout. Keeps identical binding,
-  // visibility, uniqueness, scroll-into-view, and post-click verification checks.
+  const tryFastListboxSelect = async (): Promise<unknown | undefined> => {
+    await failIfTimedOut()
+    if (!list || !visibleElement(popup)) return undefined
+    const allOptions = [...list.querySelectorAll('[role="option"]')].filter(
+      opt => opt.closest('[role="listbox"]') === list,
+    )
+    if (allOptions.length <= 50) return undefined
+    const fastMatches = allOptions.filter(opt => optionText(opt) === label)
+    if (fastMatches.length === 0) {
+      const candidate_labels = visibleComboboxOptions(
+        element,
+        browserContract.choice_failure.max_candidates,
+        browserContract.choice_failure.max_label_chars,
+      )
+      await dismissComboboxPopup(element, popup, null, bridge, () => current() && ownedListbox(element) === list)
+      const afterDraft = draft()
+      const bound = current() && ownedListbox(element) === list
+      const unchanged = beforeDraft.length === afterDraft.length &&
+        beforeDraft.every((item, i) => item.node === afterDraft[i]!.node && item.state === afterDraft[i]!.state)
+      throw new ChoiceUnavailable(candidate_labels, bound && unchanged,
+        !bound ? 'the form binding changed' : 'local field values changed')
+    }
+    const opt = fastMatches[0]!
+    const disabled = opt.getAttribute('aria-disabled') === 'true' || opt.hasAttribute('disabled')
+    if (fastMatches.length !== 1 || !(opt instanceof HTMLElement) || !visibleElement(opt) || disabled) {
+      throw new Error('execution_failed: combobox option is absent, ambiguous, or disabled')
+    }
+    if (typeof opt.scrollIntoView === 'function') {
+      try { opt.scrollIntoView({block: 'nearest'}) } catch { /* ignore */ }
+    }
+    await sleep(30)
+    if (!current() || ownedListbox(element) !== list || !visibleElement(opt)) {
+      throw new Error('execution_failed: combobox changed before selection')
+    }
+    opt.click()
+    await sleep(50)
+    if (!current() || ownedListbox(element) !== list || !matchesCurrent()) {
+      throw new Error('execution_failed: combobox selection was not verified')
+    }
+    entered.remember(element, redactor)
+    return {success: true, message: 'combobox option selected'}
+  }
+  // Fast path for large listboxes (>50 options): avoid running PageController's
+  // full-DOM readState() scan over hundreds/thousands of option nodes, while keeping
+  // identical binding, visibility, uniqueness, scroll-into-view, and verification checks.
   if (list) {
-    for (let wait = 0; wait < 6 && !visibleElement(popup); wait++) {
+    for (let wait = 0; wait < 25 && !visibleElement(popup); wait++) {
+      await failIfTimedOut()
       if (!current() || ownedListbox(element) !== list) {
         throw new Error('execution_failed: combobox changed before selection')
       }
       await sleep(40)
     }
-    if (visibleElement(popup)) {
-      const allOptions = [...list.querySelectorAll('[role="option"]')].filter(
-        opt => opt.closest('[role="listbox"]') === list,
-      )
-      if (allOptions.length > 200) {
-        const fastMatches = allOptions.filter(opt => optionText(opt) === label)
-        if (fastMatches.length === 0) {
-          const candidate_labels = visibleComboboxOptions(
-            element,
-            browserContract.choice_failure.max_candidates,
-            browserContract.choice_failure.max_label_chars,
-          )
-          await dismissComboboxPopup(element, popup, null, bridge, () => current() && ownedListbox(element) === list)
-          const afterDraft = draft()
-          const bound = current() && ownedListbox(element) === list
-          const unchanged = beforeDraft.length === afterDraft.length &&
-            beforeDraft.every((item, i) => item.node === afterDraft[i]!.node && item.state === afterDraft[i]!.state)
-          throw new ChoiceUnavailable(candidate_labels, bound && unchanged,
-            !bound ? 'the form binding changed' : 'local field values changed')
-        }
-        const opt = fastMatches[0]!
-        const disabled = opt.getAttribute('aria-disabled') === 'true' || opt.hasAttribute('disabled')
-        if (fastMatches.length !== 1 || !(opt instanceof HTMLElement) || !visibleElement(opt) || disabled) {
-          throw new Error('execution_failed: combobox option is absent, ambiguous, or disabled')
-        }
-        opt.scrollIntoView({block: 'nearest'})
-        await sleep(30)
-        if (!current() || ownedListbox(element) !== list || !visibleElement(opt)) {
-          throw new Error('execution_failed: combobox changed before selection')
-        }
-        opt.click()
-        await sleep(50)
-        if (!current() || ownedListbox(element) !== list || !matchesCurrent()) {
-          throw new Error('execution_failed: combobox selection was not verified')
-        }
-        entered.remember(element, redactor)
-        return {success: true, message: 'combobox option selected'}
-      }
-    }
+    const fast = await tryFastListboxSelect()
+    if (fast !== undefined) return fast
   }
   // What the last scroll was asked for over what it moved: PageController scales the
   // distance it is given, by a factor that is its own.
@@ -436,7 +459,12 @@ async function selectComboboxChoice(
   // that result once more; the final inspection may choose, but never scrolls.
   let probedEmpty = false
   for (let attempt = 0; attempt <= 8; attempt++) {
+    await failIfTimedOut()
+    const fast = await tryFastListboxSelect()
+    if (fast !== undefined) return fast
+    await failIfTimedOut()
     let state = await bridge.readState()
+    await failIfTimedOut()
     if (!current() || (tree ? ownedTree(element) !== tree : ownedListbox(element) !== list)) {
       throw new Error('execution_failed: combobox changed before selection')
     }
@@ -450,7 +478,9 @@ async function selectComboboxChoice(
           throw new Error('execution_failed: combobox changed before selection')
         }
         if (populated) {
+          await failIfTimedOut()
           state = await bridge.readState()
+          await failIfTimedOut()
         }
       }
       const matchesForPopup = () => (list
@@ -597,7 +627,10 @@ async function selectComboboxChoice(
         const away = down ? before.bottom - view.bottom : view.top - before.top
         const pixels = Math.min(400_000, Math.max(40, Math.ceil(
           (Math.max(away, 0) + Math.min(view.height / 2, 80)) * gain)))
-        const scrolled = await bridge.scrollIndex({down, numPages: 1, pixels, index: anchors[0]!})
+        const scrolled = await (async () => {
+          await failIfTimedOut()
+          return bridge.scrollIndex({down, numPages: 1, pixels, index: anchors[0]!})
+        })()
         if (!scrolled || (scrolled as {success?: unknown}).success !== true) return scrolled
         await sleep(50)
         const moved = Math.abs(option.getBoundingClientRect().top - before.top)
@@ -607,6 +640,7 @@ async function selectComboboxChoice(
       if (indexes.length !== 1 || !current()) {
         throw new Error('execution_failed: combobox option is not uniquely actionable')
       }
+      await failIfTimedOut()
       const result = await bridge.clickIndex(indexes[0]!)
       if (!result || (result as {success?: unknown}).success !== true) return result
       await sleep(50)

@@ -771,7 +771,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         try:
             return self._loop(s, prompt, turn, verified=not self.verify)
         finally:
-            if not getattr(s, "mutation_outcomes", None) and turn.get("handoff") and not turn.get("handoff_awaited"):
+            if not getattr(s, "mutation_outcomes", None) and (turn.get("handoff") or turn.get("handoff_button")) and not turn.get("handoff_awaited"):
                 builder = getattr(self, "_build_post_handoff_watch_context", None)
                 if callable(builder):
                     watch_ctx = builder(s, turn)

@@ -1,6 +1,7 @@
 import {describe, expect, it, vi} from 'vitest'
 import {Page, pageControllerOptions, type BrowserState, type PageControllerApi}
   from '../src/runtime/page'
+import {EnteredControlTracker, selectFormControl} from '../src/runtime/pageForm'
 import {createRedactor} from '../src/runtime/redaction'
 import {formInstance} from '../src/runtime/formInstance'
 import {EmbeddedWebRuntime} from '../src/runtime/runtime'
@@ -284,6 +285,62 @@ describe('adapter-issued single-choice combobox drafts', () => {
       await page.select('e1','17','Alex')
       expect(s.api.scroll).toHaveBeenCalledTimes(8)
       expect(s.api.clickElement).toHaveBeenLastCalledWith(2)
+    } finally {s.form.remove()}
+  })
+  it('selects from a large listbox (>50 options) without scanning readState even when popup mounts after >240ms', async () => {
+    const extras = Array.from({length: 55}, (_, i) => `<li role="option">Item-${i}</li>`).join('')
+    const s = setup(extras)
+    let rectCalls = 0
+    s.list.getBoundingClientRect = () => {
+      rectCalls += 1
+      return (rectCalls >= 9
+        ? {top: 0, bottom: 200, width: 100, height: 200}
+        : {top: 0, bottom: 0, width: 0, height: 0}) as DOMRect
+    }
+    s.option.addEventListener('click', () => {
+      s.option.setAttribute('aria-selected', 'true')
+      s.list.hidden = true
+      s.input.setAttribute('aria-expanded', 'false')
+    })
+    try {
+      s.api.getBrowserState = vi.fn(async () => { throw new Error('readState should not run') })
+      s.api.scroll = vi.fn(async () => { throw new Error('scroll should not run') })
+      await expect(page_select_helper()).resolves.toMatchObject({success: true})
+    } finally {s.form.remove()}
+
+    function page_select_helper() {
+      const page = new Page(s.api, (_, index) => index === 1 ? s.input : s.option, createRedactor())
+      return page.select('e1', '17', 'Alex')
+    }
+  })
+  it('fast-fails combobox selection when per-select budget is exceeded instead of stalling', async () => {
+    const s = setup('<li role="option">Bob</li>')
+    try {
+      const readState = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 80))
+        return {url: location.href, title: '', content: '[1]<input />\n[3]<li role=option>Bob />'}
+      })
+      const clickIndex = vi.fn(async index => s.api.clickElement(index))
+      const bridge = {
+        readState,
+        clickIndex,
+        inputIndex: vi.fn(),
+        selectIndex: vi.fn(),
+        scrollIndex: vi.fn(),
+        lookupIndex: (index: number) => index === 1 ? s.input : s.list.lastElementChild,
+      }
+      await expect(selectFormControl(
+        'e1',
+        s.input as unknown as Parameters<typeof selectFormControl>[1],
+        '17',
+        'Alex',
+        bridge,
+        new EnteredControlTracker(),
+        createRedactor(),
+        () => false,
+        50,
+      )).rejects.toThrow(/execution_failed: combobox selection timed out/)
+      expect(readState).toHaveBeenCalledTimes(1)
     } finally {s.form.remove()}
   })
 })

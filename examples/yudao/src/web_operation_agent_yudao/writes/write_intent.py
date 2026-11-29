@@ -31,6 +31,8 @@ _NEGATIVE_PREFIX = re.compile(r"(?:不(?:要|用|必|需要)?|别|请勿|切勿|
 _QUESTION_PREFIX = re.compile(r"(?:怎么|如何|怎样|能否|能不能|是否|为什么|几个|多少)$")
 _DRAFT_FOLLOWUP = re.compile(r"改|调|填|补|清空|换|设为|加上|删掉")
 _DRAFT_STATUS_SUFFIX = re.compile(r"状态|[)）、，,]")
+_DRAFT_RECORD_NOUN = re.compile(r"^(?:单|单据|工单|维修单|订单|合同|凭证|申请|记录|报价单|采购单|销售单|报销单|入库单|出库单)")
+_DRAFT_RECORD_PREFIX = re.compile(r"(?:存为|保存为|存成|保存成|这张|该|这条|这个|那张|那条|本张|本条)$")
 _IN_FORM_EDIT = re.compile(r"(?:在|打开).{0,40}?(?:编辑|修改)?表单(?:里|中|内)?.{0,80}?(?:改|填|调|设)")
 _EXPLICIT_SAVE = re.compile(r"提交|保存")
 _FORM_QUESTION = re.compile(r"^(?:怎么|如何|怎样|能否|能不能|是否|为什么)|[？?]$")
@@ -54,7 +56,9 @@ def classify_write_intent(text: str, *, prior_draft: bool = False) -> WriteInten
     draft = next((match for match in _DRAFT.finditer(compact)
                   if match.group() != "草稿" or not (
                       compact[max(0, match.start() - 1):match.start()] in {"(", "（"}
-                      or _DRAFT_STATUS_SUFFIX.match(compact[match.end():]))), None)
+                      or _DRAFT_STATUS_SUFFIX.match(compact[match.end():])
+                      or _DRAFT_RECORD_NOUN.match(compact[match.end():])
+                      or _DRAFT_RECORD_PREFIX.search(compact[:match.start()]))), None)
     commit = _COMMIT_AFTER_DRAFT.search(compact)
     if commit and _DEFERRED_USER_SUBMIT.search(compact) and not _EXPLICIT_ASSISTANT_SUBMIT.search(compact):
         commit = None

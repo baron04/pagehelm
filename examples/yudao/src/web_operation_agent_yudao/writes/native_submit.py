@@ -208,6 +208,31 @@ class YudaoSubmitPort:
                 candidates.append(prefix)
         return tuple(candidates) if len(candidates) == 1 else ()
 
+    def route_prefixes(self, route: str, *, mode: str = "any") -> tuple[str, ...]:
+        """Resolve an explicit page route to a documented backend prefix when unambiguous."""
+        if not isinstance(route, str) or not route.strip():
+            return ()
+        clean = route.split("?", 1)[0].split("#", 1)[0].strip().rstrip("/")
+        clean = re.sub(r"/\d+$", "", clean)
+        clean = re.sub(r"/(?:create|add|new|edit|update|detail)$", "", clean)
+        if not clean:
+            return ()
+        cand = "/admin-api/" + clean.lstrip("/") + "/"
+        if not _PREFIX.fullmatch(cand):
+            return ()
+        catalog = self.catalog((cand,))
+        if mode == "create":
+            matched = ("POST", cand + "create") in catalog
+        elif mode == "update":
+            matched = any(m in {"PUT", "PATCH"} and p == cand + "update" for m, p in catalog)
+        elif mode == "any":
+            matched = ("POST", cand + "create") in catalog or any(
+                m in {"PUT", "PATCH"} and p == cand + "update" for m, p in catalog
+            )
+        else:
+            matched = False
+        return (cand,) if matched else ()
+
     def row_prefixes(self, reads, row):
         """Only the list rendered by the target row's own table can name its entity."""
         source = row.get("source")

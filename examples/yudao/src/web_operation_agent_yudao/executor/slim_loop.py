@@ -137,6 +137,35 @@ from .procedures import (
 
 _STATUS_READ_TOOLS = frozenset({"find_record", "search_api", "call_api", "entity_rules", "switch_domain", "finish"})
 _CONCURRENT_READ_TOOLS = frozenset({"call_api", "find_record", "search_api", "entity_rules"})
+_NON_SUBMIT_HANDOFF_RE = re.compile(r"取消|关闭|返回|重置|搜索|查询|清空")
+_SUBMIT_SUFFIX_PREFIX_WORDS = ("保存", "提交", "确认", "确定")
+
+
+def _is_submit_handoff_label(label: object) -> bool:
+    """Recognize standalone or compound submit/save button labels for post-handoff watch."""
+    p = plain(label)
+    if not p or _NON_SUBMIT_HANDOFF_RE.search(p):
+        return False
+    return p in SUBMIT_WORDS or any(
+        p.startswith(word) or p.endswith(word) for word in _SUBMIT_SUFFIX_PREFIX_WORDS
+    )
+
+
+def _matches_actionable_submit_control(obs, label: object) -> bool:
+    """Reject non-button/query controls matching `label` when present in `obs`."""
+    elements = getattr(obs, "elements", None) or ()
+    target = str(label or "")
+    named = [
+        e for e in elements
+        if (e.name.splitlines()[0][:60] if e.name else "(控件)") == target
+    ]
+    if not named:
+        return True
+    return any(
+        (e.role in {"button", "link", "menuitem", "switch"} or e.tag in {"button", "a"})
+        and e.attrs.get("page_control") != "query"
+        for e in named
+    )
 
 YUDAO_CHECK_SPECS: dict[str, ProgramCheckSpec] = {
     "read_only_question": ProgramCheckSpec(
@@ -936,16 +965,21 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             self._emit_check_fired(s, "unrequested_draft_field")
         if self.native_submit is not None:
             marked_now = str(turn.get("marked") or getattr(result, "marked", None) or "")
-            if marked_now and marked_now != marked_before:
-                key = _handoff_key(getattr(s, "obs", None) or before, marked_now)
+            if (marked_now and not turn.get("submit_handoff_blocked")
+                    and (marked_now != marked_before or not turn.get("handoff_button"))):
+                obs_now = getattr(s, "obs", None) or before
+                key = _handoff_key(obs_now, marked_now)
                 target = (turn.get("submit_targets") or {}).get(key) or {}
                 self._ensure_handoff_target_prefixes(s, turn, key)
                 target = (turn.get("submit_targets") or {}).get(key) or {}
-                if target.get("kind") == "row" or plain(marked_now) in SUBMIT_WORDS:
+                if (target.get("kind") == "row"
+                        or (_is_submit_handoff_label(marked_now)
+                            and _matches_actionable_submit_control(obs_now, marked_now))
+                        or turn.get("verified_switch_handoff") == marked_now):
                     turn["handoff_button"] = marked_now
                     turn["handoff_target_key"] = key
                     mark_fn = getattr(self.native_submit, "user_write_mark", None)
-                    if callable(mark_fn):
+                    if callable(mark_fn) and (turn.get("handoff_mark") is None or marked_now != marked_before):
                         turn["handoff_mark"] = mark_fn()
         if self.native_submit is not None and result.entered:
             table_ctx = ctx.turn_tables
@@ -1443,12 +1477,17 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     + "\n\n未标出提交按钮：表单打开时页面自动修改了字段且无法还原，"
                     + (f"直接保存会把 {effects}；" if effects else "直接保存会带入未核对的变化；")
                     + "请核对后自己提交。").strip()}
-        if self.native_submit is not None and not turn.get("handoff_button"):
+        if self.native_submit is not None and not turn.get("handoff_button") and not turn.get("submit_handoff_blocked"):
             handoff = turn.get("handoff")
-            if isinstance(handoff, tuple) and len(handoff) > 1 and handoff[1] and not turn.get("submit_handoff_blocked"):
-                turn["handoff_button"] = str(handoff[1])
+            btn_label = ""
+            if isinstance(handoff, tuple) and len(handoff) > 1 and handoff[1]:
+                btn_label = str(handoff[1])
+            elif turn.get("verified_highlight_handoff"):
+                btn_label = str(turn.get("verified_highlight_handoff") or "")
+            if btn_label:
+                turn["handoff_button"] = btn_label
                 if not turn.get("handoff_target_key") and getattr(s, "obs", None) is not None:
-                    hkey = _handoff_key(s.obs, str(handoff[1]))
+                    hkey = _handoff_key(s.obs, btn_label)
                     turn["handoff_target_key"] = hkey
                 mark_fn = getattr(self.native_submit, "user_write_mark", None)
                 if turn.get("handoff_mark") is None and callable(mark_fn):
@@ -1457,6 +1496,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             self._ensure_handoff_target_prefixes(s, turn, turn.get("handoff_target_key"))
         will_await = (
             unrestorable is None
+            and not turn.get("submit_handoff_blocked")
             and not turn.get("handoff_awaited")
             and args.get("status") in ("done", "cannot")
             and self._submit_allowed(turn)
@@ -1479,6 +1519,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         unrestorable = next(iter((turn.get("unrestorable_forms") or {}).values()), None)
         pressed = ""
         if (unrestorable is None
+                and not turn.get("submit_handoff_blocked")
                 and not turn.get("handoff_awaited")
                 and args.get("status") in ("done", "cannot")
                 and self._submit_allowed(turn)
@@ -1750,6 +1791,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 )
                 verified_highlight_handoff = (
                     bool(turn.get("marked"))
+                    and not turn.get("submit_handoff_blocked")
                     and bool(_WRITE_HANDOFF_DISCLAIMER.search(answer_str))
                     and (
                         turn.get("verified_switch_handoff") == turn.get("marked")
@@ -1758,9 +1800,15 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                             and not _business_scope(turn.get("marked_form_scope"))
                             and not has_open_dialog_form
                             and not has_scoped_submit
+                            and _is_submit_handoff_label(turn.get("marked"))
+                            and _matches_actionable_submit_control(s.obs, turn.get("marked"))
                         )
                     )
                 )
+                if verified_highlight_handoff:
+                    turn["verified_highlight_handoff"] = str(turn.get("marked") or "")
+                else:
+                    turn.pop("verified_highlight_handoff", None)
                 if (is_save_request
                         and not turn.get("written")
                         and not turn.get("handoff")

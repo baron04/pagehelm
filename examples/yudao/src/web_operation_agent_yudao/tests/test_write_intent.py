@@ -69,6 +69,9 @@ class WriteIntentTests(unittest.TestCase):
             "分配线索给张三": "save",
             "领取公海客户星河": "save",
             "帮我提交这张报销单": "save",
+            "把这份合同存为草稿，我来提交": "draft",
+            "把这张草稿维修单的备注改成需加急处理": "save",
+            "新增一条办公用品领用申请存为草稿：2026年10月26日领用，明细中性签字笔5件": "save",
         }
         for request, expected in examples.items():
             with self.subTest(request=request):

@@ -1336,6 +1336,24 @@ class YudaoProceduresBase:
                     stripped = re.sub(r"^(?:请输入|请选择)\s*", "", hint).rstrip(":：").strip()
                     if stripped == target_label:
                         matches.append(e)
+            if len(matches) > 1 and not query_only:
+                non_query = [e for e in matches if e.attrs.get("page_control") != "query"]
+                if non_query:
+                    matches = non_query
+                if len(matches) > 1:
+                    dialog_only = [
+                        e for e in matches
+                        if str(e.attrs.get("form_scope") or "").startswith("dialog")
+                    ]
+                    if dialog_only:
+                        matches = dialog_only
+                if len(matches) > 1 and not re.match(r"^明细第\d+行·", target_label):
+                    master_only = [
+                        e for e in matches
+                        if not re.match(r"^明细第\d+行·", str(e.attrs.get("title") or ""))
+                    ]
+                    if master_only:
+                        matches = master_only
             return vis_shown, matches
 
         for field_idx, item in enumerate(fields):

@@ -431,3 +431,163 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
             self.assertTrue(mock_handoff.called)
             self.assertEqual(res.marked, "保存")
             self.assertEqual(turn.get("marked"), "保存")
+
+    def test_fill_fields_disambiguates_master_vs_detail_and_query_remark_and_route_prefixes(self):
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+        from web_operation_agent_yudao.writes.native_submit import YudaoSubmitPort
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        # 1. Master 备注 vs detail-row 明细第1行·备注 vs background query 备注 resolves uniquely to master.
+        query_remark = ElementRef("e3", "textbox", "", "input", 1, {
+            "form_scope": "form:query", "form_instance": "q1", "field_label": "备注", "page_control": "query",
+        })
+        master_remark = ElementRef("e15", "textbox", "", "textarea", 1, {
+            "form_scope": "dialog:order", "form_instance": "d1", "field_label": "备注", "value": "",
+        })
+        detail_remark = ElementRef("e59", "textbox", "", "input", 1, {
+            "form_scope": "dialog:order", "form_instance": "d1", "field_label": "备注",
+            "title": "明细第1行·备注", "value": "",
+        })
+        obs = PageObservation(
+            1, 1, "http://app.test/erp/purchase/order", "Order",
+            [],
+            [query_remark, master_remark, detail_remark],
+            content="[3]<input />\n[15]<textarea />\n[59]<input />",
+            page_route="/erp/purchase/order", render_state="ready",
+        )
+        procs = object.__new__(YudaoProceduresBase)
+        procs.knowledge = NS(rule_hint=lambda *a, **k: "")
+        procs.goal_port = NS(data=NS())
+        procs._ctx = lambda: NS(
+            current_request="新增采购订单",
+            earlier_requests=(),
+            write_intent=WriteIntent("save", "submit"),
+            executor_turn={},
+            turn_tables=None,
+            explicit_sort=False,
+        )
+        procs._draft_mode = lambda s: "dialog:order"
+        procs._ensure_page_ready = lambda s: None
+        seen_inputs = []
+
+        def fake_act(st, action, arguments, **kw):
+            seen_inputs.append((action, arguments))
+            if action == "fill" and arguments.get("ref"):
+                st.obs = replace(
+                    st.obs,
+                    elements=[
+                        replace(el, attrs={**el.attrs, "value": arguments["value"]})
+                        if el.ref == arguments["ref"] else el
+                        for el in st.obs.elements
+                    ],
+                )
+            return None
+
+        procs._act = fake_act
+        procs._settled = lambda st, waits=0: st.obs
+        procs._element = lambda st, idx: next((e for e in st.obs.elements if e.ref == f"e{idx}"), None)
+        s = NS(obs=obs, terminal_reason="", audit=lambda *a, **k: None)
+        res = procs._fill_fields(s, [{"label": "备注", "value": "常规补货"}], "", {"touched": [], "trace": []})
+        self.assertEqual(res.state, "completed")
+        self.assertTrue(any(act == "fill" and arg.get("ref") == "e15" for act, arg in seen_inputs))
+
+        # Two non-detail master controls with the same label in the same dialog must still refuse as ambiguous.
+        master_remark_2 = ElementRef("e16", "textbox", "", "input", 1, {
+            "form_scope": "dialog:order", "form_instance": "d1", "field_label": "备注", "value": "",
+        })
+        amb_obs = replace(
+            obs,
+            content="[3]<input />\n[15]<textarea />\n[16]<input />\n[59]<input />",
+            elements=[query_remark, master_remark, master_remark_2, detail_remark],
+        )
+        seen_inputs.clear()
+        amb_res = procs._fill_fields(
+            NS(obs=amb_obs, terminal_reason="", audit=lambda *a, **k: None),
+            [{"label": "备注", "value": "常规补货"}],
+            "",
+            {"touched": [], "trace": []},
+        )
+        self.assertIn("屏幕上有多个同名字段", amb_res.feedback)
+        self.assertEqual(seen_inputs, [])
+
+        # 2. YudaoSubmitPort.route_prefixes resolves documented create/update routes and ignores undocumented ones.
+        port = object.__new__(YudaoSubmitPort)
+        port._api_docs = lambda: {
+            "paths": {
+                "/admin-api/fms/voucher/create": {"post": {}},
+                "/admin-api/mes/dv/repair/update": {"put": {}},
+            }
+        }
+        self.assertEqual(port.route_prefixes("/fms/voucher/create", mode="create"), ("/admin-api/fms/voucher/",))
+        self.assertEqual(port.route_prefixes("/mes/dv/repair/edit/4", mode="update"), ("/admin-api/mes/dv/repair/",))
+        self.assertEqual(port.route_prefixes("/unknown/page/create", mode="create"), ())
+
+    def test_verified_highlight_handoff_arms_native_submit_watch_on_full_page(self):
+        from web_operation_agent_yudao.writes.native_submit import YudaoSubmitPort
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        submit_btn = ElementRef("e109", "button", "保存凭证", "button", 1, {})
+        obs = PageObservation(
+            1, 1, "http://app.test/fms/voucher/create", "Create Voucher", [],
+            [ElementRef("e55", "textbox", "", "input", 1, {"value": "2026-09-25"}), submit_btn],
+            page_route="/fms/voucher/create", render_state="ready", page_read=None,
+        )
+        port = object.__new__(YudaoSubmitPort)
+        port._api_docs = lambda: {"paths": {"/admin-api/fms/voucher/create": {"post": {}}}}
+        port.user_write_mark = lambda: 3
+        port.user_write_event = lambda *a, **kw: {
+            "method": "POST", "path": "/admin-api/fms/voucher/create", "status": 200, "record_id": "88",
+        }
+        port.read_record = lambda prefixes, record_id, **_kw: {"id": 88, "voucherDate": "2026-09-25"}
+        port.contract = lambda: NS(epoch_zone=None, volatile_keys=())
+
+        loop = object.__new__(YudaoTurnExecutor)
+        loop.native_submit = port
+        loop.turn_context = NS(
+            turn_tables=None,
+            explicit_sort=False,
+            prefix_limit=None,
+            ordinal_binding=None,
+            current_request="新增一张收字凭证",
+            write_intent=WriteIntent("save", "submit"),
+        )
+        loop.knowledge = NS(handoffs=None)
+        loop.procedures = NS(form_fill=None)
+        loop.config = NS(disabled_actions=frozenset())
+        ledger = NS(append=lambda *a, **k: None)
+        s = NS(
+            obs=obs, step=2, message=NS(text="新增一张收字凭证"), ledger=ledger,
+            approvals=NS(approval_hold_ms=500, awaiting_person=nullcontext, handoff_wait_deadline=None),
+            cancelled=lambda: False,
+        )
+        turn = {"marked": "保存凭证", "marked_form_scope": ""}
+        args = {"status": "done", "answer": "已填入并标出「保存凭证」按钮（尚未提交），请确认后提交。"}
+        self.assertEqual(loop._finish_feedback(s, turn, args), "")
+        self.assertEqual(turn.get("verified_highlight_handoff"), "保存凭证")
+        closed = loop._close_with_notes(s, turn, args)
+        self.assertEqual(turn.get("handoff_button"), "保存凭证")
+        self.assertEqual(turn.get("handoff_mark"), 3)
+        watch_ctx = loop._build_post_handoff_watch_context(s, turn)
+        self.assertIsNotNone(watch_ctx)
+        self.assertEqual(watch_ctx["prefixes"], ("/admin-api/fms/voucher/",))
+        after = loop._after_verified_finish(s, turn, closed)
+        self.assertEqual(turn.get("handoff_wait_outcome"), "verified")
+        self.assertIn("编号 88", after["answer"])
+
+        # Highlighting non-submit controls ("取消", "搜索") or non-button inputs ("确认密码")
+        # must NOT pass verified_highlight_handoff or arm handoff_button.
+        obs_non_submit = replace(obs, elements=[
+            ElementRef("e1", "textbox", "确认密码", "input", 1, {}),
+            ElementRef("e2", "button", "取消", "button", 1, {}),
+            ElementRef("e3", "button", "确认筛选", "button", 1, {"page_control": "query"}),
+        ])
+        for bad_label in ("确认密码", "取消", "确认筛选"):
+            bad_turn = {"marked": bad_label, "marked_form_scope": ""}
+            fb = loop._finish_feedback(
+                NS(obs=obs_non_submit, step=2, message=NS(text="新增一张收字凭证"), ledger=ledger),
+                bad_turn,
+                {"status": "done", "answer": f"已标出「{bad_label}」按钮（尚未提交）。"},
+            )
+            self.assertNotEqual(fb, "")
+            self.assertEqual(fb.code, "delivery_write_unverified")
+            self.assertIsNone(bad_turn.get("verified_highlight_handoff"))

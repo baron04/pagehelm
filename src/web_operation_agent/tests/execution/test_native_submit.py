@@ -1090,6 +1090,106 @@ class HandoffWaitTests(_Setup, unittest.TestCase):
         self.assertFalse(res_fail["verified"])
         self.assertIn("回读记录未成功", res_fail["note"])
 
+    def test_route_prefixes_priority_on_action_route_and_epoch_zero_date_anomaly(self):
+        from web_operation_agent.execution.native_submit import _infer_handoff_prefixes, _poll_post_handoff_readback
+
+        # 1. Action route resolves via port.route_prefixes even when auxiliary list reads are ambiguous.
+        port = NS(
+            recent_reads=lambda: [("/api/categories/list", ""), ("/api/currencies/list", "")],
+            prefixes=lambda reads, **kw: (),
+            route_prefixes=lambda route, mode="any": ("/api/orders/",)
+            if route == "/orders/create" and mode == "create" else (),
+        )
+        s = NS(obs=NS(page_route="/orders/create", url="http://app.test/orders/create"))
+        self.assertEqual(_infer_handoff_prefixes(port, s, ""), ("/api/orders/",))
+
+        # 2. Epoch-0 persisted date when ISO date was entered marks readback_failed / unverified & discloses honestly.
+        self.arm_wait(mark=0)
+        self.ex.turn["handoff"] = ("fp", "保存")
+        self.ex.turn["field_outcomes"] = {"applied_fields": {"日期": "2026-10-26"}}
+        self.ex.turn["submit_targets"][("dialog:编辑", "i1")] = {
+            "kind": "form", "mode": "create", "prefixes": [PREFIX], "record_id": "",
+        }
+        self.ex.native_submit.user_write_event = lambda *a, **kw: {
+            "method": "POST", "path": PREFIX + "create", "status": 200, "record_id": "29",
+        }
+        self.ex.native_submit.record = {"id": 29, "applyTime": 0, "reason": "办公补充"}
+        ctx_anomaly = self.ex._build_post_handoff_watch_context(self.ex.s, self.ex.turn)
+        res_anomaly = _poll_post_handoff_readback(ctx_anomaly)
+        self.assertFalse(res_anomaly["verified"])
+        self.assertIn("applyTime", res_anomaly["note"])
+        self.assertIn("异常", res_anomaly["note"])
+
+        note_wait = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "readback_failed")
+        self.assertIn("applyTime", note_wait)
+        self.assertIn("异常", note_wait)
+
+        # 3. An unrelated numeric "0" expected field (e.g. tax rate) must NOT suppress epoch-0 date detection;
+        #    Java LocalDate [1970, 1, 1] is also caught.
+        self.ex.turn.pop("handoff_awaited", None)
+        self.ex.turn.pop("handoff_wait_outcome", None)
+        self.ex.turn["field_outcomes"] = {"applied_fields": {"税率": "0", "日期": "2026-10-26"}}
+        self.ex.native_submit.record = {"id": 30, "applyDate": [1970, 1, 1], "taxRate": 0}
+        note_tax = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "readback_failed")
+        self.assertIn("applyDate", note_tax)
+        self.assertIn("异常", note_tax)
+
+        # 4. Valid numeric duration/count *time fields (e.g. leadTime: 0) or pre-existing baseline 0
+        #    must NOT cause false positives when expected ISO date persisted accurately.
+        self.ex.turn.pop("handoff_awaited", None)
+        self.ex.turn.pop("handoff_wait_outcome", None)
+        self.ex.turn["field_outcomes"] = {"applied_fields": {"单据日期": "2026-10-26"}}
+        self.ex.native_submit.record = {"id": 31, "orderDate": "2026-10-26", "leadTime": 0}
+        note_ok = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "verified")
+        self.assertNotIn("异常", note_ok)
+
+        self.ex.turn.pop("handoff_awaited", None)
+        self.ex.turn.pop("handoff_wait_outcome", None)
+        self.ex.turn["submit_targets"][("dialog:编辑", "i1")]["baseline"] = {
+            "id": 31, "orderDate": "2026-10-25", "auditTime": 0, "remark": "old",
+        }
+        self.ex.turn["field_outcomes"] = {"applied_fields": {"单据日期": "2026-10-26"}}
+        self.ex.native_submit.record = {"id": 31, "orderDate": "2026-10-26", "auditTime": 0, "remark": "new"}
+        note_base = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "verified")
+        self.assertNotIn("异常", note_base)
+
+    def test_update_readback_includes_persisted_values_even_when_changes_are_empty(self):
+        from web_operation_agent.execution.native_submit import _poll_post_handoff_readback
+
+        # Case A: update with empty/None baseline still exposes persisted values in _await_handoff_press and poll.
+        self.arm_wait(mark=0)
+        self.ex.turn["handoff"] = ("fp", "保存")
+        self.ex.turn["submit_targets"][("dialog:编辑", "i1")]["baseline"] = None
+        self.ex.turn["form_field_outcomes"] = {"applied_fields": {"备注": "新内容"}}
+        self.ex.native_submit.user_write_event = lambda *a, **kw: {
+            "method": "PUT", "path": PREFIX + "update", "status": 200, "record_id": "7",
+        }
+        self.ex.native_submit.record = {"id": 7, "remark": "新内容"}
+        ctx = self.ex._build_post_handoff_watch_context(self.ex.s, self.ex.turn)
+        res = _poll_post_handoff_readback(ctx)
+        self.assertTrue(res["verified"])
+        self.assertIn("回读确认记录（编号 7）：remark：新内容", res["note"])
+        self.assertNotIn("变化", res["note"])
+
+        note = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertIn("remark：新内容", note)
+        self.assertIn("编号 7", note)
+
+        # Case B: update with matching baseline (changes == []) still attaches verified persisted fields in reply.
+        self.ex.turn.pop("handoff_awaited", None)
+        self.ex.turn.pop("handoff_wait_outcome", None)
+        self.ex.turn["submit_targets"][("dialog:编辑", "i1")]["baseline"] = {"id": 7, "remark": "新内容"}
+        note_same = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertIn("当前落库字段（编号 7）：remark：新内容", note_same)
+        ctx_same = self.ex._build_post_handoff_watch_context(self.ex.s, self.ex.turn)
+        res_same = _poll_post_handoff_readback(ctx_same)
+        self.assertTrue(res_same["verified"])
+        self.assertIn("remark：新内容", res_same["note"])
+
     def test_rejected_write_reports_redacted_reason_without_claiming_persistence(self):
         self.arm_wait(event={
             "method": "PUT", "path": PREFIX + "update", "status": 400, "app_code": 400,
