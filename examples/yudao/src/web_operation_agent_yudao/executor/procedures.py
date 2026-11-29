@@ -2235,6 +2235,8 @@ class YudaoProceduresBase:
         notes: list[str] = []
         clean_sql = _strip_comments(query_sql or "")
         qref = str(data.get("table_ref") or "")
+        if isinstance(policy_turn, dict) and qref and clean_sql:
+            policy_turn.setdefault("_sql_statements", []).append((qref, clean_sql))
         tables = getattr(store, "tables", None) or {}
         ref_tables = [t for t in tables if re.search(rf"\b{re.escape(t)}\b", clean_sql, re.I)]
         table_units = getattr(store, "table_units", None) or {}

@@ -163,6 +163,18 @@ _SCORE_PROMPT_RE = re.compile(r"评分|打分|星级|描述|服务")
 _DOC_NO_PROMPT_RE = re.compile(r"支付单|交易单|商户单|渠道单|流水号|单号")
 _TIME_WINDOW_PROMPT_RE = re.compile(r"(?:今|去|明|本|上|下|近|当|各)?(?:年|月|周)|日期|时间|最近|近\d+|期间|区间")
 _RAW_FEN_PROMPT_RE = re.compile(r"单位[为是]?分|以分为单位|原始分值|按分展示")
+_STATUS_MODIFIER_PROMPT_RE = re.compile(
+    r"新候选人|待审核|待审批|待处理|审批中|进行中|已完成|未完成|已关闭|已取消|已作废|已启用|已停用|"
+    r"草稿|在职|离职|未付款|已付款|未发货|待发货|已发货|待付款|已支付|未支付|已通过|已驳回|待面试|已录用|已淘汰|已过期|未过期|待确认|已确认"
+)
+_ALL_STATUS_EXEMPT_RE = re.compile(r"(?:全部|所有|不限|各)状态|按状态")
+_STATUS_COL_RE = re.compile(
+    r"^(?:status|state|stage|payed|audit_?status|pay_?status|refund_?status|process_?status|deliver_?status|[a-z][A-Za-z0-9_]*Status)$",
+    re.I,
+)
+_SQL_DIV_100_RE = re.compile(r"(?:/\s*100(?:\.0+)?\b|\*\s*0\.01\b)")
+_COUNT_OR_ID_COL_RE = re.compile(r"^(?:id|.*(?:_id|Id)|cnt|count|total_count|row_count|qty|quantity)$", re.I)
+_SQL_FILTER_CLAUSE_RE = re.compile(r"\b(?:WHERE|GROUP\s+BY|HAVING|CASE)\b.*", re.I | re.S)
 _SAFE_SQL_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _AMBIGUITY_ACTION_RE = re.compile(r"^(?:开启|关闭|启用|停用|打开|删除|移除|作废|修改|编辑|更新|查询|查看|新增|创建)$")
 
@@ -2050,23 +2062,32 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         tables: TurnTables,
         fen_tables: list[tuple[str, dict]],
         answer_text: str,
-    ) -> list[tuple[str, int]]:
+        *,
+        sql_statements: tuple[tuple[str, str], ...] | list[tuple[str, str]] = (),
+    ) -> list[tuple[str, int | float, float]]:
         conn = getattr(tables, "connection", None)
         table_units = getattr(tables, "table_units", None) or {}
-        if (
-            conn is None
-            or not callable(getattr(conn, "execute", None))
-            or not table_units
-            or not any(tok in answer_text for tok in ("元", "¥", "￥"))
-        ):
+        has_currency = any(tok in answer_text for tok in ("元", "¥", "￥"))
+        if conn is None or not callable(getattr(conn, "execute", None)) or not has_currency:
             return []
-        yuan_values: set[int] = set()
+        table_queries = getattr(tables, "queries", None) or {}
+        if not table_units and not (sql_statements and table_queries):
+            return []
+
+        def _norm_num(v: object) -> float | None:
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return None
+            f = float(v)
+            return round(f, 6) if math.isfinite(f) else None
+
+        yuan_values: set[float] = set()
         for tname, tinfo in (getattr(tables, "tables", None) or {}).items():
             valid_cols = set(tinfo.get("columns") or ())
             for ycol in (table_units.get(tname) or {}).get("yuan_cols") or ():
                 for val in cls._safe_num_col_values(conn, tname, ycol, valid_cols):
-                    if val == int(val):
-                        yuan_values.add(int(val))
+                    nv = _norm_num(val)
+                    if nv is not None:
+                        yuan_values.add(nv)
 
         fen_col_values: list[tuple[str, int]] = []
         all_fen_ints: set[int] = set()
@@ -2077,34 +2098,86 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     if isinstance(val, int):
                         all_fen_ints.add(val)
                         fen_col_values.append((col, val))
+        all_fen_yuan = {round(fv / 100.0, 6) for fv in all_fen_ints}
 
-        def _yuan_forms(fen_int: int) -> list[str]:
-            yval = fen_int / 100.0
-            forms = [f"{yval:.2f}", f"{yval:.2f}".rstrip("0").rstrip(".")]
-            if fen_int % 10 == 0:
-                forms.append(f"{yval:.1f}")
-            return list(dict.fromkeys(forms))
+        all_q_nums: set[float] = set()
+        if isinstance(table_queries, dict):
+            for qinfo in table_queries.values():
+                if not isinstance(qinfo, dict):
+                    continue
+                for r in qinfo.get("rows") or ():
+                    if isinstance(r, (list, tuple)):
+                        for c in r:
+                            nv = _norm_num(c)
+                            if nv is not None:
+                                all_q_nums.add(nv)
 
-        def _printed_as_yuan(fen_int: int) -> bool:
+        def _printed_num_as_yuan(num_val: float, *, allow_zero_dec: bool = True) -> bool:
+            if abs(num_val - round(num_val)) < 1e-6:
+                iv = int(round(num_val))
+                comma = f"{iv:,}"
+                alts = [str(iv)] + ([comma] if comma != str(iv) else [])
+                num_alt = "|".join(re.escape(a) for a in alts)
+                dec_opt = r"(?:\.0+)?" if allow_zero_dec else ""
+                pat = rf"(?:[¥￥]\s*(?:{num_alt}){dec_opt}(?![0-9.])|(?<![0-9.,])(?:{num_alt}){dec_opt}\s*元)"
+                return bool(re.search(pat, answer_text))
+            s_val = round(num_val, 2)
+            forms = [f"{s_val:.2f}", f"{s_val:.2f}".rstrip("0").rstrip(".")]
+            if round(s_val * 10) == s_val * 10:
+                forms.append(f"{s_val:.1f}")
+            if abs(s_val) >= 1000:
+                forms.extend([f"{s_val:,.2f}", f"{s_val:,.2f}".rstrip("0").rstrip(".")])
             return any(
-                re.search(rf"(?:[¥￥]\s*{re.escape(yf)}(?![0-9.])|(?<![0-9.,]){re.escape(yf)}\s*元)", answer_text)
-                for yf in _yuan_forms(fen_int)
+                re.search(rf"(?:[¥￥]\s*{re.escape(f)}(?![0-9.])|(?<![0-9.,]){re.escape(f)}\s*元)", answer_text)
+                for f in dict.fromkeys(forms)
             )
 
-        unconverted: list[tuple[str, int]] = []
-        seen_pairs: set[tuple[str, int]] = set()
+        unconverted: list[tuple[str, int | float, float]] = []
+        seen_pairs: set[tuple[str, int | float]] = set()
         for col, val in fen_col_values:
-            if val < 100 or val in yuan_values:
+            if val < 100 or round(float(val), 6) in yuan_values or round(float(val), 6) in all_q_nums:
                 continue
-            if not re.search(rf"(?:[¥￥]\s*{val}(?![0-9.])|(?<![0-9.,]){val}\s*元)", answer_text):
+            if not _printed_num_as_yuan(float(val), allow_zero_dec=False):
                 continue
-            if _printed_as_yuan(val):
+            if _printed_num_as_yuan(val / 100.0):
                 continue
             if (val * 100) in all_fen_ints:
                 continue
             if (col, val) not in seen_pairs:
                 seen_pairs.add((col, val))
-                unconverted.append((col, val))
+                unconverted.append((col, val, round(val / 100.0, 2)))
+
+        if isinstance(table_queries, dict) and sql_statements:
+            for qref, qsql in sql_statements:
+                if not _SQL_DIV_100_RE.search(qsql or ""):
+                    continue
+                qinfo = table_queries.get(qref)
+                if not isinstance(qinfo, dict):
+                    continue
+                cols = list(qinfo.get("columns") or ())
+                rows = list(qinfo.get("rows") or ())
+                if not rows or len(rows) > 50:
+                    continue
+                for row in rows:
+                    if not isinstance(row, (list, tuple)):
+                        continue
+                    for idx, cell in enumerate(row):
+                        nv = _norm_num(cell)
+                        if nv is None or nv <= 0:
+                            continue
+                        cname = str(cols[idx]) if idx < len(cols) else ""
+                        if cname and _COUNT_OR_ID_COL_RE.match(cname):
+                            continue
+                        for mult in (10, 100):
+                            scaled = round(nv * mult, 6)
+                            if scaled < 1.0 or scaled in all_q_nums or scaled in yuan_values or scaled in all_fen_yuan:
+                                continue
+                            if _printed_num_as_yuan(scaled):
+                                rep: int | float = int(round(scaled)) if abs(scaled - round(scaled)) < 1e-6 else round(scaled, 2)
+                                tag = f"sql:{qref}.{cname or f'c{idx}'}_{mult}x"
+                                if (tag, rep) not in seen_pairs:
+                                    seen_pairs.add((tag, rep))
+                                    unconverted.append((tag, rep, round(nv, 2)))
         return unconverted
 
     @staticmethod
@@ -2203,18 +2276,23 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             )
 
         if not turn.get("fen_unconverted_bounced") and not _RAW_FEN_PROMPT_RE.search(prompt_text):
-            fen_pairs = self._unconverted_fen_pairs(tables, fen_tables, answer_text)
+            fen_pairs = self._unconverted_fen_pairs(
+                tables,
+                fen_tables,
+                answer_text,
+                sql_statements=turn.get("_sql_statements") or (),
+            )
             if fen_pairs:
                 turn["fen_unconverted_bounced"] = True
                 if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
                     turn["_st_pre_finish_review"] = True
-                cols_txt = "、".join(dict.fromkeys(c for c, _ in fen_pairs[:6]))
-                examples = "，".join(f"{c}={v} 应为 {v / 100:.2f} 元" for c, v in fen_pairs[:4])
+                cols_txt = "、".join(dict.fromkeys(c for c, _v, _e in fen_pairs[:6]))
+                examples = "，".join(f"{c}={v} 应为 {exp:.2f} 元" for c, v, exp in fen_pairs[:4])
                 return _fire(
                     "money_fen_not_converted",
-                    f"接口金额字段（{cols_txt}）以「分」为单位存储，不能直接按「元」输出（例如：{examples}）；"
-                    "请全部除以 100 换算为元后再重新 finish。",
-                    pairs=[(c, v) for c, v in fen_pairs[:6]],
+                    f"金额换算或单位核对异常（{cols_txt}：例如 {examples}）；"
+                    "请核对 sql 元值与「分 ÷ 100 = 元」口径，确认无 10×/100× 错位后再重新 finish。",
+                    pairs=[(c, v) for c, v, _e in fen_pairs[:6]],
                 )
 
         val_bad = turn.get("unrequested_validity_filter")
@@ -2311,9 +2389,9 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 )
 
         table_siblings = getattr(tables, "table_siblings", None) or {}
-        if table_siblings and not turn.get("semantic_review_bounced"):
+        if not turn.get("semantic_review_bounced"):
             reasons: list[str] = []
-            if _SCORE_PROMPT_RE.search(prompt_text):
+            if table_siblings and _SCORE_PROMPT_RE.search(prompt_text):
                 score_diff = self._divergent_score_columns(tables, candidate_tables)
                 if score_diff is not None:
                     _stbl, scols, diff_n = score_diff
@@ -2321,7 +2399,48 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         f"多列评分字段存在 {diff_n} 行取值差异（{' vs '.join(scols)}），"
                         "按不同评分列筛选结果不同；请核对业务页面实际展示的评分列或同时核对各评分列差异"
                     )
-            if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
+            if (
+                candidate_tables
+                and _STATUS_MODIFIER_PROMPT_RE.search(prompt_text)
+                and not _ALL_STATUS_EXEMPT_RE.search(prompt_text)
+            ):
+                sql_clause_texts = [
+                    m.group(0)
+                    for _qr, qsql in (turn.get("_sql_statements") or ())
+                    for m in (_SQL_FILTER_CLAUSE_RE.search(qsql),)
+                    if m is not None
+                ]
+                status_cols_found: list[str] = []
+                any_status_filtered = False
+                for _tname, tinfo in candidate_tables:
+                    if int(tinfo.get("row_count") or 0) <= 0:
+                        continue
+                    cols = [str(c) for c in (tinfo.get("columns") or ())]
+                    scols = [c for c in cols if not c.endswith("_label") and _STATUS_COL_RE.match(c)]
+                    if not scols:
+                        continue
+                    status_cols_found.extend(scols)
+                    params = tinfo.get("params") if isinstance(tinfo.get("params"), dict) else {}
+                    if any(
+                        (_STATUS_COL_RE.match(str(pk)) or str(pk) in {"sceneType", "tab"}) and pv not in (None, "", [])
+                        for pk, pv in params.items()
+                    ):
+                        any_status_filtered = True
+                        break
+                    if any(
+                        re.search(rf"\b{re.escape(sc)}(?:_label)?\b", clause, re.I)
+                        for sc in scols
+                        for clause in sql_clause_texts
+                    ):
+                        any_status_filtered = True
+                        break
+                if status_cols_found and not any_status_filtered:
+                    uniq_scols = list(dict.fromkeys(status_cols_found))
+                    reasons.append(
+                        f"用户请求包含状态/阶段条件，但本轮接口参数与 SQL WHERE/GROUP BY 均未筛选状态列（{', '.join(uniq_scols[:4])}），"
+                        "请核对状态枚举取值并补充筛选或明确区分各状态数量"
+                    )
+            if table_siblings and st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
                 cand_sibs = [table_siblings[k] for k, _ in candidate_tables if k in table_siblings]
                 if any(len(m.get("doc_nos") or ()) >= 2 for m in cand_sibs) and _DOC_NO_PROMPT_RE.search(prompt_text):
                     reasons.append("多类单号/ID列（内部主键 id、业务单号 no、商户订单号 merchantOrderId、渠道单号）")

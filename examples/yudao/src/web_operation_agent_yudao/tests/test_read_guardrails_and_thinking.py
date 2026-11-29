@@ -613,6 +613,119 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
             self.assertEqual(loop_clk._finish_feedback(s_clk, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共 1 条。"}), "")
 
+    def test_t12b_fen_decimal_and_10x_100x_scale_plus_unfiltered_status_review(self):
+        # A1: raw fen with .00 or 10x/100x SQL scale conflict bounces once; accurate SQL yuan & 100-row sum pass.
+        docs_pay = {
+            "paths": {
+                "/admin-api/trade/order/page": {
+                    "get": {
+                        "parameters": [],
+                        "responses": {
+                            "200": {
+                                "content": {
+                                    "*/*": {
+                                        "schema": {
+                                            "properties": {
+                                                "data": {
+                                                    "properties": {
+                                                        "list": {
+                                                            "items": {
+                                                                "properties": {
+                                                                    "payPrice": {"type": "integer", "description": "实付金额（分）"}
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        rows_ord = [{"id": i, "payPrice": 3375} for i in range(1, 11)]
+        know_ord = _make_knowledge(docs_pay, lambda *_a, **_kw: ({"list": rows_ord}, rows_ord, 10, True, 1))
+        loop_a1, procs_a1, s_a1, tables_a1, _c1, _e1 = _make_loop("统计这10笔订单实付合计", know=know_ord, page_route="/trade/order")
+        know_ord.call_api("/admin-api/trade/order/page", {}, row_sink=tables_a1.add)
+        sql_sum = "SELECT COUNT(*) AS cnt, SUM(payPrice)/100.0 AS total_yuan FROM t1"
+        q_sum = tables_a1.query(sql_sum)
+        turn_a1 = {"read_tables_used": True}
+        procs_a1._post_sql_guard_notes(tables_a1, sql_sum, q_sum, policy_turn=turn_a1)
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
+            fb_bad = loop_a1._finish_feedback(s_a1, turn_a1, {"status": "done", "answer": "共 10 笔，合计 3375.00 元。"})
+            self.assertNotEqual(fb_bad, "")
+            self.assertEqual(fb_bad.code, "money_fen_not_converted")
+            self.assertIn("337.50", fb_bad.message)
+            # Second time (bounced once) or correct answer does not block
+            turn_ok = {"read_tables_used": True}
+            procs_a1._post_sql_guard_notes(tables_a1, sql_sum, q_sum, policy_turn=turn_ok)
+            self.assertEqual(loop_a1._finish_feedback(s_a1, turn_ok, {"status": "done", "answer": "共 10 笔，合计 337.50 元。"}), "")
+
+        # A2: explicit status modifier without status filter in call_api params or SQL triggers semantic_column_review once
+        docs_cand = {
+            "paths": {
+                "/admin-api/hrm/recruit/candidate/page": {
+                    "get": {
+                        "parameters": [],
+                        "responses": {
+                            "200": {
+                                "content": {
+                                    "*/*": {
+                                        "schema": {
+                                            "properties": {
+                                                "data": {
+                                                    "properties": {
+                                                        "list": {
+                                                            "items": {
+                                                                "properties": {
+                                                                    "education": {"type": "integer"},
+                                                                    "status": {"type": "integer"},
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        rows_cand = [{"id": 1, "education": 4, "status": 1}, {"id": 2, "education": 4, "status": 2}]
+        know_cand = _make_knowledge(docs_cand, lambda *_a, **_kw: ({"list": rows_cand}, rows_cand, 2, True, 1))
+        loop_a2, procs_a2, s_a2, tables_a2, _c2, _e2 = _make_loop(
+            "查询大专学历的新候选人有多少人", know=know_cand, page_route="/hrm/recruit/candidate"
+        )
+        know_cand.call_api("/admin-api/hrm/recruit/candidate/page", {"education": 4}, row_sink=tables_a2.add)
+        turn_a2 = {"read_tables_used": True}
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
+            fb_st = loop_a2._finish_feedback(s_a2, turn_a2, {"status": "done", "answer": "共 2 人。"})
+            self.assertNotEqual(fb_st, "")
+            self.assertEqual(fb_st.code, "semantic_column_review")
+            # Now run SQL with WHERE status = 1 -> clean pass
+            sql_st = "SELECT COUNT(*) AS cnt FROM t1 WHERE status = 1"
+            q_st = tables_a2.query(sql_st)
+            turn_a2_ok = {"read_tables_used": True}
+            procs_a2._post_sql_guard_notes(tables_a2, sql_st, q_st, policy_turn=turn_a2_ok)
+            self.assertEqual(loop_a2._finish_feedback(s_a2, turn_a2_ok, {"status": "done", "answer": "共 1 人。"}), "")
+
+        # Passing status in API params or asking for 全部状态 skips review cleanly
+        loop_all, _p_all, s_all, tables_all, _ca, _ea = _make_loop("查询全部状态的大专候选人有多少人", know=know_cand)
+        know_cand.call_api("/admin-api/hrm/recruit/candidate/page", {"education": 4}, row_sink=tables_all.add)
+        self.assertEqual(loop_all._finish_feedback(s_all, {"read_tables_used": True}, {"status": "done", "answer": "共 2 人。"}), "")
+
+        loop_prm, _p_prm, s_prm, tables_prm, _cp, _ep = _make_loop("查询大专学历的新候选人有多少人", know=know_cand)
+        know_cand.call_api("/admin-api/hrm/recruit/candidate/page", {"education": 4, "status": 1}, row_sink=tables_prm.add)
+        self.assertEqual(loop_prm._finish_feedback(s_prm, {"read_tables_used": True}, {"status": "done", "answer": "共 1 人。"}), "")
+
 
 if __name__ == "__main__":
     unittest.main()
