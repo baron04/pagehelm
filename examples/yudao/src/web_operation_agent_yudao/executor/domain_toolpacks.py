@@ -77,7 +77,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
             "计量单位", "单位", "供应商", "结算账户", "货位", "库位", "货架", "拣货", "波次",
         ),
         route_prefixes=("/erp", "/wms"),
-        write_contract_text="ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；计量单位与主数据按契约工具办理。",
+        write_contract_text="ERP 单据审批/反审批与采购/销售/采购入库新建优先用专用 propose_operation（erp_document_status / erp_purchase_order_create / erp_sale_order_create / erp_purchase_in_create）；计量单位与主数据按契约工具办理。",
         read_contract_text="/erp/{product(含standard/unitName),warehouse(同名取defaultStatus=true默认仓并注非默认),account,supplier,customer(往来同名双查supplier+customer),stock*,{purchase,sale,finance}-*}/{page,get},stock-record/page(createTime异于inTime/outTime),*-statistics/*。/wms/{inventory/{page(必type),list(必warehouseId)},{receipt,shipment,movement,check}-order/{page,get}}。10/20,0/4/5。",
         default_priority=2,
     ),
@@ -90,7 +90,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
             "商品", "品牌", "类目", "分类", "规格", "订单", "售后", "退款", "营销", "优惠券", "秒杀", "拼团", "砍价", "商城", "会员", "等级", "标签", "积分",
         ),
         route_prefixes=("/mall", "/product", "/trade", "/promotion", "/member", "/statistics"),
-        write_contract_text="已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/营销状态用契约专用操作或编译写。",
+        write_contract_text="已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/营销状态/评价回复（product_comment_reply）/会员更新（member_user_update）等用契约专用操作或编译写。",
         read_contract_text="/product/spu/{page(必tabType:0售1仓2空3警4回收),get-detail};/trade/{order,after-sale}/{page,get-detail},brokerage-*/{page,get};/promotion/{coupon,coupon-template(开启即status=0勿自加validEndTime,剩余totalCount-takeCount),*-activity}/{page,get};/member/user/{page,get};/statistics/{trade,member,product}/*(order-count-trend必type,汇总0勿覆盖)。分(/100),单0-40。",
         default_priority=1,
     ),
@@ -99,7 +99,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="财务会计与支付结算",
         aliases=("fms_pay", "fms", "pay", "fms-accounting", "财务", "会计", "凭证", "账套", "科目", "资产负债", "利润表", "现金流", "结账", "支付", "商户", "渠道", "钱包"),
         route_prefixes=("/fms", "/pay"),
-        write_contract_text="fms/voucher 等明细修改用 update_record；注意区分日历月与账套当前会计期（year/period）。",
+        write_contract_text="常用摘要/科目/凭证录入优先用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create），fms/voucher 修改走页面表单或 update_record；注意区分日历月与账套当前会计期（year/period）。",
         read_contract_text="FMS(除account-set/list)全必accountSetId:/fms/{voucher/{page(含voucherWordName/voucherNumber/voucherTime/total/creatorUserName/reviewerUserName),get},home/*,closing/*,config/*,{ledger/*/list,report/*/{get,check}}(必startMonth,endMonth;auxiliary-*必auxiliaryTypeId)}。元,0-8。Pay:/pay/{order,notify}/{page,get-detail},{refund,transfer,wallet}/*。分(/100)。",
         default_priority=1,
         co_activate_domains=("erp_wms",),
@@ -125,7 +125,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="OA 办公协作与 BPM 审批流",
         aliases=("oa_bpm", "bpm_oa", "oa", "bpm", "pms", "im", "oa-bpm-system", "审批", "流程", "报销", "用车", "出差", "外出", "印章", "公告", "日程", "公文", "督办", "会议", "任务", "工作流", "项目", "驳回", "已办", "待办"),
         route_prefixes=("/oa", "/bpm", "/pms", "/im"),
-        write_contract_text="未入审批流扁平记录可用 create_record/update_record；流程发起与多行申请草稿走页面表单预填交接。",
+        write_contract_text="办公用品领用与日程管理可用专用 propose_operation（oa_supply_apply_create / oa_schedule_*），未入审批流扁平记录可用 create_record/update_record；流程发起与多行申请草稿走页面表单预填交接。",
         read_contract_text="BPM:task/done-page已含processInstance.name/startUser.nickname/durationInMillis(耗时ms,纯查看直接读API)；task含todo/done/manager-page(无my-todo)，id/processInstanceId为String；status在instance(-1,1-4)与task(-2..7)不同；list-by-return绑id。OA:报销元，file-node必scope；oa/attendance仅个人打卡(按部门查迟到/早退汇总用/hrm/attendance/statistics/month-record-page)。PMS:必projectId。IM:游标分页。",
         default_priority=1,
         co_activate_domains=("hrm", "system_infra"),
@@ -502,23 +502,24 @@ def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
             ),
             "erp_wms": (
                 "ERP 单据审批/反审批用 propose_operation('erp_document_status', {document_type,no,action})；"
-                "ERP 供应商/客户/仓库/产品/计量单位/账户用专用 propose_operation；"
-                "其余实体（如 WMS 仓库、出入库单据、结算账户开关等）：无表单弹窗的行内状态开关用 request_submit(index=...)，表单/弹窗新建修改先核对精确记录再预填并用 then_highlight 交接。"
+                "ERP 供应商/客户/仓库/产品/计量单位/账户与采购订单/销售订单/采购入库单新建用专用 propose_operation；"
+                "其余实体（如 WMS 仓库、其它出入库单据、结算账户开关等）：无表单弹窗的行内状态开关用 request_submit(index=...)，表单/弹窗新建修改先核对精确记录再预填并用 then_highlight 交接。"
             ),
             "mall_promotion": (
-                "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员标签分组用专用 propose_operation；"
-                "行内上下架/启停开关用 request_submit(index=...)；其余商品与会员表单修改打开目标页核对记录后原生表单预填交接。"
+                "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员档案更新/会员标签分组/商品评价回复用专用 propose_operation；"
+                "行内上下架/启停开关用 request_submit(index=...)；其余商品新建修改打开目标页核对记录后原生表单预填交接。"
             ),
             "fms_pay": (
-                "财务凭证与科目等新增/修改打开目标页面原生表单预填并 then_highlight 保存按钮交接（无表单行内启停按钮用 request_submit）；"
+                "常用摘要/科目增改与凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create）；"
+                "其余凭证修改或未覆盖财务实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（无表单行内启停按钮用 request_submit）；"
                 "注意区分日历月与账套当前会计期（year/period）。"
             ),
             "hrm": (
                 "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认（无表单行内按钮用 request_submit）。"
             ),
             "oa_bpm": (
-                "OA 公告发布用 propose_operation('oa_announcement_create', ...)；流程分类用 bpm_category_create；"
-                "无表单行内启停开关用 request_submit(index=...)；其余会议室/日程/用品与审批流申请走页面原生表单预填交接。"
+                "OA 公告发布（oa_announcement_create）、办公用品领用（oa_supply_apply_create）、日程增改（oa_schedule_*）与流程分类（bpm_category_create）用专用 propose_operation；"
+                "无表单行内启停开关用 request_submit(index=...)；其余会议室与审批流申请走页面原生表单预填交接。"
             ),
             "mes_iot": (
                 "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面核对精确记录后预填原生表单并用 then_highlight 标出保存按钮交接（行内无表单启停按钮用 request_submit）。"
@@ -534,11 +535,11 @@ def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
             "crm": (
                 "客户/联系人/线索/跟进/回款计划用专用 propose_operation；实际回款登记等非专用实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（若指定回款计划无权或已用，如实说明或追问，严禁擅自调 crm_receivable_plan_create 代建计划）。"
             ),
-            "erp_wms": "ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；ERP 供应商/客户/仓库/产品/计量单位/账户用专用 propose_operation；两态启停开关可用 toggle_record_status；WMS 仓库与单据等非专用实体打开页面原生表单预填交接。",
-            "mall_promotion": "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员标签分组用专用 propose_operation；两态上下架/启停用 toggle_record_status；其余商品与会员修改打开页面原生表单预填交接。",
-            "fms_pay": "财务凭证与科目等新增/修改打开目标页面原生表单预填并 then_highlight 保存按钮交接；两态开关可用 toggle_record_status；注意区分日历月与账套当前会计期（year/period）。",
+            "erp_wms": "ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；ERP 供应商/客户/仓库/产品/计量单位/账户与采购/销售/采购入库单新建用专用 propose_operation；两态启停开关可用 toggle_record_status；WMS 仓库与其它单据等非专用实体打开页面原生表单预填交接。",
+            "mall_promotion": "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员档案更新/会员标签分组/评价回复用专用 propose_operation；两态上下架/启停用 toggle_record_status；其余商品修改打开页面原生表单预填交接。",
+            "fms_pay": "常用摘要/科目增改与凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create）；其余凭证修改等打开目标页面原生表单预填并 then_highlight 保存按钮交接；两态开关可用 toggle_record_status；注意区分日历月与账套当前会计期（year/period）。",
             "hrm": "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认；两态开关可用 toggle_record_status。",
-            "oa_bpm": "OA 公告发布用 propose_operation('oa_announcement_create', ...)；流程分类用 bpm_category_create；两态开关/分类启停可用 toggle_record_status；其余会议室/日程/用品与审批流申请走页面原生表单预填交接。",
+            "oa_bpm": "OA 公告发布（oa_announcement_create）、办公用品领用（oa_supply_apply_create）、日程增改（oa_schedule_*）与流程分类（bpm_category_create）用专用 propose_operation；两态开关/分类启停可用 toggle_record_status；其余会议室与审批流申请走页面原生表单预填交接。",
             "mes_iot": "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面原生表单预填并用 then_highlight 标出保存按钮交接；两态开关可用 toggle_record_status。",
             "system_infra": "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；两态启停用 toggle_record_status，角色/菜单分配用 assign_record_relations；用户/角色其它字段修改走页面表单预填交接。",
         }
@@ -548,7 +549,7 @@ def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
         if pack.domain_id == "crm":
             return f"{pack.write_contract_text} {fallback}"
         if pack.domain_id == "fms_pay":
-            return f"扁平配置/开关可用 clean_flat 编译写（create_record/update_record/toggle_record_status），fms/voucher 等含分录明细单据走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。{fallback}"
+            return f"常用摘要/科目/凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create），扁平配置/开关可用 clean_flat 编译写，fms/voucher 修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。{fallback}"
         if pack.domain_id == "hrm":
             return (
                 "扁平人事记录（如招聘岗位/候选人）可用 create_record/update_record；"

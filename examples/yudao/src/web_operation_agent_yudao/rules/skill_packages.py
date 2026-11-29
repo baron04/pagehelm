@@ -39,7 +39,7 @@ _SHARED_REFERENCES = {
         "crm-contact-creation", "crm-contact-update", "system-post-creation",
         "system-dept-creation"),
     "member-definition-identity.md": (
-        "member-tag-creation", "member-group-creation"),
+        "member-tag-creation",),
 }
 
 

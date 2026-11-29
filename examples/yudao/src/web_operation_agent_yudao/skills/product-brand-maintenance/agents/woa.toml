@@ -4,5 +4,6 @@ write_operations = [
   "product_brand_update",
   "promotion_coupon_template_status",
   "promotion_seckill_activity_close",
+  "product_comment_reply",
 ]
-scope_entities = ["product/brand", "promotion/coupon-template", "promotion/seckill-activity"]
+scope_entities = ["product/brand", "product/comment", "promotion/coupon-template", "promotion/seckill-activity"]

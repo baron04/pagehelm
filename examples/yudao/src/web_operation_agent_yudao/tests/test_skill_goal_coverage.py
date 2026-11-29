@@ -9,6 +9,7 @@ from importlib import resources
 
 from ..rules.skill_packages import _SHARED_REFERENCES, packaged_skills
 from ..writes.write_definitions import RECORD_OPERATIONS
+from ..writes.write_domain_ops import DOMAIN_OP_NAMES
 
 GOAL_PACKAGES = {
     "crm-customer-creation": ("crm_customer_create",),
@@ -23,19 +24,45 @@ GOAL_PACKAGES = {
     "crm-follow-up": ("crm_follow_up_create",),
     "crm-receivable-planning": ("crm_receivable_plan_create",),
     "erp-supplier-maintenance": ("erp_supplier_create", "erp_supplier_update"),
-    "erp-warehouse-maintenance": ("erp_warehouse_create", "erp_warehouse_update", "erp_account_create", "erp_account_update", "erp_document_status"),
+    "erp-warehouse-maintenance": (
+        "erp_warehouse_create",
+        "erp_warehouse_update",
+        "erp_account_create",
+        "erp_account_update",
+        "erp_document_status",
+        "erp_purchase_order_create",
+        "erp_sale_order_create",
+        "erp_purchase_in_create",
+    ),
     "erp-customer-maintenance": ("erp_customer_create", "erp_customer_update"),
     "erp-product-maintenance": ("erp_product_create", "erp_product_update", "erp_product_unit_create", "erp_product_unit_update"),
     "system-post-creation": ("system_post_create", "system_post_update"),
     "system-dept-creation": ("system_dept_create", "system_dept_update"),
     "convention-record-mutation": ("create_record", "update_record", "toggle_record_status", "assign_record_relations"),
     "system-notice-maintenance": ("system_notice_create", "system_notice_update"),
-    "member-tag-creation": ("member_tag_create",),
-    "member-group-creation": ("member_group_create",),
-    "product-brand-maintenance": ("product_brand_create", "product_brand_update", "promotion_coupon_template_status", "promotion_seckill_activity_close"),
+    "member-tag-creation": ("member_tag_create", "member_group_create", "member_user_update"),
+    "product-brand-maintenance": (
+        "product_brand_create",
+        "product_brand_update",
+        "promotion_coupon_template_status",
+        "promotion_seckill_activity_close",
+        "product_comment_reply",
+    ),
     "product-category-creation": ("product_category_create",),
     "bpm-category-maintenance": ("bpm_category_create",),
-    "oa-announcement-publication": ("oa_announcement_create",),
+    "oa-announcement-publication": (
+        "oa_announcement_create",
+        "oa_supply_apply_create",
+        "oa_schedule_create",
+        "oa_schedule_update",
+    ),
+    "fms-accounting-maintenance": (
+        "fms_digest_create",
+        "fms_digest_update",
+        "fms_subject_create",
+        "fms_subject_update",
+        "fms_voucher_create",
+    ),
 }
 
 DECLARATIONS = ("适用目标", "相邻目标", "所需用户信息", "利用当前事实的流程", "完成条件")
@@ -51,8 +78,8 @@ class SkillGoalCoverage(unittest.TestCase):
             for operation in skill.write_operations:
                 self.assertNotIn(operation, covered, "operation is mapped by two goals")
                 covered[operation] = skill.name
-        self.assertEqual(len(covered), 44)
-        self.assertEqual(set(covered), set(RECORD_OPERATIONS) | {
+        self.assertEqual(len(covered), 57)
+        self.assertEqual(set(covered), set(RECORD_OPERATIONS) | set(DOMAIN_OP_NAMES) | {
             "crm_customer_put_pool", "crm_customer_receive", "crm_customer_lock",
             "crm_customer_deal_status", "crm_follow_up_create",
             "crm_receivable_plan_create", "oa_announcement_create",

@@ -15,8 +15,9 @@ from web_operation_agent_yudao.writes.write_definitions import BACKEND_WRITE_ATO
 
 class DispatchEvidenceTests(unittest.TestCase):
     def test_every_native_operation_has_a_reviewed_backend_service_contract(self):
+        from web_operation_agent_yudao.writes.write_domain_ops import DOMAIN_OP_NAMES
         from web_operation_agent_yudao.writes.write_special import STATE_PATHS
-        self.assertEqual(set(BACKEND_WRITE_ATOMICITY), set(RECORD_OPERATIONS) | set(STATE_PATHS) |
+        self.assertEqual(set(BACKEND_WRITE_ATOMICITY), set(RECORD_OPERATIONS) | set(STATE_PATHS) | set(DOMAIN_OP_NAMES) |
                          {"crm_receivable_plan_create", "oa_announcement_create", "crm_follow_up_create",
                       "erp_document_status", "promotion_coupon_template_status", "promotion_seckill_activity_close",
                       "create_record", "update_record", "toggle_record_status", "assign_record_relations"})

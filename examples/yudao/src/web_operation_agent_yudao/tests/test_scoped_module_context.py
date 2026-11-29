@@ -381,7 +381,7 @@ class ScopedModuleContextTests(unittest.TestCase):
         docs = _sample_openapi()
         client = _StubClient()
 
-        # 1. `skills_only`: 39 curated Skill operations stay intact, 0 compiled tools, startup succeeds!
+        # 1. `skills_only`: 53 curated Skill operations stay intact, 0 compiled tools, startup succeeds!
         with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "skills_only"}):
             self.assertEqual(get_compiled_writes_mode(), "skills_only")
             self.assertEqual(get_yudao_write_route_capability(), YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY)
@@ -402,7 +402,7 @@ class ScopedModuleContextTests(unittest.TestCase):
                 native_writes=True,
             )
             op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 40)
+            self.assertEqual(len(op_names), 53)
             self.assertNotIn("create_record", op_names)
             self.assertEqual(resolve_write_route_capability(app.goal_port), YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY)
 
@@ -649,7 +649,7 @@ class ScopedModuleContextTests(unittest.TestCase):
                 native_writes=True,
             )
             op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 42)  # 40 curated Skill ops + toggle_record_status + assign_record_relations
+            self.assertEqual(len(op_names), 55)  # 53 curated Skill ops + toggle_record_status + assign_record_relations
             self.assertNotIn("create_record", op_names)
             self.assertNotIn("update_record", op_names)
             self.assertIn("toggle_record_status", op_names)

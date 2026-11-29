@@ -406,6 +406,7 @@ class NativeHostTests(unittest.TestCase):
         self.assertIsInstance(executor.harness, TurnHarness)
         self.assertTrue(executor.config.allow_business_mutations)
         self.assertIn("submit", executor.config.disabled_actions)
+        from web_operation_agent_yudao.writes.write_domain_ops import DOMAIN_OP_NAMES
         self.assertEqual(executor.application.business_tools.mutation_tool_names, frozenset({
             "crm_customer_create", "crm_customer_update", "crm_contact_create", "crm_contact_update",
             "crm_follow_up_create", "erp_supplier_create", "erp_supplier_update",
@@ -418,7 +419,7 @@ class NativeHostTests(unittest.TestCase):
             "product_brand_create", "product_brand_update", "product_category_create",
             "crm_customer_put_pool", "crm_customer_receive", "crm_customer_lock", "crm_customer_deal_status",
             "crm_receivable_plan_create", "create_record", "update_record",
-            "toggle_record_status", "assign_record_relations"}))
+            "toggle_record_status", "assign_record_relations", *DOMAIN_OP_NAMES}))
         # Required dictionary choices are absent in this actor fixture: these
         # operations must not become malformed schemas or guessed numeric inputs.
         self.assertNotIn("system_notice_create", executor.application.business_tools.mutation_tool_names)

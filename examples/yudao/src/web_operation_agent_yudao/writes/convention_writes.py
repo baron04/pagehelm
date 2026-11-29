@@ -272,12 +272,31 @@ _DEDICATED_CREATES.update({
     "crm/receivable-plan": "crm_receivable_plan_create",
     "oa/announcement": "oa_announcement_create",
     "crm/follow-up-record": "crm_follow_up_create",
+    "oa/supply-apply": "oa_supply_apply_create",
+    "oa/schedule": "oa_schedule_create",
+    "fms/config/digest": "fms_digest_create",
+    "fms/config/subject": "fms_subject_create",
+    "fms/voucher": "fms_voucher_create",
+    "erp/purchase-order": "erp_purchase_order_create",
+    "erp/sale-order": "erp_sale_order_create",
+    "erp/purchase-in": "erp_purchase_in_create",
 })
 _DEDICATED_UPDATES = {
     contract.entity: f"{contract.prefix}_update"
     for contract in RECORD_CONTRACTS
     if "update" in contract.operations
 }
+_DEDICATED_UPDATES.update({
+    "oa/schedule": "oa_schedule_update",
+    "fms/config/digest": "fms_digest_update",
+    "fms/config/subject": "fms_subject_update",
+})
+_CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES = frozenset({
+    "member/user",
+    "oa/schedule",
+    "fms/config/digest",
+    "fms/config/subject",
+})
 _DEDICATED_STATUSES = {
     "promotion/coupon-template": "promotion_coupon_template_status",
     "promotion/seckill-activity": "promotion_seckill_activity_close",
@@ -481,6 +500,8 @@ class YudaoConventionWritePort:
         if kind == "create":
             return _DEDICATED_CREATES.get(clean)
         if kind == "update":
+            if clean == "member/user" and get_compiled_writes_mode() == "clean_flat":
+                return "member_user_update"
             return _DEDICATED_UPDATES.get(clean)
         if kind == "status":
             return _DEDICATED_STATUSES.get(clean)
@@ -3179,6 +3200,7 @@ def _prune_catalog_for_mode(catalog: dict, mode: str) -> dict:
         for ent, spec in (catalog.get("updates") or {}).items():
             if (
                 ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+                or ent in _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES
                 or _is_orphan_subrow(ent)
                 or ent in aggregates_raw
                 or getattr(spec, "side_effects", ())
@@ -3444,6 +3466,19 @@ def build_yudao_write_directory(*, docs: dict | None = None, source=None, ui=Non
         ("crm_customer_deal_status", "crm/customer", "CRM 客户成交状态", ["target", "dealStatus"]),
         ("promotion_coupon_template_status", "promotion/coupon-template", "商城优惠券模板启停", ["target", "status"]),
         ("promotion_seckill_activity_close", "promotion/seckill-activity", "关闭商城秒杀活动", ["target"]),
+        ("member_user_update", "member/user", "商城会员档案全量合并更新", ["target", "changes"]),
+        ("product_comment_reply", "product/comment", "商城商品评价商家回复", ["target", "replyContent"]),
+        ("oa_supply_apply_create", "oa/supply-apply", "OA 办公用品领用/借用申请", ["applyTime", "useType", "reason", "items"]),
+        ("oa_schedule_create", "oa/schedule", "OA 日程新建", ["title", "type", "priority", "startTime", "endTime", "remind"]),
+        ("oa_schedule_update", "oa/schedule", "OA 日程全量合并更新", ["target", "changes"]),
+        ("fms_digest_create", "fms/config/digest", "FMS 财务常用摘要新增", ["content"]),
+        ("fms_digest_update", "fms/config/digest", "FMS 财务常用摘要更新", ["target", "changes"]),
+        ("fms_subject_create", "fms/config/subject", "FMS 会计科目新增", ["code", "name", "type", "category", "balanceDirection"]),
+        ("fms_subject_update", "fms/config/subject", "FMS 会计科目全量合并更新", ["target", "changes"]),
+        ("fms_voucher_create", "fms/voucher", "FMS 记账凭证录入", ["voucherWord", "voucherNumber", "voucherTime", "entries"]),
+        ("erp_purchase_order_create", "erp/purchase-order", "ERP 采购订单新建", ["supplier", "orderTime", "items"]),
+        ("erp_sale_order_create", "erp/sale-order", "ERP 销售订单新建", ["customer", "orderTime", "items"]),
+        ("erp_purchase_in_create", "erp/purchase-in", "ERP 采购入库单新建", ["order", "inTime", "items"]),
     )
     for tname, entity, label, req in special_specs:
         entries.append({
