@@ -203,18 +203,23 @@ function readElFormItemFallbackLabel(item, element, {findComponent, allowProp = 
     return null
   }
   if (hasItemLabel) return null
-  if (visibleInputs.length === 1 && (!element || visibleInputs.includes(element))) {
+  const matchesSingleControl = (ctrl) =>
+    !element || ctrl === element || Boolean(element.contains?.(ctrl) || ctrl.contains?.(element))
+  const visibleSelects = visibleInputs.length === 0
+    ? Array.from(item.querySelectorAll('.el-select,[role="combobox"]')).filter(node =>
+        isNodeVisible(node) && !node.parentElement?.closest?.('.el-select,[role="combobox"]'))
+    : []
+  if (visibleInputs.length === 1 && matchesSingleControl(visibleInputs[0])) {
     const hint = readElHintLabel(visibleInputs[0], findComponent)
     if (hint) return hint
-  } else if (visibleInputs.length === 0) {
-    const visibleSelects = Array.from(item.querySelectorAll('.el-select,[role="combobox"]')).filter(node =>
-      isNodeVisible(node) && !node.parentElement?.closest?.('.el-select,[role="combobox"]'))
-    if (visibleSelects.length === 1 && (!element || visibleSelects[0].contains(element) || visibleSelects[0] === element)) {
-      const hint = readElHintLabel(visibleSelects[0], findComponent)
-      if (hint) return hint
-    }
+  } else if (visibleInputs.length === 0 && visibleSelects.length === 1 && matchesSingleControl(visibleSelects[0])) {
+    const hint = readElHintLabel(visibleSelects[0], findComponent)
+    if (hint) return hint
   }
-  if (allowProp && visibleInputs.length === 1 && (!element || visibleInputs.includes(element))) {
+  const hasSingleControl =
+    (visibleInputs.length === 1 && matchesSingleControl(visibleInputs[0]))
+    || (visibleInputs.length === 0 && visibleSelects.length === 1 && matchesSingleControl(visibleSelects[0]))
+  if (allowProp && hasSingleControl) {
     const rawProp = String(
       item.getAttribute?.('prop')
       || item.getAttribute?.('data-prop')

@@ -685,5 +685,7 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
       {prop: 'keyword', label: '关键字', display: ''},
       {prop: 'lineNote', label: '', display: ''},
     ]))
+    const selectRoot = statusItem!.querySelector('.el-select') as HTMLElement
+    expect(readElControlLabel(selectRoot)).toBe('流程状态')
   })
 })

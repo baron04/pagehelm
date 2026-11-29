@@ -726,6 +726,49 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         know_cand.call_api("/admin-api/hrm/recruit/candidate/page", {"education": 4, "status": 1}, row_sink=tables_prm.add)
         self.assertEqual(loop_prm._finish_feedback(s_prm, {"read_tables_used": True}, {"status": "done", "answer": "共 1 人。"}), "")
 
+        # Review edge cases (P1/P2 fixes):
+        # 1) Non-money column (days=10) in a /100 SQL query must NOT trigger false 10x/100x scaling bounce
+        t_days = TurnTables()
+        know_ord.call_api("/admin-api/trade/order/page", {}, row_sink=t_days.add)
+        rows_days = [{"id": 1, "days": 10, "payPrice": 3375}]
+        know_days = _make_knowledge(
+            {
+                "paths": {
+                    "/admin-api/trade/order/page": docs_pay["paths"]["/admin-api/trade/order/page"]
+                }
+            },
+            lambda *_a, **_kw: ({"list": rows_days}, rows_days, 1, True, 1),
+        )
+        loop_d, procs_d, s_d, tables_d, _cd, _ed = _make_loop("统计", know=know_days)
+        know_days.call_api("/admin-api/trade/order/page", {}, row_sink=tables_d.add)
+        q_d_sql = "SELECT MAX(days) AS days, SUM(payPrice)/100.0 AS total_yuan FROM t1"
+        q_d = tables_d.query(q_d_sql)
+        turn_d = {"read_tables_used": True}
+        procs_d._post_sql_guard_notes(tables_d, q_d_sql, q_d, policy_turn=turn_d)
+        self.assertEqual(loop_d._finish_feedback(s_d, turn_d, {"status": "done", "answer": "共 10 天，满 100 元可用，合计 33.75 元。"}), "")
+
+        # 2) Raw non-100-multiple fen with .00 (3375.00 元) is caught even without SQL
+        loop_f0, _pf0, s_f0, tables_f0, _cf0, _ef0 = _make_loop("查金额", know=know_ord)
+        know_ord.call_api("/admin-api/trade/order/page", {}, row_sink=tables_f0.add)
+        self.assertEqual(
+            loop_f0._finish_feedback(s_f0, {"read_tables_used": True}, {"status": "done", "answer": "实付 3375.00 元。"}).code,
+            "money_fen_not_converted",
+        )
+
+        # 3) A2: 0-row filtered retry (`statuses=[1]`) and 1-row complete lookup must NOT false-positive
+        know_retry = _make_knowledge(docs_cand, lambda _p, prm, *_a, **_kw: (
+            ({"list": []}, [], 0, True, 1) if "statuses" in prm else ({"list": rows_cand}, rows_cand, 2, True, 1)
+        ))
+        loop_r, _pr, s_r, tables_r, _cr, _er = _make_loop("查询大专学历的新候选人有多少人", know=know_retry)
+        know_retry.call_api("/admin-api/hrm/recruit/candidate/page", {"education": 4}, row_sink=tables_r.add)
+        know_retry.call_api("/admin-api/hrm/recruit/candidate/page", {"education": 4, "statuses": [1]}, row_sink=tables_r.add)
+        self.assertEqual(loop_r._finish_feedback(s_r, {"read_tables_used": True}, {"status": "done", "answer": "共 0 人。"}), "")
+
+        know_one = _make_knowledge(docs_cand, lambda *_a, **_kw: ({"list": [rows_cand[0]]}, [rows_cand[0]], 1, True, 1))
+        loop_1, _p1, s_1, tables_1, _c1, _e1 = _make_loop("新候选人张三的记录", know=know_one)
+        know_one.call_api("/admin-api/hrm/recruit/candidate/page", {"name": "张三"}, row_sink=tables_1.add)
+        self.assertEqual(loop_1._finish_feedback(s_1, {"read_tables_used": True}, {"status": "done", "answer": "id=1。"}), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -164,7 +164,7 @@ _DOC_NO_PROMPT_RE = re.compile(r"支付单|交易单|商户单|渠道单|流水�
 _TIME_WINDOW_PROMPT_RE = re.compile(r"(?:今|去|明|本|上|下|近|当|各)?(?:年|月|周)|日期|时间|最近|近\d+|期间|区间")
 _RAW_FEN_PROMPT_RE = re.compile(r"单位[为是]?分|以分为单位|原始分值|按分展示")
 _STATUS_MODIFIER_PROMPT_RE = re.compile(
-    r"新候选人|待审核|待审批|待处理|审批中|进行中|已完成|未完成|已关闭|已取消|已作废|已启用|已停用|"
+    r"新(?:候选|报名|入职|登记)人|待审核|待审批|待处理|审批中|进行中|已完成|未完成|已关闭|已取消|已作废|已启用|已停用|"
     r"草稿|在职|离职|未付款|已付款|未发货|待发货|已发货|待付款|已支付|未支付|已通过|已驳回|待面试|已录用|已淘汰|已过期|未过期|待确认|已确认"
 )
 _ALL_STATUS_EXEMPT_RE = re.compile(r"(?:全部|所有|不限|各)状态|按状态")
@@ -172,7 +172,12 @@ _STATUS_COL_RE = re.compile(
     r"^(?:status|state|stage|payed|audit_?status|pay_?status|refund_?status|process_?status|deliver_?status|[a-z][A-Za-z0-9_]*Status)$",
     re.I,
 )
+_STATUS_PARAM_RE = re.compile(r"(?:status|state|stage|sceneType|tab)", re.I)
 _SQL_DIV_100_RE = re.compile(r"(?:/\s*100(?:\.0+)?\b|\*\s*0\.01\b)")
+_MONEY_RESULT_COL_RE = re.compile(
+    r"(?:/\s*100|\*\s*0\.01|price|amount|pay|yuan|fee|money|cost|salary|balance|income|expense|refund)",
+    re.I,
+)
 _COUNT_OR_ID_COL_RE = re.compile(r"^(?:id|.*(?:_id|Id)|cnt|count|total_count|row_count|qty|quantity)$", re.I)
 _SQL_FILTER_CLAUSE_RE = re.compile(r"\b(?:WHERE|GROUP\s+BY|HAVING|CASE)\b.*", re.I | re.S)
 _SAFE_SQL_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -2137,7 +2142,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         for col, val in fen_col_values:
             if val < 100 or round(float(val), 6) in yuan_values or round(float(val), 6) in all_q_nums:
                 continue
-            if not _printed_num_as_yuan(float(val), allow_zero_dec=False):
+            if not _printed_num_as_yuan(float(val), allow_zero_dec=(val % 100 != 0)):
                 continue
             if _printed_num_as_yuan(val / 100.0):
                 continue
@@ -2166,7 +2171,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         if nv is None or nv <= 0:
                             continue
                         cname = str(cols[idx]) if idx < len(cols) else ""
-                        if cname and _COUNT_OR_ID_COL_RE.match(cname):
+                        if not cname or _COUNT_OR_ID_COL_RE.match(cname) or not _MONEY_RESULT_COL_RE.search(cname):
                             continue
                         for mult in (10, 100):
                             scaled = round(nv * mult, 6)
@@ -2404,6 +2409,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 and _STATUS_MODIFIER_PROMPT_RE.search(prompt_text)
                 and not _ALL_STATUS_EXEMPT_RE.search(prompt_text)
             ):
+                conn = getattr(tables, "connection", None)
                 sql_clause_texts = [
                     m.group(0)
                     for _qr, qsql in (turn.get("_sql_statements") or ())
@@ -2411,29 +2417,45 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     if m is not None
                 ]
                 status_cols_found: list[str] = []
-                any_status_filtered = False
-                for _tname, tinfo in candidate_tables:
-                    if int(tinfo.get("row_count") or 0) <= 0:
-                        continue
-                    cols = [str(c) for c in (tinfo.get("columns") or ())]
-                    scols = [c for c in cols if not c.endswith("_label") and _STATUS_COL_RE.match(c)]
-                    if not scols:
-                        continue
-                    status_cols_found.extend(scols)
-                    params = tinfo.get("params") if isinstance(tinfo.get("params"), dict) else {}
-                    if any(
-                        (_STATUS_COL_RE.match(str(pk)) or str(pk) in {"sceneType", "tab"}) and pv not in (None, "", [])
-                        for pk, pv in params.items()
-                    ):
-                        any_status_filtered = True
-                        break
-                    if any(
-                        re.search(rf"\b{re.escape(sc)}(?:_label)?\b", clause, re.I)
-                        for sc in scols
-                        for clause in sql_clause_texts
-                    ):
-                        any_status_filtered = True
-                        break
+                any_status_filtered = any(
+                    _STATUS_PARAM_RE.search(str(pk)) and pv not in (None, "", [])
+                    for _tname, tinfo in candidate_tables
+                    for pk, pv in ((tinfo.get("params") if isinstance(tinfo.get("params"), dict) else {}).items())
+                )
+                if not any_status_filtered:
+                    for tname, tinfo in candidate_tables:
+                        row_n = int(tinfo.get("row_count") or 0)
+                        if row_n <= 0:
+                            continue
+                        cols = [str(c) for c in (tinfo.get("columns") or ())]
+                        scols = [c for c in cols if not c.endswith("_label") and _STATUS_COL_RE.match(c)]
+                        if not scols:
+                            continue
+                        if any(
+                            re.search(rf"\b{re.escape(sc)}(?:_label)?\b", clause, re.I)
+                            for sc in scols
+                            for clause in sql_clause_texts
+                        ):
+                            any_status_filtered = True
+                            break
+                        # Skip single-row lookups or complete tables whose status values are all uniform
+                        is_incomplete = tinfo.get("complete") is False
+                        has_mixed_status = False
+                        if not is_incomplete and row_n >= 2 and conn is not None and callable(getattr(conn, "execute", None)):
+                            for sc in scols:
+                                if _SAFE_SQL_IDENT_RE.fullmatch(tname) and _SAFE_SQL_IDENT_RE.fullmatch(sc):
+                                    try:
+                                        cnt_row = conn.execute(
+                                            f"SELECT COUNT(DISTINCT {self._quote_ident(sc)}) FROM {self._quote_ident(tname)} "
+                                            f"WHERE {self._quote_ident(sc)} IS NOT NULL"
+                                        ).fetchone()
+                                        if cnt_row and isinstance(cnt_row[0], int) and cnt_row[0] >= 2:
+                                            has_mixed_status = True
+                                            break
+                                    except Exception:
+                                        pass
+                        if is_incomplete or has_mixed_status:
+                            status_cols_found.extend(scols)
                 if status_cols_found and not any_status_filtered:
                     uniq_scols = list(dict.fromkeys(status_cols_found))
                     reasons.append(
