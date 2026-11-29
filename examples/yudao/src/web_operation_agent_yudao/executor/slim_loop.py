@@ -144,14 +144,9 @@ _STATUS_READ_TOOLS = frozenset({"find_record", "search_api", "call_api", "entity
 _CONCURRENT_READ_TOOLS = frozenset({"call_api", "find_record", "search_api", "entity_rules"})
 _NON_SUBMIT_HANDOFF_RE = re.compile(r"取消|关闭|返回|重置|搜索|查询|清空")
 _SUBMIT_SUFFIX_PREFIX_WORDS = ("保存", "提交", "确认", "确定")
-_STEP1_AGG_EXTREMA_RE = re.compile(r"合计|总和|总计|总额|求和|平均|均值|均价|差额|最多|最少|最高|最低|最大|最小|最早|最晚|排[名行]")
-_STEP1_SUBSET_SEMANTIC_RE = re.compile(
-    r"未付|部分付|有效|过期|评分|星级|描述|服务|支付单|交易单|商户单|渠道单|流水号|审批|发起人|明细|筛选"
-)
-_STEP1_COMPOUND_RE = re.compile(r"并且|同时|以及|并列出|并统计|分别|各有多少|各有几")
 _ARITHMETIC_AGG_RE = re.compile(
-    r"合计|总和|总计|总额|求和|总(?:金额|价|费用?|成本|支出|收入|余额|人数|数量)"
-    r"|平均|均值|均价|差额|环比|同比|占比|人均|每[单笔条个].{0,4}(?:平均|均价|金额|多少)|累计"
+    r"合计|总和|总计|总额|求和|平均|均值|均价|差额|环比|同比|占比|人均|每[单笔条个].{0,4}(?:平均|均价|金额|多少)|累计"
+    r"|总(?:金额|价|费用?|成本|支出|收入|余额|人数|数量)"
 )
 _SINGLE_PAGE_OR_TOPN_RE = re.compile(r"第\s*\d+\s*页|前\s*\d+\s*[条个项行名]|top\s*\d+", re.I)
 _FULL_SCOPE_OR_FILTER_RE = re.compile(
@@ -160,8 +155,6 @@ _FULL_SCOPE_OR_FILTER_RE = re.compile(
 _PURE_COUNT_CUE_RE = re.compile(r"总数|多少[条个张笔单]|几[条个张笔单]|多少行")
 _ZERO_OR_EMPTY_ANSWER_RE = re.compile(r"0\s*[条个笔]|没有|暂无|为空|未找到|不存在")
 _SCORE_PROMPT_RE = re.compile(r"评分|打分|星级|描述|服务")
-_DOC_NO_PROMPT_RE = re.compile(r"支付单|交易单|商户单|渠道单|流水号|单号")
-_TIME_WINDOW_PROMPT_RE = re.compile(r"(?:今|去|明|本|上|下|近|当|各)?(?:年|月|周)|日期|时间|最近|近\d+|期间|区间")
 _RAW_FEN_PROMPT_RE = re.compile(r"单位[为是]?分|以分为单位|原始分值|按分展示")
 _STATUS_MODIFIER_PROMPT_RE = re.compile(
     r"新(?:候选|报名|入职|登记)人|待审核|待审批|待处理|审批中|进行中|已完成|未完成|已关闭|已取消|已作废|已启用|已停用|"
@@ -1993,23 +1986,13 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return text
 
     def _selective_thinking_step1_reason(self, s, prompt: str, turn: dict) -> str:
-        """Opt step 1 into low-effort planning only on hub or multi-dimension/ambiguous queries."""
-        obs = getattr(s, "obs", None)
-        route = (
-            (getattr(obs, "page_route", "") or urlsplit(getattr(obs, "url", "") or "").path)
-            if obs is not None
-            else ""
-        )
-        is_hub = is_yudao_hub_route(route)
-        txt = str(prompt or "")
-        has_agg_or_extrema = bool(_STEP1_AGG_EXTREMA_RE.search(txt))
-        has_subset_or_semantic = bool(_STEP1_SUBSET_SEMANTIC_RE.search(txt))
-        has_compound = bool(_STEP1_COMPOUND_RE.search(txt))
-        if (is_hub and (has_agg_or_extrema or has_subset_or_semantic or has_compound)) or (
-            has_agg_or_extrema and (has_subset_or_semantic or has_compound)
-        ):
-            return "step1_plan"
+        """Disable blind step-1 thinking before runtime schema/DOM observations arrive."""
         return ""
+
+    def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
+        if getattr(result, "error_code", "") == "clean_flat_fallback_to_page_form":
+            return False
+        return super()._is_recoverable_st_failure(name, result)
 
     @staticmethod
     def _quote_ident(ident: str) -> str:
@@ -2296,6 +2279,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         st_enabled, st_max_calls, _ef, _mt = _selective_thinking_config()
 
         def _fire(code: str, msg: str, **meta) -> DeliveryFeedback:
+            if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
+                turn["_st_pre_finish_review"] = True
             s.ledger.append("read_guard_fired", guard=code, **meta)
             return DeliveryFeedback(code, msg)
 
@@ -2320,8 +2305,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             )
             if fen_pairs:
                 turn["fen_unconverted_bounced"] = True
-                if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
-                    turn["_st_pre_finish_review"] = True
                 cols_txt = "、".join(dict.fromkeys(c for c, _v, _e in fen_pairs[:6]))
                 examples = "，".join(f"{c}={v} 应为 {exp:.2f} 元" for c, v, exp in fen_pairs[:4])
                 return _fire(
@@ -2493,20 +2476,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         f"用户请求包含状态/阶段条件，但本轮接口参数与 SQL WHERE/GROUP BY 均未筛选状态列（{', '.join(uniq_scols[:4])}），"
                         "请核对状态枚举取值并补充筛选或明确区分各状态数量"
                     )
-            if table_siblings and st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
-                cand_sibs = [table_siblings[k] for k, _ in candidate_tables if k in table_siblings]
-                if any(len(m.get("doc_nos") or ()) >= 2 for m in cand_sibs) and _DOC_NO_PROMPT_RE.search(prompt_text):
-                    reasons.append("多类单号/ID列（内部主键 id、业务单号 no、商户订单号 merchantOrderId、渠道单号）")
-                if (
-                    any(len(m.get("clocks") or ()) >= 2 for m in cand_sibs)
-                    and _TIME_WINDOW_PROMPT_RE.search(prompt_text)
-                    and not table_queries
-                ):
-                    reasons.append("多个时间列口径与过滤范围")
             if reasons:
                 turn["semantic_review_bounced"] = True
-                if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
-                    turn["_st_pre_finish_review"] = True
                 return _fire(
                     "semantic_column_review",
                     "交付前请结合本轮回执中的真实列名复核：" + "；".join(reasons) + "，确认口径与用户要求及界面展示一致后再 finish。",

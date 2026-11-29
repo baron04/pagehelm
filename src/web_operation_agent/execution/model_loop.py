@@ -60,15 +60,34 @@ def _selective_thinking_config() -> tuple[bool, int, str, int]:
     return enabled, max_calls, effort, max_tokens
 
 
+_NON_RECOVERY_ST_ERROR_CODES = frozenset({
+    "hub_route_deferred",
+    "skill_not_loaded",
+    "tool_unavailable",
+    "capability_unavailable",
+    "permission_denied",
+    "application_unavailable",
+    "read_only_question",
+    "draft_only",
+    "dangerous_unconfirmed",
+    "unrequested_draft_field",
+    "stale_binding",
+})
+
+
 def _recovery_anchor_text(reason: str) -> str:
-    """Short user-role protocol boundary inserted before switching back into thinking."""
-    if reason == "stagnation":
-        return "（复盘提示：当前已连续数步未取得预期进展，请梳理已有证据与剩余目标并选择最直接的路径。）"
+    """Ephemeral wire-only user-role boundary inserted before switching into thinking."""
     if reason == "pre_finish_review":
-        return "（复盘提示：交付前请对照用户原话、真实字段口径及过滤范围做一次简短复核。）"
+        return (
+            "[系统交付核对点] 请根据上述工具退回提示，仅对照已核实的接口或 SQL 真实结果"
+            "修正错误口径或数值后再调用 finish；不要改变用户原始请求，也不要无依据外推未查询的数据口径。"
+        )
     if reason == "step1_plan":
-        return "（规划提示：请在执行前先简短明确目标条件、所需维度或范围边界。）"
-    return "（复盘提示：请先简短核对上一步失败或被退回的具体原因与真实约束，再决定下一步操作。）"
+        return "[系统规划检查点] 请先依据用户原始请求明确目标条件与所需核实的数据维度，再选择最合适的工具。"
+    return (
+        "[系统工具恢复点] 上一步工具调用未成功。请直接根据工具返回的具体报错调整参数或改用其它可行工具，"
+        "继续完成用户原始请求；不要降低完成标准，也不要无故改口或重复同一无效调用。"
+    )
 from ..goal.ports import capabilities_of
 from ..goal.data import DataRefused
 from ..modeling.chat import require_chat_port
@@ -314,6 +333,17 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
     def _selective_thinking_step1_reason(self, s, prompt: str, turn: dict) -> str:
         """Optional adapter hook returning a step-1 lightweight thinking reason, or ''."""
         return ""
+
+    def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
+        """Return True only for genuine read/page execution failures worth thinking recovery."""
+        code = str(getattr(result, "error_code", "") or "")
+        if code in _NON_RECOVERY_ST_ERROR_CODES:
+            return False
+        if result.kind == "page" and result.state in {"refused", "unverified"}:
+            return True
+        if result.kind == "read" and result.state == "refused":
+            return True
+        return False
 
     def _resolve_finish_table(self, s, arguments: dict) -> dict | None:
         """Application-neutral finish table extension point (ARC-06)."""
@@ -1713,7 +1743,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         if result.error_code:
             turn.setdefault("tool_error_codes", []).append(str(result.error_code))
             text += f"\nstate={result.state}; dispatch={result.dispatch}; error_code={result.error_code}"
-        if result.state in {"refused", "unverified", "unavailable"}:
+        if self._is_recoverable_st_failure(name, result):
             turn["_st_step_failed"] = True
         outcomes_bucket = turn.setdefault("form_field_outcomes", {})
         for r in receipts:
@@ -2141,18 +2171,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         st_reason = "pre_finish_review"
                     elif step_failed:
                         st_reason = "recovery"
-                    elif (
-                        taken >= 6
-                        and not turn.get("written")
-                        and not turn.get("handoff")
-                        and not turn.get("_st_stagnation_fired")
-                        and (
-                            turn.get("stalled", 0) >= 1
-                            or turn.get("page_failures", 0) >= 2
-                            or sum(int(v or 0) for v in (turn.get("empty_reads") or {}).values()) >= 2
-                        )
-                    ):
-                        st_reason = "stagnation"
                     if st_reason:
                         effective_thinking = True
                         call_kwargs["options"] = scenario_options(
@@ -2161,8 +2179,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         call_kwargs["max_tokens"] = st_max_tokens
                         turn["_st_used"] = turn.get("_st_used", 0) + 1
                         turn["_st_last_taken"] = taken
-                        if st_reason == "stagnation":
-                            turn["_st_stagnation_fired"] = True
                         s.ledger.append(
                             "selective_thinking_enabled",
                             step=taken,
@@ -2176,6 +2192,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 (idx for idx, m in enumerate(self._messages) if m.get("role") == "user"),
                 default=-1,
             )
+            append_wire_anchor = False
             if effective_thinking:
                 needs_anchor = any(
                     m.get("role") == "assistant"
@@ -2183,12 +2200,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     for m in self._messages[last_user_idx + 1:]
                 )
                 if needs_anchor:
-                    self._messages.append({
-                        "role": "user",
-                        "_synthetic_recovery_anchor": True,
-                        "content": _recovery_anchor_text(st_reason),
-                    })
-                    last_user_idx = len(self._messages) - 1
+                    append_wire_anchor = True
                     s.ledger.append(
                         "selective_thinking_anchor_inserted",
                         step=taken,
@@ -2200,10 +2212,15 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     for k, v in m.items()
                     if not k.startswith("_")
                     and (effective_thinking or k != "reasoning_content")
-                    and not (k == "reasoning_content" and idx < last_user_idx)
+                    and not (k == "reasoning_content" and (append_wire_anchor or idx < last_user_idx))
                 }
                 for idx, m in enumerate(self._messages)
             ]
+            if append_wire_anchor:
+                wire.append({
+                    "role": "user",
+                    "content": _recovery_anchor_text(st_reason),
+                })
             try:
                 tools = ([self._finish_tool(turn)] if (
                          (forced_at and turn.get("forced_summary_kind") in {"read", "tools"} and taken > forced_at)
@@ -2398,7 +2415,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         if feedback:
                             corrected = self._delivery_correction(s, turn, args, feedback)
                             if corrected is None:
-                                turn["_st_step_failed"] = True
                                 message = feedback.message if isinstance(feedback, DeliveryFeedback) else feedback
                                 self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                                        "content": "没有结束：" + message})
@@ -2489,7 +2505,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                                                    "content":"本轮以未完成结束。"})
                             position += 1
                             continue
-                        turn["_st_step_failed"] = True
                         self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                             "content": "没有结束：结束参数不符合工具定义。" + (
                                 "已经请求列表交付时，done必须选择工具给出的read_answer且answer为空；"
@@ -2510,7 +2525,6 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                                                    "content":"本轮以未完成结束。"})
                             position += 1
                             continue
-                        turn["_st_step_failed"] = True
                         self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                             "content": "没有结束：source_conclusions 必须引用本轮同类型证据，support 必须是原文，"
                                        "statement 不得包含代码、路径或哈希。请核对工具结果。"

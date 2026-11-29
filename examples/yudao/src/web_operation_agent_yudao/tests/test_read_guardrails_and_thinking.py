@@ -299,17 +299,33 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         self.assertEqual(fb_ext.code, "extremum_subset_mismatch")
 
     def test_sibling_columns_disambiguation_and_step1_thinking_hooks(self):
-        # 1. Step 1 selective thinking triggers on hub + aggregation/semantic queries, skips simple lookups
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+
+        # 1. Step 1 blind planning is disabled even on hub aggregation queries
         loop_hub, _p_hub, s_hub, _t_hub, _c_hub, _e_hub = _make_loop(
             "查询未付款账单的总金额及金额最高的一条", page_route="/index"
         )
-        self.assertEqual(loop_hub._selective_thinking_step1_reason(s_hub, "查询未付款账单的总金额及金额最高的一条", {}), "step1_plan")
+        self.assertEqual(loop_hub._selective_thinking_step1_reason(s_hub, "查询未付款账单的总金额及金额最高的一条", {}), "")
 
         loop_simple, _p_s, s_simple, _t_s, _c_s, _e_s = _make_loop("打开用户管理页面", page_route="/index")
         self.assertEqual(loop_simple._selective_thinking_step1_reason(s_simple, "打开用户管理页面", {}), "")
 
-        # 2. Divergent score columns fire semantic_column_review even when WOA_SELECTIVE_THINKING=false;
-        #    multi-doc-no metadata still requires ST enabled and works at _st_used=1 < max_calls=2.
+        # Yudao-specific clean_flat fallback to page form is not treated as recoverable ST failure
+        self.assertFalse(
+            loop_hub._is_recoverable_st_failure(
+                "create_record",
+                LoopToolResult("fallback", kind="write", state="refused", error_code="clean_flat_fallback_to_page_form"),
+            )
+        )
+        self.assertTrue(
+            loop_hub._is_recoverable_st_failure(
+                "call_api",
+                LoopToolResult("bad", kind="read", state="refused", error_code="invalid_arguments"),
+            )
+        )
+
+        # 2. Divergent score columns fire semantic_column_review identically regardless of WOA_SELECTIVE_THINKING;
+        #    when ST is enabled & budget remains, genuine guardrails opt into _st_pre_finish_review.
         rows_diff = [{"id": 1, "scores": 5, "descriptionScores": 2, "no": "P001", "merchantOrderId": "M001"}]
         rows_same = [{"id": 1, "scores": 5, "descriptionScores": 5, "no": "P001", "merchantOrderId": "M001"}]
         docs = {"paths": {"/admin-api/product/comment/page": {"get": {"parameters": [], "responses": {}}}}}
@@ -335,10 +351,10 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
             self.assertEqual(fb_sem.code, "semantic_column_review")
             self.assertTrue(turn_on.get("_st_pre_finish_review"))
 
-        # When score columns are identical: ST=false & MAX_CALLS=0 stay silent, while ST=true & _st_used=1 catches doc_nos
+        # 3. Ceteris paribus: when score columns are identical, doc_nos/clocks do NOT trigger extra bounces under ST=true either
         know_same = _make_knowledge(docs, lambda *_a, **_kw: ({"list": rows_same}, rows_same, 1, True, 1))
         loop_same, _p2, s_same, tables_same, _ctx2, _ev2 = _make_loop(
-            "列出描述评分低于3分的评价并给出对应支付单号", know=know_same, page_route="/mall/comment"
+            "列出本月评价并给出对应支付单号", know=know_same, page_route="/mall/comment"
         )
         know_same.call_api("/admin-api/product/comment/page", {}, row_sink=tables_same.add)
         with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
@@ -346,21 +362,13 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
                 loop_same._finish_feedback(s_same, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共1条，评分5，单号P001。"}),
                 "",
             )
-        with patch.dict(
-            os.environ,
-            {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "0"},
-            clear=False,
-        ):
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            turn_same_on = {"read_tables_used": True, "_st_used": 0}
             self.assertEqual(
-                loop_same._finish_feedback(s_same, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共1条，评分5，单号P001。"}),
+                loop_same._finish_feedback(s_same, turn_same_on, {"status": "done", "answer": "共1条，单号P001。"}),
                 "",
             )
-        turn_doc_on = {"read_tables_used": True, "_st_used": 1}
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            fb_doc = loop_same._finish_feedback(s_same, turn_doc_on, {"status": "done", "answer": "共1条，单号P001。"})
-            self.assertNotEqual(fb_doc, "")
-            self.assertEqual(fb_doc.code, "semantic_column_review")
-            self.assertTrue(turn_doc_on.get("_st_pre_finish_review"))
+            self.assertFalse(bool(turn_same_on.get("_st_pre_finish_review")))
 
     def test_p1_edge_cases_money_filters_sql_pagination_and_cte(self):
         # 1. P1-2: discountPrice / accountBalance / partialPayAmount not dropped by 'count'/'部分'
