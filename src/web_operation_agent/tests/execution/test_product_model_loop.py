@@ -1722,3 +1722,62 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
             fx.run("q")
         self.assertTrue(all(c["options"] is None for c in calls))
+
+    def test_genuine_stagnation_and_pre_finish_review_cooldown_bypass(self):
+        import os
+
+        # 1. Healthy 6-step read loop must NOT trigger stagnation
+        replies_healthy = [reply(call("probe")) for _ in range(6)] + [reply(call("finish", status="done", answer="ok"))]
+        fx_h, calls_h = self._fixture(replies_healthy, lambda *_a: LoopToolResult("ok", kind="read", state="completed"))
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_h.run("normal query"), "ok")
+        self.assertEqual([e for e in fx_h.events if e[0] == "selective_thinking_enabled" and e[1].get("reason") == "stagnation"], [])
+        self.assertTrue(all(c["options"] is None for c in calls_h))
+
+        # 2. Step >= 6 WITH genuine stagnation (empty_reads >= 2) triggers stagnation cleanly
+        replies_stag = [reply(call("probe")) for _ in range(6)] + [reply(call("finish", status="done", answer="ok"))]
+        fx_s, calls_s = self._fixture(replies_stag, lambda *_a: LoopToolResult("ok", kind="read", state="completed"))
+        fx_s.turn["empty_reads"] = {"/api/a": 2}
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_s.run("stalled query"), "ok")
+        stag_evs = [e for e in fx_s.events if e[0] == "selective_thinking_enabled" and e[1].get("reason") == "stagnation"]
+        self.assertEqual(len(stag_evs), 1)
+        self.assertEqual(stag_evs[0][1]["step"], 6)
+        self._assert_deepseek_protocol_compliant(self, calls_s[5]["messages"], thinking_enabled=True)
+
+        # 3. pre_finish_review bypasses 2-step cooldown right after step1_plan (step 1 -> step 2)
+        replies_pf = [
+            {**reply(call("probe")), "reasoning_content": "step1-thought"},
+            {**reply(call("finish", status="done", answer="ok2")), "reasoning_content": "step2-review"},
+        ]
+        def _handler_set_pre_finish(*_a):
+            fx_p.turn["_st_pre_finish_review"] = True
+            return LoopToolResult("bounced", kind="read", state="completed")
+
+        fx_p, calls_p = self._fixture(replies_pf, _handler_set_pre_finish, step1_reason="step1_plan")
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_p.run("hub query"), "ok2")
+        self.assertEqual(
+            [e[1]["reason"] for e in fx_p.events if e[0] == "selective_thinking_enabled"],
+            ["step1_plan", "pre_finish_review"],
+        )
+        self._assert_deepseek_protocol_compliant(self, calls_p[1]["messages"], thinking_enabled=True)
+
+        # 4. OFF -> ON pre_finish_review inserts synthetic recovery anchor cleanly
+        replies_off_pf = [
+            reply(call("probe")),  # step 1: ROUTINE (no reasoning_content)
+            {**reply(call("finish", status="done", answer="ok3")), "reasoning_content": "step2-review"},
+        ]
+        def _handler_off_pf(*_a):
+            fx_op.turn["_st_pre_finish_review"] = True
+            return LoopToolResult("bounced", kind="read", state="completed")
+
+        fx_op, calls_op = self._fixture(replies_off_pf, _handler_off_pf)
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_op.run("simple query"), "ok3")
+        self.assertEqual(
+            [e[1]["reason"] for e in fx_op.events if e[0] == "selective_thinking_enabled"],
+            ["pre_finish_review"],
+        )
+        self.assertEqual(len([e for e in fx_op.events if e[0] == "selective_thinking_anchor_inserted"]), 1)
+        self._assert_deepseek_protocol_compliant(self, calls_op[1]["messages"], thinking_enabled=True)

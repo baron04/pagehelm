@@ -36,8 +36,13 @@ _NON_MONEY_COL_RE = re.compile(
     r"|^(?:rate|ratio|percent|count|num|status|type|flag|score|point|time|date|no|id|url|desc|remark|name)$"
     r"|_(?:rate|ratio|percent|count|num|status|type|flag|score|point|time|date|no|id|url|desc|remark|name)$"
 )
-_FEN_DESC_RE = re.compile(r"(?:单位[:：]?\s*分|[（(]分[）)])")
-_SCORE_LIKE_DESC_RE = re.compile(r"星级|评分|积分")
+_FEN_DESC_RE = re.compile(r"(?:单位[^。；,\n]{0,4}分|[（(]分[）)])")
+_FEN_INTEGER_COL_RE = re.compile(
+    r"(?:Price|Amount|Fee|Money|Balance)$|^(?:price|amount|fee|money|balance)$|_(?:price|amount|fee|money|balance)$"
+)
+_SCORE_LIKE_DESC_RE = re.compile(
+    r"星级|评分|积分|百分比|比例|天|小时|分钟|秒|次数|数量|笔数|人数|件数|张数|份数|名额|余量|总数|状态|类型|方式|编码|编号|方向|耗时|单位(?!.*分)"
+)
 _SCORE_COL_RE = re.compile(r"score|rating", re.I)
 _DOC_NO_COL_RE = re.compile(
     r"(?:^no$|orderno$|orderid$|tradeno$|payorder|merchantorder|channelorder|logisticsno$)",
@@ -1361,8 +1366,11 @@ class ActorKnowledge:
                 elif (
                     k not in certified
                     and stype == "integer"
-                    and _FEN_DESC_RE.search(desc)
-                    and not _SCORE_LIKE_DESC_RE.search(desc)
+                    and not is_desc_yuan
+                    and (
+                        _FEN_DESC_RE.search(desc)
+                        or (_FEN_INTEGER_COL_RE.search(k) and not _SCORE_LIKE_DESC_RE.search(desc))
+                    )
                 ):
                     fen_cols.append(k)
             if yuan_cols:

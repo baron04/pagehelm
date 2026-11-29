@@ -591,3 +591,68 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
             self.assertNotEqual(fb, "")
             self.assertEqual(fb.code, "delivery_write_unverified")
             self.assertIsNone(bad_turn.get("verified_highlight_handoff"))
+
+    def test_same_module_ambiguity_allows_punctuation_normalized_and_unique_qualifier_match(self):
+        loop = object.__new__(YudaoTurnExecutor)
+        cands = [
+            NS(id="998517", name="总部仓储优化通知（东区）", display="总部仓储优化通知（东区）"),
+            NS(id="998445", name="总部仓储优化通知（西区）", display="总部仓储优化通知（西区）"),
+        ]
+        loop.goal_port = NS(data=NS(find=lambda ent, q, limit=6: cands if "总部仓储" in q else []))
+
+        for req in ("关闭总部仓储优化通知东区这条通知", "关闭东区的总部仓储优化通知"):
+            loop.turn_context = NS(current_request=req, earlier_requests=(), ordinal_binding=None)
+            s = NS(message=NS(text=req))
+            self.assertIsNone(
+                loop._check_same_module_target_ambiguity(
+                    s,
+                    "toggle_record_status",
+                    {"entity": "system/notice", "target": "总部仓储优化通知（东区）", "changes": {"status": 1}},
+                    turn={},
+                ),
+                msg=f"should not block unique qualifier request: {req}",
+            )
+
+        # Without distinguishing qualifier ("东区"/"西区"), must still block with needs_input.
+        amb_req = "关闭总部仓储优化通知"
+        loop.turn_context = NS(current_request=amb_req, earlier_requests=(), ordinal_binding=None)
+        res_amb = loop._check_same_module_target_ambiguity(
+            NS(message=NS(text=amb_req)),
+            "toggle_record_status",
+            {"entity": "system/notice", "target": "总部仓储优化通知（东区）", "changes": {"status": 1}},
+            turn={},
+        )
+        self.assertIsNotNone(res_amb)
+        self.assertEqual(res_amb.state, "needs_input")
+        self.assertEqual(res_amb.error_code, "ambiguous_same_module_target")
+
+        # Wrong-target, prefix-sibling, nested-remainder, single-char, and action-verb remainders must stay blocked.
+        for req, target, sibs in [
+            ("关闭总部仓储优化通知（西区）", "总部仓储优化通知（东区）", cands),
+            ("关闭总部仓储优化通知", "总部仓储优化通知（东区）", [
+                NS(id="1", name="总部仓储优化通知", display="总部仓储优化通知"),
+                NS(id="2", name="总部仓储优化通知（东区）", display="总部仓储优化通知（东区）"),
+            ]),
+            ("关闭东区的华东通知", "华东通知（东区）", [
+                NS(id="11", name="华东通知（东区）", display="华东通知（东区）"),
+                NS(id="12", name="华东通知（东区二期）", display="华东通知（东区二期）"),
+            ]),
+            ("把测试项目的状态设为1", "测试项目1", [
+                NS(id="21", name="测试项目1", display="测试项目1"),
+                NS(id="22", name="测试项目2", display="测试项目2"),
+            ]),
+            ("停用业务通知", "业务通知-停用", [
+                NS(id="31", name="业务通知-启用", display="业务通知-启用"),
+                NS(id="32", name="业务通知-停用", display="业务通知-停用"),
+            ]),
+        ]:
+            loop.turn_context = NS(current_request=req, earlier_requests=(), ordinal_binding=None)
+            loop.goal_port = NS(data=NS(find=lambda ent, q, limit=6, _s=sibs: _s))
+            blocked = loop._check_same_module_target_ambiguity(
+                NS(message=NS(text=req)),
+                "toggle_record_status",
+                {"entity": "system/notice", "target": target, "changes": {"status": 1}},
+                turn={},
+            )
+            self.assertIsNotNone(blocked, msg=f"must remain blocked: req={req!r} target={target!r}")
+            self.assertEqual(blocked.error_code, "ambiguous_same_module_target")

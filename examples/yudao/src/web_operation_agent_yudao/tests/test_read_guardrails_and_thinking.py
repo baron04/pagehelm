@@ -308,10 +308,12 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         loop_simple, _p_s, s_simple, _t_s, _c_s, _e_s = _make_loop("打开用户管理页面", page_route="/index")
         self.assertEqual(loop_simple._selective_thinking_step1_reason(s_simple, "打开用户管理页面", {}), "")
 
-        # 2. Multi-score and multi-doc-no sibling metadata triggers 1-shot semantic_column_review when ST is enabled
-        rows = [{"id": 1, "scores": 5, "descriptionScores": 2, "no": "P001", "merchantOrderId": "M001"}]
+        # 2. Divergent score columns fire semantic_column_review even when WOA_SELECTIVE_THINKING=false;
+        #    multi-doc-no metadata still requires ST enabled and works at _st_used=1 < max_calls=2.
+        rows_diff = [{"id": 1, "scores": 5, "descriptionScores": 2, "no": "P001", "merchantOrderId": "M001"}]
+        rows_same = [{"id": 1, "scores": 5, "descriptionScores": 5, "no": "P001", "merchantOrderId": "M001"}]
         docs = {"paths": {"/admin-api/product/comment/page": {"get": {"parameters": [], "responses": {}}}}}
-        know = _make_knowledge(docs, lambda *_a, **_kw: ({"list": rows}, rows, 1, True, 1))
+        know = _make_knowledge(docs, lambda *_a, **_kw: ({"list": rows_diff}, rows_diff, 1, True, 1))
         loop_sem, _p_sem, s_sem, tables_sem, _ctx_sem, _ev_sem = _make_loop(
             "列出描述评分低于3分的评价并给出对应支付单号", know=know, page_route="/mall/comment"
         )
@@ -321,29 +323,44 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
 
         turn_off = {"read_tables_used": True, "_st_used": 0}
         with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            self.assertEqual(
-                loop_sem._finish_feedback(s_sem, turn_off, {"status": "done", "answer": "共1条，评分5，单号P001。"}),
-                "",
-            )
+            fb_off = loop_sem._finish_feedback(s_sem, turn_off, {"status": "done", "answer": "共1条，评分5，单号P001。"})
+            self.assertNotEqual(fb_off, "")
+            self.assertEqual(fb_off.code, "semantic_column_review")
+            self.assertFalse(bool(turn_off.get("_st_pre_finish_review")))
 
-        turn_on = {"read_tables_used": True, "_st_used": 0}
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true"}, clear=False):
+        turn_on = {"read_tables_used": True, "_st_used": 1}
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
             fb_sem = loop_sem._finish_feedback(s_sem, turn_on, {"status": "done", "answer": "共1条，评分5，单号P001。"})
             self.assertNotEqual(fb_sem, "")
             self.assertEqual(fb_sem.code, "semantic_column_review")
             self.assertTrue(turn_on.get("_st_pre_finish_review"))
 
-        # With MAX_CALLS=0, semantic_column_review must NOT fire even when WOA_SELECTIVE_THINKING=true
-        turn_zero = {"read_tables_used": True, "_st_used": 0}
+        # When score columns are identical: ST=false & MAX_CALLS=0 stay silent, while ST=true & _st_used=1 catches doc_nos
+        know_same = _make_knowledge(docs, lambda *_a, **_kw: ({"list": rows_same}, rows_same, 1, True, 1))
+        loop_same, _p2, s_same, tables_same, _ctx2, _ev2 = _make_loop(
+            "列出描述评分低于3分的评价并给出对应支付单号", know=know_same, page_route="/mall/comment"
+        )
+        know_same.call_api("/admin-api/product/comment/page", {}, row_sink=tables_same.add)
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
+            self.assertEqual(
+                loop_same._finish_feedback(s_same, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共1条，评分5，单号P001。"}),
+                "",
+            )
         with patch.dict(
             os.environ,
             {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "0"},
             clear=False,
         ):
             self.assertEqual(
-                loop_sem._finish_feedback(s_sem, turn_zero, {"status": "done", "answer": "共1条，评分5，单号P001。"}),
+                loop_same._finish_feedback(s_same, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共1条，评分5，单号P001。"}),
                 "",
             )
+        turn_doc_on = {"read_tables_used": True, "_st_used": 1}
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            fb_doc = loop_same._finish_feedback(s_same, turn_doc_on, {"status": "done", "answer": "共1条，单号P001。"})
+            self.assertNotEqual(fb_doc, "")
+            self.assertEqual(fb_doc.code, "semantic_column_review")
+            self.assertTrue(turn_doc_on.get("_st_pre_finish_review"))
 
     def test_p1_edge_cases_money_filters_sql_pagination_and_cte(self):
         # 1. P1-2: discountPrice / accountBalance / partialPayAmount not dropped by 'count'/'部分'
@@ -472,6 +489,129 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         q_cte = t_sub.query(cte_sql)
         w_cte = procs_eq._post_sql_guard_notes(t_sub, cte_sql, q_cte, policy_turn=turn_cte)
         self.assertIn("子集口径警示", w_cte)
+
+    def test_integer_fen_classification_and_guard_4c_money_fen_not_converted(self):
+        from unittest.mock import MagicMock
+
+        docs = {
+            "paths": {
+                "/admin-api/promotion/coupon/page": {
+                    "get": {
+                        "parameters": [],
+                        "responses": {
+                            "200": {
+                                "content": {
+                                    "*/*": {
+                                        "schema": {
+                                            "properties": {
+                                                "data": {
+                                                    "properties": {
+                                                        "list": {
+                                                            "items": {
+                                                                "properties": {
+                                                                    "usePrice": {"type": "integer", "description": "是否设置满多少金额可用"},
+                                                                    "discountPrice": {"type": "integer", "description": "优惠金额"},
+                                                                    "discountLimitPrice": {"type": "integer", "description": "折扣上限"},
+                                                                    "marketPrice": {"type": "integer", "description": "市场价"},
+                                                                    "pointPrice": {"type": "integer", "description": "积分抵扣金额（分）"},
+                                                                    "couponAmount": {"type": "integer", "description": "优惠券张数"},
+                                                                    "quotaBalance": {"type": "integer", "description": "剩余名额数量"},
+                                                                    "orderAmount": {"type": "number", "description": "订单金额（元）"},
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        rows = [{
+            "id": 1,
+            "usePrice": 1000,
+            "discountPrice": 100,
+            "discountLimitPrice": 500,
+            "marketPrice": 2000,
+            "pointPrice": 100,
+            "couponAmount": 300,
+            "quotaBalance": 400,
+            "orderAmount": 1200,
+        }]
+        know = _make_knowledge(docs, lambda *_a, **_kw: ({"list": rows}, rows, 1, True, 1))
+        loop, _procs, s, tables, _ctx, _events = _make_loop("查询林清禾的优惠券门槛和优惠金额", know=know, page_route="/member/user")
+        txt = know.call_api("/admin-api/promotion/coupon/page", {}, row_sink=tables.add)
+        self.assertEqual(
+            set(tables.table_units["t1"]["fen_cols"]),
+            {"usePrice", "discountPrice", "discountLimitPrice", "marketPrice", "pointPrice"},
+        )
+        self.assertEqual(set(tables.table_units["t1"]["yuan_cols"]), {"orderAmount"})
+        self.assertIn("接口原值为「分」", txt)
+
+        # 1. Raw fen output ("满 1000 元减 100 元" or "¥1000") bounces once via money_fen_not_converted
+        turn_bad = {"read_tables_used": True, "_st_used": 0}
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            fb = loop._finish_feedback(s, turn_bad, {"status": "done", "answer": "满 1000 元可用，减免 100 元。"})
+            self.assertNotEqual(fb, "")
+            self.assertEqual(fb.code, "money_fen_not_converted")
+            self.assertTrue(turn_bad.get("_st_pre_finish_review"))
+
+        turn_yen = {"read_tables_used": True, "_st_used": 0}
+        self.assertEqual(
+            loop._finish_feedback(s, turn_yen, {"status": "done", "answer": "满¥1000可用"}).code,
+            "money_fen_not_converted",
+        )
+
+        # 2. Converted yuan, "100.00 元" (from 10000/100), and "1,100 元" do NOT false-positive
+        for safe_ans in (
+            "满 10.00 元可用，减免 1.00 元。",
+            "订单 100.00 元，优惠券 1,100 元。",
+        ):
+            self.assertEqual(
+                loop._finish_feedback(s, {"read_tables_used": True}, {"status": "done", "answer": safe_ans}),
+                "",
+                msg=f"must not false-positive on: {safe_ans}",
+            )
+
+        # 3. Value matching a yuan_col (1200) or explicit raw-fen prompt does NOT false-positive
+        loop_yuan, _p2, s_yuan, tables_yuan, _c2, _e2 = _make_loop("查询订单金额", know=know, page_route="/member/user")
+        know.call_api("/admin-api/promotion/coupon/page", {}, row_sink=tables_yuan.add)
+        self.assertEqual(
+            loop_yuan._finish_feedback(s_yuan, {"read_tables_used": True}, {"status": "done", "answer": "订单金额 1200 元。"}),
+            "",
+        )
+
+        loop_raw, _p3, s_raw, tables_raw, _c3, _e3 = _make_loop("请以分为单位展示优惠券金额", know=know, page_route="/member/user")
+        know.call_api("/admin-api/promotion/coupon/page", {}, row_sink=tables_raw.add)
+        self.assertEqual(
+            loop_raw._finish_feedback(s_raw, {"read_tables_used": True}, {"status": "done", "answer": "优惠 100 元。"}),
+            "",
+        )
+
+        # 4. MagicMock / partial TurnTables must never crash or false-positive
+        mock_tables = NS(
+            tables={"t1": {"columns": ["id", "scores", "descriptionScores", "discountPrice"], "row_count": 1}},
+            queries={},
+            connection=MagicMock(),
+            table_units={"t1": {"yuan_cols": (), "fen_cols": ("discountPrice",)}},
+            table_siblings={"t1": {"scores": ("scores", "descriptionScores"), "doc_nos": (), "clocks": ("createTime", "updateTime")}},
+        )
+        self.assertIsNone(YudaoTurnExecutor._divergent_score_columns(mock_tables, [("t1", mock_tables.tables["t1"])]))
+        self.assertEqual(YudaoTurnExecutor._unconverted_fen_pairs(mock_tables, [("t1", mock_tables.tables["t1"])], "100 元"), [])
+
+        # 5. Helper-table clocks must NOT pollute candidate table sibling checks
+        loop_clk, _pc, s_clk, tables_clk, _cc, _ec = _make_loop("统计本月主表数量", page_route="/erp/order")
+        tables_clk.add(path="helper/user/list", params={}, rows=[{"id": 1}], total=1, complete=True,
+                       sibling_meta={"scores": (), "doc_nos": (), "clocks": ("createTime", "updateTime")})
+        tables_clk.add(path="erp/order/page", params={}, rows=[{"id": 1}], total=1, complete=True,
+                       sibling_meta={"scores": (), "doc_nos": (), "clocks": ("orderTime",)})
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(loop_clk._finish_feedback(s_clk, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共 1 条。"}), "")
 
 
 if __name__ == "__main__":

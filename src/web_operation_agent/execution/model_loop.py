@@ -2108,10 +2108,11 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 call_kwargs["options"] = scenario_options(scenario)
             else:
                 st_enabled, st_max_calls, st_effort, st_max_tokens = _selective_thinking_config()
+                since_last = taken - turn.get("_st_last_taken", -99)
                 if (
                     st_enabled
                     and turn.get("_st_used", 0) < st_max_calls
-                    and (taken - turn.get("_st_last_taken", -99)) >= 2
+                    and (since_last >= 2 or (pre_finish_review and since_last >= 1))
                     and not stalled_summary
                     and not (forced_at and taken > forced_at)
                 ):
@@ -2122,10 +2123,15 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                     elif step_failed:
                         st_reason = "recovery"
                     elif (
-                        taken >= 4
+                        taken >= 6
                         and not turn.get("written")
                         and not turn.get("handoff")
                         and not turn.get("_st_stagnation_fired")
+                        and (
+                            turn.get("stalled", 0) >= 1
+                            or turn.get("page_failures", 0) >= 2
+                            or sum(int(v or 0) for v in (turn.get("empty_reads") or {}).values()) >= 2
+                        )
                     ):
                         st_reason = "stagnation"
                     if st_reason:

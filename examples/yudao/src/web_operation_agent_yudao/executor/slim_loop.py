@@ -30,6 +30,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
+import math
 import re
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
@@ -161,6 +162,9 @@ _ZERO_OR_EMPTY_ANSWER_RE = re.compile(r"0\s*[条个笔]|没有|暂无|为空|未
 _SCORE_PROMPT_RE = re.compile(r"评分|打分|星级|描述|服务")
 _DOC_NO_PROMPT_RE = re.compile(r"支付单|交易单|商户单|渠道单|流水号|单号")
 _TIME_WINDOW_PROMPT_RE = re.compile(r"(?:今|去|明|本|上|下|近|当|各)?(?:年|月|周)|日期|时间|最近|近\d+|期间|区间")
+_RAW_FEN_PROMPT_RE = re.compile(r"单位[为是]?分|以分为单位|原始分值|按分展示")
+_SAFE_SQL_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_AMBIGUITY_ACTION_RE = re.compile(r"^(?:开启|关闭|启用|停用|打开|删除|移除|作废|修改|编辑|更新|查询|查看|新增|创建)$")
 
 
 def _is_submit_handoff_label(label: object) -> bool:
@@ -1989,6 +1993,179 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             return "step1_plan"
         return ""
 
+    @staticmethod
+    def _quote_ident(ident: str) -> str:
+        return '"' + ident.replace('"', '""') + '"'
+
+    @classmethod
+    def _candidate_tables_for_guard(cls, tables: TurnTables) -> tuple[list[tuple[str, dict]], list[tuple[str, dict]]]:
+        table_map = getattr(tables, "tables", None) or {}
+        if not table_map:
+            return [], []
+        receipt_to_tname = {
+            str(t.get("receipt") or ""): k for k, t in table_map.items() if t.get("receipt")
+        }
+        queried_tables: set[str] = set()
+        for qinfo in (getattr(tables, "queries", None) or {}).values():
+            st = str(qinfo.get("source_table") or "")
+            if st:
+                queried_tables.add(st)
+            for srec in qinfo.get("sources") or ():
+                if srec in receipt_to_tname:
+                    queried_tables.add(receipt_to_tname[srec])
+        primary_tables = [
+            (k, t) for k, t in table_map.items()
+            if "_sib" not in k or k in queried_tables
+        ]
+        if queried_tables:
+            scoped = [(k, t) for k, t in primary_tables if k in queried_tables]
+            return scoped, scoped
+        return (primary_tables[-1:] if primary_tables else []), primary_tables
+
+    @classmethod
+    def _safe_num_col_values(cls, conn, tname: str, col: str, valid_cols: set[str]) -> list[int | float]:
+        if col not in valid_cols or not (_SAFE_SQL_IDENT_RE.fullmatch(tname) and _SAFE_SQL_IDENT_RE.fullmatch(col)):
+            return []
+        qtbl, qcol = cls._quote_ident(tname), cls._quote_ident(col)
+        try:
+            rows = conn.execute(
+                f"SELECT DISTINCT {qcol} FROM {qtbl} WHERE {qcol} IS NOT NULL LIMIT 200"
+            ).fetchall()
+            if not isinstance(rows, (list, tuple)):
+                return []
+        except Exception:  # noqa: BLE001 -- advisory unit check never breaks delivery
+            return []
+        out: list[int | float] = []
+        for row in rows:
+            if not isinstance(row, (tuple, list)) or not row:
+                continue
+            val = row[0]
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                out.append(val)
+        return out
+
+    @classmethod
+    def _unconverted_fen_pairs(
+        cls,
+        tables: TurnTables,
+        fen_tables: list[tuple[str, dict]],
+        answer_text: str,
+    ) -> list[tuple[str, int]]:
+        conn = getattr(tables, "connection", None)
+        table_units = getattr(tables, "table_units", None) or {}
+        if (
+            conn is None
+            or not callable(getattr(conn, "execute", None))
+            or not table_units
+            or not any(tok in answer_text for tok in ("元", "¥", "￥"))
+        ):
+            return []
+        yuan_values: set[int] = set()
+        for tname, tinfo in (getattr(tables, "tables", None) or {}).items():
+            valid_cols = set(tinfo.get("columns") or ())
+            for ycol in (table_units.get(tname) or {}).get("yuan_cols") or ():
+                for val in cls._safe_num_col_values(conn, tname, ycol, valid_cols):
+                    if val == int(val):
+                        yuan_values.add(int(val))
+
+        fen_col_values: list[tuple[str, int]] = []
+        all_fen_ints: set[int] = set()
+        for tname, tinfo in fen_tables:
+            valid_cols = set(tinfo.get("columns") or ())
+            for col in (table_units.get(tname) or {}).get("fen_cols") or ():
+                for val in cls._safe_num_col_values(conn, tname, col, valid_cols):
+                    if isinstance(val, int):
+                        all_fen_ints.add(val)
+                        fen_col_values.append((col, val))
+
+        def _yuan_forms(fen_int: int) -> list[str]:
+            yval = fen_int / 100.0
+            forms = [f"{yval:.2f}", f"{yval:.2f}".rstrip("0").rstrip(".")]
+            if fen_int % 10 == 0:
+                forms.append(f"{yval:.1f}")
+            return list(dict.fromkeys(forms))
+
+        def _printed_as_yuan(fen_int: int) -> bool:
+            return any(
+                re.search(rf"(?:[¥￥]\s*{re.escape(yf)}(?![0-9.])|(?<![0-9.,]){re.escape(yf)}\s*元)", answer_text)
+                for yf in _yuan_forms(fen_int)
+            )
+
+        unconverted: list[tuple[str, int]] = []
+        seen_pairs: set[tuple[str, int]] = set()
+        for col, val in fen_col_values:
+            if val < 100 or val in yuan_values:
+                continue
+            if not re.search(rf"(?:[¥￥]\s*{val}(?![0-9.])|(?<![0-9.,]){val}\s*元)", answer_text):
+                continue
+            if _printed_as_yuan(val):
+                continue
+            if (val * 100) in all_fen_ints:
+                continue
+            if (col, val) not in seen_pairs:
+                seen_pairs.add((col, val))
+                unconverted.append((col, val))
+        return unconverted
+
+    @staticmethod
+    def _norm_score_cell(val: object) -> object:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)):
+            f = float(val)
+            if not math.isfinite(f):
+                return None
+            return int(f) if f == int(f) else round(f, 6)
+        if isinstance(val, str):
+            s = val.strip()
+            try:
+                f = float(s)
+                if math.isfinite(f):
+                    return int(f) if f == int(f) else round(f, 6)
+            except ValueError:
+                return s
+        return str(val)
+
+    @classmethod
+    def _divergent_score_columns(
+        cls,
+        tables: TurnTables,
+        candidate_tables: list[tuple[str, dict]],
+    ) -> tuple[str, list[str], int] | None:
+        conn = getattr(tables, "connection", None)
+        table_siblings = getattr(tables, "table_siblings", None) or {}
+        if conn is None or not callable(getattr(conn, "execute", None)) or not table_siblings:
+            return None
+        for tname, tinfo in candidate_tables:
+            if not _SAFE_SQL_IDENT_RE.fullmatch(tname):
+                continue
+            valid_cols = set(tinfo.get("columns") or ())
+            raw_scores = (table_siblings.get(tname) or {}).get("scores") or ()
+            score_cols = [c for c in raw_scores if c in valid_cols and _SAFE_SQL_IDENT_RE.fullmatch(c)][:3]
+            if len(score_cols) < 2:
+                continue
+            qcols = ", ".join(cls._quote_ident(c) for c in score_cols)
+            qtbl = cls._quote_ident(tname)
+            try:
+                rows = conn.execute(f"SELECT {qcols} FROM {qtbl} LIMIT 200").fetchall()
+                if not isinstance(rows, (list, tuple)):
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            diff_rows = 0
+            for row in rows:
+                if not isinstance(row, (tuple, list)) or len(row) < len(score_cols):
+                    continue
+                vals = row[:len(score_cols)]
+                if any(not isinstance(c, (int, float, str, type(None))) or isinstance(c, bool) for c in vals):
+                    continue
+                normed = {cls._norm_score_cell(c) for c in vals}
+                if len(normed) >= 2:
+                    diff_rows += 1
+            if diff_rows > 0:
+                return (tname, score_cols, diff_rows)
+        return None
+
     def _check_read_guardrails(self, s, turn: dict, args: dict, ctx, tables: TurnTables) -> DeliveryFeedback | None:
         """One-shot deterministic guardrails catching silent calculation/pagination/unit/filter errors."""
         if (
@@ -2004,6 +2181,10 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 str(it.get("item") or "") for it in args["items"] if isinstance(it, dict)
             )
             answer_text = f"{answer_text}\n{item_lines}".strip()
+        table_map = getattr(tables, "tables", None) or {}
+        table_queries = getattr(tables, "queries", None) or {}
+        candidate_tables, fen_tables = self._candidate_tables_for_guard(tables)
+        st_enabled, st_max_calls, _ef, _mt = _selective_thinking_config()
 
         def _fire(code: str, msg: str, **meta) -> DeliveryFeedback:
             s.ledger.append("read_guard_fired", guard=code, **meta)
@@ -2020,6 +2201,21 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 table_ref=qref,
                 columns=list(bad_cols)[:6],
             )
+
+        if not turn.get("fen_unconverted_bounced") and not _RAW_FEN_PROMPT_RE.search(prompt_text):
+            fen_pairs = self._unconverted_fen_pairs(tables, fen_tables, answer_text)
+            if fen_pairs:
+                turn["fen_unconverted_bounced"] = True
+                if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
+                    turn["_st_pre_finish_review"] = True
+                cols_txt = "、".join(dict.fromkeys(c for c, _ in fen_pairs[:6]))
+                examples = "，".join(f"{c}={v} 应为 {v / 100:.2f} 元" for c, v in fen_pairs[:4])
+                return _fire(
+                    "money_fen_not_converted",
+                    f"接口金额字段（{cols_txt}）以「分」为单位存储，不能直接按「元」输出（例如：{examples}）；"
+                    "请全部除以 100 换算为元后再重新 finish。",
+                    pairs=[(c, v) for c, v in fen_pairs[:6]],
+                )
 
         val_bad = turn.get("unrequested_validity_filter")
         if val_bad and not turn.get("unrequested_filter_bounced"):
@@ -2061,11 +2257,11 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 table_ref=qref,
             )
 
-        max_rows = max((int(t.get("row_count") or 0) for t in tables.tables.values()), default=0)
+        max_rows = max((int(t.get("row_count") or 0) for t in table_map.values()), default=0)
         if (
             _ARITHMETIC_AGG_RE.search(prompt_text)
             and max_rows >= 2
-            and not tables.queries
+            and not table_queries
             and not turn.get("sql_agg_bounced")
         ):
             turn["sql_agg_bounced"] = True
@@ -2077,28 +2273,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             )
 
         complete_paths = {
-            str(t.get("path") or "") for t in tables.tables.values() if t.get("complete")
+            str(t.get("path") or "") for t in table_map.values() if t.get("complete")
         }
-        receipt_to_tname = {
-            str(t.get("receipt") or ""): k for k, t in tables.tables.items() if t.get("receipt")
-        }
-        queried_tables: set[str] = set()
-        for qinfo in tables.queries.values():
-            st = str(qinfo.get("source_table") or "")
-            if st:
-                queried_tables.add(st)
-            for srec in qinfo.get("sources") or ():
-                if srec in receipt_to_tname:
-                    queried_tables.add(receipt_to_tname[srec])
-        primary_tables = [
-            (k, t) for k, t in tables.tables.items()
-            if "_sib" not in k or k in queried_tables
-        ]
-        candidate_tables = (
-            [(k, t) for k, t in primary_tables if k in queried_tables]
-            if queried_tables
-            else (primary_tables[-1:] if primary_tables else [])
-        )
         incomplete_tables = [
             t for _k, t in candidate_tables
             if (
@@ -2134,26 +2310,34 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     total=tot_n,
                 )
 
-        st_enabled, st_max_calls, _ef, _mt = _selective_thinking_config()
         table_siblings = getattr(tables, "table_siblings", None) or {}
-        if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) == 0 and table_siblings and not turn.get("semantic_review_bounced"):
+        if table_siblings and not turn.get("semantic_review_bounced"):
             reasons: list[str] = []
-            if any(len(m.get("scores") or ()) >= 2 for m in table_siblings.values()) and _SCORE_PROMPT_RE.search(prompt_text):
-                reasons.append("多列评分字段（scores vs descriptionScores/benefitScores）")
-            if any(len(m.get("doc_nos") or ()) >= 2 for m in table_siblings.values()) and _DOC_NO_PROMPT_RE.search(prompt_text):
-                reasons.append("多类单号/ID列（内部主键 id、业务单号 no、商户订单号 merchantOrderId、渠道单号）")
-            if (
-                any(len(m.get("clocks") or ()) >= 2 for m in table_siblings.values())
-                and _TIME_WINDOW_PROMPT_RE.search(prompt_text)
-                and not tables.queries
-            ):
-                reasons.append("多个时间列口径与过滤范围")
+            if _SCORE_PROMPT_RE.search(prompt_text):
+                score_diff = self._divergent_score_columns(tables, candidate_tables)
+                if score_diff is not None:
+                    _stbl, scols, diff_n = score_diff
+                    reasons.append(
+                        f"多列评分字段存在 {diff_n} 行取值差异（{' vs '.join(scols)}），"
+                        "按不同评分列筛选结果不同；请核对业务页面实际展示的评分列或同时核对各评分列差异"
+                    )
+            if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
+                cand_sibs = [table_siblings[k] for k, _ in candidate_tables if k in table_siblings]
+                if any(len(m.get("doc_nos") or ()) >= 2 for m in cand_sibs) and _DOC_NO_PROMPT_RE.search(prompt_text):
+                    reasons.append("多类单号/ID列（内部主键 id、业务单号 no、商户订单号 merchantOrderId、渠道单号）")
+                if (
+                    any(len(m.get("clocks") or ()) >= 2 for m in cand_sibs)
+                    and _TIME_WINDOW_PROMPT_RE.search(prompt_text)
+                    and not table_queries
+                ):
+                    reasons.append("多个时间列口径与过滤范围")
             if reasons:
                 turn["semantic_review_bounced"] = True
-                turn["_st_pre_finish_review"] = True
+                if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) < st_max_calls:
+                    turn["_st_pre_finish_review"] = True
                 return _fire(
                     "semantic_column_review",
-                    "交付前请结合本轮回执中的真实列名复核：" + "、".join(reasons) + "，确认所引用列与用户要求一致后再 finish。",
+                    "交付前请结合本轮回执中的真实列名复核：" + "；".join(reasons) + "，确认口径与用户要求及界面展示一致后再 finish。",
                     reasons=reasons,
                 )
         return None
@@ -2295,6 +2479,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         "有限公司", "有限责任公司", "股份有限公司", "集团有限公司",
         "供应商", "采购订单", "销售订单", "联系人", "客户",
     })
+    _AMBIGUITY_PUNCT_RE = re.compile(r"[\s（）()【】\[\]「」『』《》\-_—·、，,。:：;；]+")
 
     def _find_ambiguous_same_module_matches(
         self,
@@ -2308,12 +2493,15 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
     ) -> tuple[str, list[tuple[str, str]]] | None:
         target_clean = (target_name or "").strip()
         target_compact = re.sub(r"\s+", "", target_clean).casefold()
+        target_norm = self._AMBIGUITY_PUNCT_RE.sub("", target_clean).casefold()
         if not entity or not target_compact or target_clean.isdigit():
             return None
         combined = "\n".join((*earlier_requests, current_request))
         combined_compact = re.sub(r"\s+", "", combined).casefold()
+        combined_norm = self._AMBIGUITY_PUNCT_RE.sub("", combined).casefold()
         if (
             target_compact in combined_compact
+            or (target_norm and target_norm in combined_norm)
             or any(ident_cf in combined_compact for ident in unique_identifiers
                    if (ident_cf := re.sub(r"\s+", "", str(ident or "")).casefold()) and len(ident_cf) >= 3)
             or re.search(r"全部|所有|都改|批量|逐条|依次", current_request)
@@ -2325,9 +2513,9 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             and getattr(ordinal_binding, "item", None) is not None
         ):
             return None
-        stem = self._longest_common_substring(target_clean, combined).strip("「」『』（）()《》【】、，。：:;；")
-        stem_cf = re.sub(r"\s+", "", stem).casefold()
-        if len(stem_cf) < 3 or stem_cf == target_compact or stem_cf in self._GENERIC_AMBIGUITY_STEMS:
+        stem = self._longest_common_substring(target_norm, combined_norm)
+        stem_cf = stem.casefold()
+        if len(stem_cf) < 3 or stem_cf == target_norm or stem_cf in self._GENERIC_AMBIGUITY_STEMS:
             return None
         data = getattr(self.goal_port, "data", None)
         if data is None or not hasattr(data, "find"):
@@ -2343,16 +2531,29 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             rname = str(getattr(rec, "name", "") or getattr(rec, "display", "") or "").strip()
             if not rid or not rname or rid in seen_ids:
                 continue
-            if stem_cf in re.sub(r"\s+", "", rname).casefold():
+            rname_norm = self._AMBIGUITY_PUNCT_RE.sub("", rname).casefold()
+            if stem_cf in rname_norm:
                 seen_ids.add(rid)
                 matches.append((rid, rname))
         if len(matches) < 2:
             return None
+        cands: list[tuple[str, str, str]] = []
         for rid, rname in matches:
-            rname_cf = re.sub(r"\s+", "", rname).casefold()
-            if (rname_cf and rname_cf in combined_compact) or re.search(
+            rname_norm = self._AMBIGUITY_PUNCT_RE.sub("", rname).casefold()
+            if rname_norm == target_norm and re.search(
                 r"(?:编号|ID|#)\s*[=:：]?\s*" + re.escape(rid) + r"(?![0-9])", combined, re.I
             ):
+                return None
+            rem = rname_norm.replace(stem_cf, "", 1) if stem_cf in rname_norm else ""
+            cands.append((rid, rname_norm, rem))
+        rems = [rem for _, _, rem in cands]
+        if (
+            all(len(rem) >= 2 and not rem.isdigit() and not _AMBIGUITY_ACTION_RE.fullmatch(rem) for rem in rems)
+            and len(set(rems)) == len(rems)
+            and not any(a != b and a in b for a in rems for b in rems)
+        ):
+            hits = [(rid, rname_norm) for rid, rname_norm, rem in cands if rem in combined_norm]
+            if len(hits) == 1 and hits[0][1] == target_norm:
                 return None
         return stem, matches
 
