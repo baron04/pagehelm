@@ -202,6 +202,46 @@ export function selectedComboboxOption(element: HTMLInputElement): string | null
   return ownedTree(element) ? selectedTreeOption(element) : selectedOption(element)
 }
 
+/** Collect selected option labels from an owned multi-select listbox/tree combobox. */
+export function selectedMultiComboboxOptions(
+  element: HTMLInputElement,
+  maxItems = 20,
+  maxLabelChars = 120,
+): string[] {
+  const popup = ownedPopup(element)
+  if (!popup) return []
+  const tree = popup.getAttribute('role') === 'tree'
+    ? popup
+    : (() => {
+      const trees = popup.querySelectorAll('[role="tree"]')
+      return trees.length === 1 && trees[0] instanceof HTMLElement ? trees[0] : null
+    })()
+  const isMultiple = popup.getAttribute('aria-multiselectable') === 'true'
+    || tree?.getAttribute('aria-multiselectable') === 'true'
+  if (!isMultiple) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const nodes = tree
+    ? tree.querySelectorAll('[role="treeitem"]')
+    : popup.querySelectorAll('[role="option"]')
+  for (const node of nodes) {
+    if (tree) {
+      if (!isTreeItemSelected(node) || isTreeItemDisabled(node)) continue
+    } else {
+      if (node.closest('[role="listbox"]') !== popup) continue
+      const isSel = node.getAttribute('aria-selected') === 'true' || node.classList.contains('is-selected')
+      const isDis = node.getAttribute('aria-disabled') === 'true' || node.hasAttribute('disabled')
+      if (!isSel || isDis) continue
+    }
+    const label = (tree ? treeItemSelfLabel(node) : optionText(node)).trim().slice(0, maxLabelChars)
+    if (!label || seen.has(label)) continue
+    seen.add(label)
+    out.push(label)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
 export function visibleElement(element: Element): boolean {
   const rect = element.getBoundingClientRect(), style = getComputedStyle(element)
   return Boolean(element.isConnected && rect.width && rect.height && style.display !== 'none' &&

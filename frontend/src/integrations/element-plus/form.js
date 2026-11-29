@@ -4,6 +4,8 @@ import {collectLiveVNodes, isElAvailable, isElRendered, isElVisible} from './vue
 
 const FORM_SECRET = /pass(word)?|pwd|secret|token|credential|密码|密钥|令牌/i
 const FORM_LIMITS = {depth: 8, nodes: 6000, bytes: 200000}
+const PLACEHOLDER_PREFIX = /^(?:请输入|请选择)\s*/
+const ASCII_PROP_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,40}$/
 
 const CONFIRM_BOX = '.el-message-box'
 const BUSY_SELECTORS = '.el-loading-mask, .el-button.is-loading, [aria-busy="true"]'
@@ -142,7 +144,7 @@ export function isElPickerConfirmButton(element) {
   const title = String(
     dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '',
   ).replace(/\s+/g, ' ').trim()
-  if (/分配|授权|权限/.test(title)) return false
+  if (/分配|授权|权限|绑定/.test(title)) return false
   if (!dialog.querySelector?.('.el-table,.el-tree,.el-transfer')
       || dialog.querySelector?.('form.el-form .el-form-item.is-required')) return false
   if (/^选择/.test(title)) return true
@@ -156,11 +158,55 @@ export function isElPickerConfirmButton(element) {
   return false
 }
 
-/** Read an Element Plus form-item fallback label when DOM labels are shared/absent (rich text, switches, multi-input items, labelless filters). */
-export function readElControlLabel(element) {
+/** Read an Element Plus form-item fallback label when DOM labels are shared/absent (line tables, rich text, switches, multi-input items, labelless filters). */
+export function readElControlLabel(element, {findComponent} = {}) {
   if (!(element instanceof Element)) return null
+  // Master-detail table cells inside an el-form must never collapse to bare placeholder/label (e.g. "备注").
+  const formTableRow = element.closest?.('.el-form .el-table .el-table__body-wrapper tbody > tr')
+  if (formTableRow) {
+    const table = formTableRow.closest?.('.el-table')
+    const cell = element.closest?.('td,th')
+    if (table && cell instanceof HTMLTableCellElement && cell.closest?.('tr') === formTableRow) {
+      const headerRow = table.querySelector(':scope > .el-table__inner-wrapper > .el-table__header-wrapper thead tr:last-child, :scope > .el-table__header-wrapper thead tr:last-child')
+      const heads = headerRow ? [...headerRow.querySelectorAll('th')] : []
+      const colHeader = (heads[cell.cellIndex]?.textContent || '').replace(/\s+/g, '').trim()
+      const rows = [...table.querySelectorAll('.el-table__body-wrapper tbody > tr')]
+        .filter(r => r.closest?.('.el-table') === table)
+      const rowIdx = rows.indexOf(formTableRow) + 1
+      if (rowIdx >= 1 && colHeader && colHeader.length <= 40) {
+        return `明细第${rowIdx}行·${colHeader}`
+      }
+    }
+    return null
+  }
+  const cleanHint = value => String(value || '').replace(/\s+/g, ' ').replace(PLACEHOLDER_PREFIX, '').replace(/[：:]+$/, '').trim()
+  const selectPlaceholderText = root => {
+    const selectRoot = root?.matches?.('.el-select') ? root : root?.closest?.('.el-select')
+    if (!selectRoot) return ''
+    const attrPh = cleanHint(
+      selectRoot.getAttribute?.('placeholder')
+      || selectRoot.querySelector?.('input[placeholder]')?.getAttribute?.('placeholder')
+      || '',
+    )
+    if (attrPh) return attrPh
+    const compPh = cleanHint(
+      typeof findComponent === 'function' ? (findComponent(selectRoot, 'ElSelect', true)?.instance?.props?.placeholder || '') : '',
+    )
+    if (compPh) return compPh
+    const ph = selectRoot.querySelector('.el-select__placeholder.is-transparent')
+    return ph ? cleanHint(ph.textContent || '') : ''
+  }
   const item = element.closest?.('.el-form-item')
-  if (!item) return null
+  if (!item) {
+    const popover = element.closest?.('.el-popover,.el-popper')
+    if (popover && !popover.closest?.('[role="dialog"],dialog')) {
+      const aria = cleanHint(element.getAttribute?.('aria-label') || element.closest?.('.el-select,.el-input')?.getAttribute?.('aria-label') || '')
+      if (aria && aria.length <= 40) return aria
+      const ph = cleanHint(element.getAttribute?.('placeholder') || '') || selectPlaceholderText(element)
+      if (ph && ph.length <= 40) return ph
+    }
+    return null
+  }
   const cleanItemLabel = () => String(item.querySelector?.('.el-form-item__label')?.textContent || '')
     .replace(/\s+/g, ' ').replace(/[：:]+$/, '').trim()
   const isEditableRoot = (node) => node.getAttribute?.('contenteditable') === 'true'
@@ -185,14 +231,26 @@ export function readElControlLabel(element) {
       item.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea'),
     ).filter(node =>
       !node.disabled && !node.closest?.('[hidden],[aria-hidden="true"],[style*="display: none"],[style*="display:none"]'))
-    const cleanPh = el => String(el.getAttribute?.('placeholder') || '').replace(/^(?:请输入|请选择)\s*/, '').trim()
+    const cleanPh = el => {
+      const own = cleanHint(el.getAttribute?.('placeholder') || '')
+      return own || selectPlaceholderText(el)
+    }
     const ph = cleanPh(element)
     if (visibleInputs.length >= 2) {
       if (ph && ph.length <= 40 && visibleInputs.filter(n => cleanPh(n) === ph).length === 1) {
         return ph
       }
-    } else if (!cleanItemLabel() && visibleInputs.length === 1 && visibleInputs.includes(element) && ph && ph.length <= 40) {
-      return ph
+    } else if (!cleanItemLabel() && visibleInputs.length === 1 && visibleInputs.includes(element)) {
+      const aria = cleanHint(element.getAttribute?.('aria-label') || element.closest?.('.el-select,.el-input')?.getAttribute?.('aria-label') || '')
+      if (aria && aria.length <= 40) return aria
+      if (ph && ph.length <= 40) return ph
+      const rawProp = String(
+        item.getAttribute?.('prop')
+        || item.getAttribute?.('data-prop')
+        || (typeof findComponent === 'function' ? findComponent(item, 'ElFormItem', true)?.instance?.props?.prop : '')
+        || '',
+      ).trim()
+      if (rawProp && ASCII_PROP_NAME.test(rawProp) && !FORM_SECRET.test(rawProp)) return rawProp
     }
   }
   return null
@@ -290,9 +348,54 @@ export function sameElFormStructure(left, right) {
     Object.hasOwn(right, key) && sameElFormStructure(left[key], right[key]))
 }
 
+/** Read visible tag chip texts inside an Element Plus multi-select (`.el-select`). */
+export function readElMultiSelectTags(element) {
+  if (!(element instanceof Element) || !element.isConnected) return []
+  const selectRoot = element.matches?.('.el-select') ? element : element.closest?.('.el-select')
+  if (!selectRoot) return []
+  const popupId = element.getAttribute?.('aria-controls') || element.getAttribute?.('aria-owns')
+  const popup = popupId && /^[A-Za-z][A-Za-z0-9_:.-]{0,199}$/.test(popupId)
+    ? element.ownerDocument?.querySelector?.(`[id="${popupId}"]`)
+    : null
+  const isMultiple = selectRoot.matches('.el-select--multiple')
+    || Boolean(selectRoot.querySelector('.el-select__tags,.el-tag'))
+    || element.getAttribute?.('aria-multiselectable') === 'true'
+    || popup?.getAttribute?.('aria-multiselectable') === 'true'
+  if (!isMultiple) return []
+  const tags = []
+  const seen = new Set()
+  const chipNodes = selectRoot.querySelectorAll('.el-select__selection .el-tag, .el-select__tags .el-tag, .el-select__selected-item.el-tag, .el-tag')
+  for (const tag of chipNodes) {
+    if (tag.classList?.contains('is-transparent') || tag.closest?.('[hidden],[aria-hidden="true"]')) continue
+    const labelNode = tag.querySelector?.('.el-select__tags-text') ?? tag
+    const clone = labelNode.cloneNode(true)
+    if (clone instanceof Element) {
+      for (const rm of clone.querySelectorAll('.el-tag__close,.el-icon')) rm.remove()
+    }
+    const text = (clone.textContent || '').replace(/\s+/g, ' ').trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    tags.push(text)
+  }
+  return tags
+}
+
 function shownInFormItem(root) {
   const parts = []
-  for (const node of root.querySelectorAll('.el-select__selected-item,.el-radio.is-checked,.el-checkbox.is-checked,.el-tag')) {
+  for (const sel of root.querySelectorAll('.el-select')) {
+    const tags = readElMultiSelectTags(sel)
+    if (tags.length) {
+      parts.push(...tags)
+      continue
+    }
+    for (const node of sel.querySelectorAll('.el-select__selected-item:not(.is-transparent)')) {
+      if (node.closest?.('[hidden],[aria-hidden="true"]') || node.querySelector?.('.el-select__input')) continue
+      const text = (node.textContent || '').replace(/\s+/g, ' ').trim()
+      if (text) parts.push(text)
+    }
+  }
+  for (const node of root.querySelectorAll('.el-radio.is-checked,.el-checkbox.is-checked,.el-tag')) {
+    if (node.closest('.el-select')) continue
     const text = (node.textContent || '').replace(/\s+/g, ' ').trim()
     if (text) parts.push(text)
   }
@@ -390,8 +493,21 @@ export async function restoreElFormModel(element, request, {findComponent, readM
     hadTouchedKey[key] = Object.hasOwn(model, key)
     if (hadTouchedKey[key]) priorTouchedValue[key] = model[key]
   }
+  const cloneFormValue = (val, depth = 0) => {
+    if (depth >= 6 || val === null || typeof val !== 'object') return val
+    if (Array.isArray(val)) return val.map(item => cloneFormValue(item, depth + 1))
+    const proto = Object.getPrototypeOf(val)
+    if (proto === Object.prototype || proto === null) {
+      const copy = {}
+      for (const [k, v] of Object.entries(val)) copy[k] = cloneFormValue(v, depth + 1)
+      return copy
+    }
+    return val
+  }
   try {
-    for (const key of keys) model[key] = values.data[key]
+    for (const key of keys) {
+      model[key] = cloneFormValue(values.data[key])
+    }
     for (const key of unset) model[key] = undefined
     await Promise.resolve()
     if (allowInvalid) {
@@ -412,13 +528,15 @@ export async function restoreElFormModel(element, request, {findComponent, readM
     for (const key of Object.keys(model)) {
       if (FORM_SECRET.test(key) && before.withheld?.length) continue
       if (Object.hasOwn(hadTouchedKey, key)) {
-        if (hadTouchedKey[key]) model[key] = priorTouchedValue[key]
+        if (hadTouchedKey[key]) model[key] = cloneFormValue(priorTouchedValue[key])
         else delete model[key]
       } else if (!Object.hasOwn(before.model, key)) {
         delete model[key]
       }
     }
-    for (const [key, value] of Object.entries(before.model)) model[key] = value
+    for (const [key, value] of Object.entries(before.model)) {
+      model[key] = cloneFormValue(value)
+    }
     await Promise.resolve()
     return false
   }

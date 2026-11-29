@@ -1413,12 +1413,22 @@ class YudaoProceduresBase:
                 for e in s.obs.elements:
                     if (
                         e.ref[1:] not in vis_shown
-                        or e.attrs.get("field_label")
-                        or e.attrs.get("title")
                         or (query_only and e.attrs.get("page_control") != "query")
                     ):
                         continue
-                    hint = str(e.attrs.get("placeholder") or "").strip()
+                    q_field = str(e.attrs.get("query_field") or "").strip()
+                    if q_field and q_field == target_label:
+                        matches.append(e)
+                        continue
+                    stripped_label = re.sub(
+                        r"^(?:请输入|请选择)\s*", "", str(e.attrs.get("field_label") or "")
+                    ).rstrip(":：").strip()
+                    if stripped_label and stripped_label == target_label:
+                        matches.append(e)
+                        continue
+                    if e.attrs.get("field_label") or e.attrs.get("title"):
+                        continue
+                    hint = str(e.attrs.get("aria-label") or e.attrs.get("placeholder") or "").strip()
                     if not hint and e.role in {"combobox", "textbox", "searchbox"}:
                         hint = (str(e.name or "").splitlines() or [""])[0].strip()
                     stripped = re.sub(r"^(?:请输入|请选择)\s*", "", hint).rstrip(":：").strip()

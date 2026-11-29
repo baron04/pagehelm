@@ -435,6 +435,12 @@ async function selectComboboxChoice(
     if (!current() || ownedListbox(element) !== list || !matchesCurrent()) {
       throw new Error('execution_failed: combobox selection was not verified')
     }
+    for (let wait = 0; wait < 4 && visibleElement(popup) && current(); wait++) {
+      await sleep(40)
+    }
+    if (visibleElement(popup) && current()) {
+      try { element.blur() } catch { /* ignore */ }
+    }
     entered.remember(element, redactor)
     return {success: true, message: 'combobox option selected'}
   }
@@ -646,6 +652,12 @@ async function selectComboboxChoice(
       await sleep(50)
       if (!current() || (tree ? ownedTree(element) !== tree : ownedListbox(element) !== list) || !matchesCurrent()) {
         throw new Error('execution_failed: combobox selection was not verified')
+      }
+      for (let wait = 0; wait < 4 && visibleElement(popup) && current(); wait++) {
+        await sleep(40)
+      }
+      if (visibleElement(popup) && current()) {
+        try { element.blur() } catch { /* ignore */ }
       }
       entered.remember(element, redactor)
       return result

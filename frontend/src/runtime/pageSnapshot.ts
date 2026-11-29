@@ -585,6 +585,7 @@ export function describeBrowserState(
     delete item.attrs.form_record_id
     delete item.attrs.form_input_kind
     delete item.attrs.picker_confirm
+    delete item.attrs.picker_row
     delete item.attrs.record_id
     delete item.attrs.record_table
     delete item.attrs.record_values
@@ -628,6 +629,11 @@ export function describeBrowserState(
       } else if (fact?.kind === 'picker_confirm' && element.tagName.toUpperCase() === 'BUTTON' &&
           String(element.getAttribute('type') || '').toLowerCase() !== 'submit') {
         item.attrs.picker_confirm = 'true'
+      } else if (fact?.kind === 'picker_row' && (item.role === 'checkbox' || item.role === 'radio')
+          && element.tagName.toUpperCase() !== 'BUTTON' && element.tagName.toUpperCase() !== 'A'
+          && !element.getAttribute('href')
+          && String(element.getAttribute('type') || '').toLowerCase() !== 'submit') {
+        item.attrs.picker_row = 'true'
       }
     } catch { /* An unavailable application fact grants no control. */ }
   }

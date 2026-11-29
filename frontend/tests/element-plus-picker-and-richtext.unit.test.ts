@@ -5,7 +5,10 @@ import {formControlLabel, registerControlLabelReader} from '../src/runtime/pageM
 import {describeBrowserState} from '../src/runtime/pageSnapshot'
 import {createRedactor} from '../src/runtime/redaction'
 // @ts-expect-error Element Plus integration helper is plain JS
-import {annotateElRequiredControls, isElPickerConfirmButton, readElControlLabel, readElFormModel, withElFormSwitches} from '../src/integrations/element-plus/form.js'
+import {annotateElRequiredControls, isElPickerConfirmButton, readElControlLabel, readElFormModel, readElMultiSelectTags, restoreElFormModel, withElFormSwitches} from '../src/integrations/element-plus/form.js'
+// @ts-expect-error Element Plus table helper is plain JS
+import {annotateElDialogTableSelectionControls} from '../src/integrations/element-plus/table.js'
+import {registerMultiSelectTagsReader} from '../src/runtime/pageModel'
 // @ts-expect-error Yudao page facts helper is plain JS
 import {createPageFacts, readElementPageControl} from '../src/integrations/yudao/page-facts.js'
 // @ts-expect-error Yudao page controller helper is plain JS
@@ -360,5 +363,276 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     expect(out).toContain('[6]<div role=switch aria-checked="false">自动续期 />')
     expect(out).not.toContain('启用')
     expect(out).not.toContain('隐藏开关')
+  })
+
+  it('2.1 exposes unlabeled filter controls via aria-label -> placeholder (.el-select__placeholder) -> prop', () => {
+    document.body.innerHTML = `
+      <form class="el-form el-form--inline">
+        <div class="el-form-item" prop="warehouseId">
+          <div class="el-form-item__label"></div>
+          <div class="el-select">
+            <div class="el-select__wrapper">
+              <input id="sel-ph" role="combobox" />
+              <span class="el-select__placeholder is-transparent">请选择仓库</span>
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item" prop="status">
+          <input id="aria-in" aria-label="请输入单据状态" />
+        </div>
+        <div class="el-form-item" prop="bizCode">
+          <input id="prop-only" />
+        </div>
+      </form>
+      <div class="el-popover">
+        <div class="el-select">
+          <div class="el-select__wrapper">
+            <input id="pop-cb" role="combobox" />
+            <span class="el-select__placeholder is-transparent">请选择审核人</span>
+          </div>
+        </div>
+      </div>`
+    const selPh = document.getElementById('sel-ph') as HTMLInputElement
+    const ariaIn = document.getElementById('aria-in') as HTMLInputElement
+    const propOnly = document.getElementById('prop-only') as HTMLInputElement
+    const popCb = document.getElementById('pop-cb') as HTMLInputElement
+    expect(readElControlLabel(selPh)).toBe('仓库')
+    expect(readElControlLabel(ariaIn)).toBe('单据状态')
+    expect(readElControlLabel(propOnly)).toBe('bizCode')
+    expect(readElControlLabel(popCb)).toBe('审核人')
+  })
+
+  it('2.2 annotates picker dialog el-table rows by row key text and scrubs spoofed picker_row', () => {
+    document.body.innerHTML = `
+      <div role="dialog" class="el-dialog">
+        <div class="el-dialog__header"><span class="el-dialog__title">选择商品</span></div>
+        <div class="el-table">
+          <div class="el-table__header-wrapper"><table><thead><tr><th>选择</th><th>商品名称</th><th>编码</th></tr></thead></table></div>
+          <div class="el-table__body-wrapper"><table><tbody>
+            <tr class="el-table__row">
+              <td><label id="lbl-1" class="el-checkbox is-checked"><input id="chk-1" type="checkbox" checked /></label></td>
+              <td>高精度传感器</td>
+              <td>SKU-9001</td>
+            </tr>
+            <tr class="el-table__row">
+              <td><label id="lbl-2" class="el-radio"><input id="rad-2" type="radio" /></label></td>
+              <td>工业网关</td>
+              <td>SKU-9002</td>
+            </tr>
+          </tbody></table></div>
+        </div>
+        <button id="picker-ok">确 定</button>
+      </div>`
+    const box = {width: 240, height: 32, left: 0, top: 0, right: 240, bottom: 32, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('[role="dialog"], .el-table, .el-table__row, .el-checkbox, .el-radio, button')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box
+    }
+    const chk1 = document.getElementById('chk-1') as HTMLInputElement
+    const lbl1 = document.getElementById('lbl-1') as HTMLLabelElement
+    const lbl2 = document.getElementById('lbl-2') as HTMLLabelElement
+    const selectorMap = new Map<number, {ref: Element | null; tagName: string; isInteractive: boolean; highlightIndex: number}>([
+      [10, {ref: chk1, tagName: 'input', isInteractive: true, highlightIndex: 10}],
+    ])
+    const out = annotateElDialogTableSelectionControls(selectorMap, '[10]<input type=checkbox />', document)
+    expect(selectorMap.get(10)?.ref).toBe(lbl1)
+    expect(out).toContain('[10]<label role=checkbox aria-checked="true" aria-label="选择行：高精度传感器 | SKU-9001" data-picker-row="true">选择行：高精度传感器 | SKU-9001 />')
+    expect(out).toContain('[11]<label role=radio aria-checked="false" aria-label="选择行：工业网关 | SKU-9002" data-picker-row="true">选择行：工业网关 | SKU-9002 />')
+
+    const controller = {
+      selectorMap: {},
+      getBrowserState: async () => ({url: 'http://app.test/', title: 'Test', header: '', content: '', footer: ''}),
+      clickElement: async () => ({success: true}),
+      inputText: async () => ({success: true}),
+      selectOption: async () => ({success: true}),
+      scroll: async () => ({success: true}),
+      dispose: () => {},
+    }
+    const nodes = new Map<number, HTMLElement>([[11, lbl2], [12, document.createElement('input')]])
+    const res = describeBrowserState(
+      {controller, lookup: (_m: unknown, i: number) => nodes.get(i), redactor: createRedactor(), readElementPageControl},
+      {url: 'http://app.test/', title: 'Test', header: '', content: '[11]<label role=radio>选择行：工业网关 | SKU-9002 />\n[12]<input picker_row="true" />', footer: ''},
+      1,
+    )
+    expect(res.observation.elements.find(e => e.ref === 'e11')?.attrs.picker_row).toBe('true')
+    expect(res.observation.elements.find(e => e.ref === 'e12')?.attrs.picker_row).toBeUndefined()
+  })
+
+  it('2.3 isolates master-detail cell labels from main form header duplicate placeholders', () => {
+    document.body.innerHTML = `
+      <form class="el-form">
+        <div class="el-form-item">
+          <span class="el-form-item__label">备注</span>
+          <input id="header-remark" placeholder="请输入备注" />
+        </div>
+        <div class="el-table">
+          <div class="el-table__header-wrapper"><table><thead><tr><th>科目</th><th>备注</th></tr></thead></table></div>
+          <div class="el-table__body-wrapper"><table><tbody>
+            <tr>
+              <td><div class="el-form-item"><input id="row1-sub" placeholder="请选择科目" /></div></td>
+              <td><div class="el-form-item"><input id="row1-remark" placeholder="请输入备注" /></div></td>
+            </tr>
+            <tr>
+              <td><div class="el-form-item"><input id="row2-sub" placeholder="请选择科目" /></div></td>
+              <td><div class="el-form-item"><input id="row2-remark" placeholder="请输入备注" /></div></td>
+            </tr>
+          </tbody></table></div>
+        </div>
+      </form>`
+    const unregister = registerControlLabelReader(document, readElControlLabel)
+    try {
+      expect(formControlLabel(document.getElementById('header-remark'))).toBeNull()
+      expect(formControlLabel(document.getElementById('row1-remark'))).toBe('明细第1行·备注')
+      expect(formControlLabel(document.getElementById('row2-remark'))).toBe('明细第2行·备注')
+    } finally {
+      unregister()
+    }
+  })
+
+  it('2.4 reads el-select multiple tags reliably without .is-transparent placeholder noise and clones arrays on restore', async () => {
+    document.body.innerHTML = `
+      <div role="dialog" id="user-edit" class="el-dialog">
+        <div class="el-dialog__header">编辑</div>
+        <form class="el-form">
+          <div class="el-form-item">
+            <label for="tags-cb" class="el-form-item__label">用户标签</label>
+            <div class="el-select el-select--multiple">
+              <div class="el-select__wrapper">
+                <div class="el-select__selection">
+                  <span class="el-select__selected-item el-tag"><span class="el-select__tags-text">VIP</span><i class="el-tag__close">x</i></span>
+                  <span class="el-select__selected-item el-tag"><span class="el-select__tags-text">高潜</span><i class="el-tag__close">x</i></span>
+                  <div class="el-select__selected-item el-select__input-wrapper"><input id="tags-cb" role="combobox" aria-haspopup="listbox" aria-controls="tags-list" /></div>
+                </div>
+                <span class="el-select__placeholder is-transparent">请选择标签</span>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+      <ul id="tags-list" role="listbox" aria-multiselectable="true"></ul>`
+    const box = {width: 200, height: 32, left: 0, top: 0, right: 200, bottom: 32, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('form.el-form, .el-form-item, .el-select, input')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box
+    }
+    const formEl = document.querySelector('form.el-form') as HTMLElement
+    const itemEl = document.querySelector('.el-form-item') as HTMLElement
+    const cb = document.getElementById('tags-cb') as HTMLInputElement
+    expect(readElMultiSelectTags(cb)).toEqual(['VIP', '高潜'])
+
+    const model = {id: 5, tagIds: [1, 2]}
+    const fakeForm = {
+      props: {model},
+      exposed: {validate: async () => true, clearValidate: () => {}},
+      appContext: {},
+      subTree: {children: [{component: {type: {name: 'ElFormItem'}, props: {prop: 'tagIds', label: '用户标签'}, subTree: {el: itemEl}}}]},
+    }
+    const readModel = (el: HTMLElement) => readElFormModel(el, {findComponent: () => ({instance: fakeForm}), readSource: () => undefined})
+    const read = readModel(formEl)
+    expect(read?.items[0]?.display).toBe('VIP、高潜')
+
+    // Hydrate selected_options onto observation via registered reader without clobbering single-choice selected_option
+    const unregTags = registerMultiSelectTagsReader(document, readElMultiSelectTags)
+    try {
+      const obs = describeBrowserState(
+        {
+          controller: {selectorMap: {}, getBrowserState: async () => ({url: '', title: '', header: '', content: '', footer: ''}), clickElement: async () => ({}), inputText: async () => ({}), selectOption: async () => ({}), scroll: async () => ({}), dispose: () => {}},
+          lookup: () => cb,
+          redactor: createRedactor(),
+        },
+        {url: 'http://app.test/', title: 'Edit', header: '', content: '[0]<input role=combobox aria-haspopup=listbox aria-controls=tags-list />', footer: ''},
+        1,
+      )
+      expect(obs.observation.elements[0]?.attrs.selected_option).toBeUndefined()
+      expect(obs.observation.elements[0]?.attrs.selected_options).toBe('VIP、高潜')
+    } finally {
+      unregTags()
+    }
+
+    const restored = await restoreElFormModel(
+      formEl,
+      {expected: {id: 5, tagIds: [1, 2]}, values: {tagIds: [1, 2, 3]}},
+      {findComponent: () => ({instance: fakeForm}), readModel},
+    )
+    expect(restored).toBe(true)
+    expect(model.tagIds).toEqual([1, 2, 3])
+  })
+
+  it('hydrates dialog picker checkbox/radio form_scope without mocking, shields el-radio-group table row 1, avoids :not(.is-transparent) placeholder drift, isolates nested tables, and omits popover_instance', () => {
+    document.body.innerHTML = `
+      <div role="dialog" id="picker-dlg" class="el-dialog">
+        <div class="el-dialog__header"><span class="el-dialog__title">选择商品</span></div>
+        <div class="el-radio-group" role="radiogroup">
+          <div class="el-table">
+            <div class="el-table__header-wrapper"><table><thead><tr><th>选择</th><th>名称</th></tr></thead></table></div>
+            <div class="el-table__body-wrapper"><table><tbody>
+              <tr class="el-table__row">
+                <td><label id="pr-lbl" class="el-radio"><input id="pr-rad" type="radio" /></label></td>
+                <td>测试商品A</td>
+              </tr>
+            </tbody></table></div>
+          </div>
+        </div>
+        <button id="dlg-ok">确定</button>
+      </div>
+      <div role="region">
+        <input id="region-cb" role="combobox" />
+        <div class="el-form-item" prop="bizType">
+          <label for="sel-selected"></label>
+          <div class="el-select">
+            <div class="el-select__wrapper">
+              <input id="sel-selected" role="combobox" />
+              <span class="el-select__placeholder">已选默认值</span>
+            </div>
+          </div>
+        </div>
+      </div>`
+    const box = {width: 240, height: 32, left: 0, top: 0, right: 240, bottom: 32, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('[role="dialog"], .el-table, .el-table__row, .el-radio, button, input')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box
+    }
+    const prLbl = document.getElementById('pr-lbl') as HTMLElement
+    const regionCb = document.getElementById('region-cb') as HTMLElement
+    const selSelected = document.getElementById('sel-selected') as HTMLElement
+    expect(readElControlLabel(selSelected)).toBe('bizType')
+
+    const unregLabel = registerControlLabelReader(document, readElControlLabel)
+    try {
+      const controller = {
+        selectorMap: {},
+        getBrowserState: async () => ({url: '', title: '', header: '', content: '', footer: ''}),
+        clickElement: async () => ({success: true}),
+        inputText: async () => ({success: true}),
+        selectOption: async () => ({success: true}),
+        scroll: async () => ({success: true}),
+        dispose: () => {},
+      }
+      const nodes = new Map<number, HTMLElement>([[1, prLbl], [2, regionCb]])
+      const res = describeBrowserState(
+        {controller, lookup: (_m: unknown, i: number) => nodes.get(i), redactor: createRedactor(), readElementPageControl},
+        {url: 'http://app.test/', title: 'Picker', header: '', content: '[1]<label role=radio>选择行：测试商品A />\n[2]<input role=combobox />', footer: ''},
+        1,
+      )
+      const radioEl = res.observation.elements.find(e => e.ref === 'e1')
+      expect(radioEl?.role).toBe('radio')
+      expect(radioEl?.attrs.picker_row).toBe('true')
+      expect(radioEl?.attrs.form_scope).toBe('dialog:picker-dlg')
+      expect(radioEl?.attrs.form_instance).toBeTruthy()
+      expect(res.observation.elements.find(e => e.ref === 'e2')?.attrs.form_scope).toBeUndefined()
+    } finally {
+      unregLabel()
+    }
+
+    document.body.innerHTML = `
+      <form class="el-form">
+        <div class="el-table">
+          <div class="el-table__header-wrapper"><table><thead><tr><th>外列</th></tr></thead></table></div>
+          <div class="el-table__body-wrapper"><table><tbody><tr><td>
+            <div class="el-table">
+              <div class="el-table__header-wrapper"><table><thead><tr><th>内列</th></tr></thead></table></div>
+              <div class="el-table__body-wrapper"><table><tbody><tr><td><input id="nested-in" /></td></tr></tbody></table></div>
+            </div>
+          </td></tr></tbody></table></div>
+        </div>
+      </form>`
+    expect(readElControlLabel(document.getElementById('nested-in')!)).toBe('明细第1行·内列')
   })
 })

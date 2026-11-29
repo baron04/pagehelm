@@ -542,6 +542,9 @@ def _today(today: str, time_zone: str) -> str:
     return today or datetime.now(ZoneInfo(time_zone)).date().isoformat()
 
 
+_LINE = re.compile(r"^明细第(\d+)行·(.+)$")
+
+
 def _number(ref: str) -> str:
     return ref[1:] if re.fullmatch(r"e\d+", ref or "") else ref
 
@@ -551,13 +554,13 @@ def _fields(observation) -> dict[str, str]:
     found = {}
     for element in observation.elements:
         label = element.attrs.get("field_label")
-        if not label:
+        if not label or _LINE.match(str(label)):
             continue
         if element.role == "switch":
             state = (element.attrs.get("aria-checked") or element.attrs.get("value") or "").strip().lower()
             value = "开启" if state == "true" else "关闭"
         else:
-            value = element.attrs.get("selected_option") or element.attrs.get("value") or ""
+            value = element.attrs.get("selected_option") or element.attrs.get("selected_options") or element.attrs.get("value") or ""
         found.setdefault(str(label).rstrip(":：").strip(), str(value))
     return found
 
@@ -823,18 +826,15 @@ def _control_name(element) -> str:
     return (element.name.splitlines()[0][:40] if element.name else "") or element.role
 
 
-_LINE = re.compile(r"^明细第(\d+)行·(.+)$")
-
-
 def _lines(observation) -> dict[int, dict[str, str]]:
     """What each control of a form's line table holds, by row and column, as the
     application's page module names them."""
     rows: dict[int, dict[str, str]] = {}
     for element in observation.elements:
-        named = _LINE.match(str(element.attrs.get("title") or ""))
+        named = _LINE.match(str(element.attrs.get("title") or element.attrs.get("field_label") or ""))
         if named:
             rows.setdefault(int(named.group(1)), {})[named.group(2)] = str(
-                element.attrs.get("selected_option") or element.attrs.get("value") or "")
+                element.attrs.get("selected_option") or element.attrs.get("selected_options") or element.attrs.get("value") or "")
     return rows
 
 

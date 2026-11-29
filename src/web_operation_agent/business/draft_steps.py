@@ -31,7 +31,7 @@ class DraftStepPermit:
         if (self.persistence != "transient_until_submit"
                 or self.step not in {
                     "enter_value", "open_entry", "open_choice", "add_line",
-                    "picker_confirm", "toggle_switch",
+                    "picker_confirm", "picker_select", "toggle_switch",
                 }
                 or any(not isinstance(v, str) or not 0 < len(v) <= 200 for v in (self.form, self.instance))
                 or not isinstance(self.values, tuple) or len(self.values) > 12

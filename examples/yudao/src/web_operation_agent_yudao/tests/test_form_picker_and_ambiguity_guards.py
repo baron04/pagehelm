@@ -38,8 +38,8 @@ def _principal():
 
 
 def _ctx():
-    now_ms = int(time.time() * 1000)
-    return OperationContext(_principal(), "s1", "t1", "op1", now_ms - 1000, now_ms + 300_000)
+    p = _principal()
+    return OperationContext(p, "s1", "t1", "op1", p.issued_at, p.expires_at)
 
 
 class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
@@ -246,6 +246,33 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         )
         with self.assertRaises(ActionAdmissionRefused):
             steps.prepare_step(ActionIntent.create("click", {"ref": "e115"}, disabled_obs, ctx), context=ctx, checkpoint=lambda: None)
+
+        # Picker row radio/checkbox selection inside a picker dialog is admitted and verified as picker_select.
+        row_radio = ElementRef("e31", "radio", "选择行：会议室A | 二楼", "label", 1, {
+            "form_scope": "dialog:picker", "form_instance": "p1",
+            "form_mode": "create", "form_record_id": "", "picker_row": "true", "aria-checked": "false",
+        })
+        picker_row_obs = PageObservation(
+            1, 1, "http://app.test/oa/meeting-room-booking", "Booking", [], [row_radio, picker_btn],
+            page_route="/oa/meeting-room-booking", render_state="ready",
+        )
+        sel_intent = ActionIntent.create("click", {"ref": "e31"}, picker_row_obs, ctx)
+        sel_permit = steps.prepare_step(sel_intent, context=ctx, checkpoint=lambda: None)
+        self.assertEqual(sel_permit.step, "picker_select")
+        row_radio_checked = replace(row_radio, epoch=2, attrs={**row_radio.attrs, "aria-checked": "true"})
+        self.assertTrue(steps.verify_step(
+            sel_permit, sel_intent, NS(ok=True),
+            observation=replace(picker_row_obs, epoch=2, elements=[row_radio_checked, replace(picker_btn, epoch=2)]),
+            context=ctx, checkpoint=lambda: None,
+        ))
+        # Multi-select tags show in _fields() via selected_options when selected_option is absent.
+        multi_el = ElementRef("e40", "combobox", "", "input", 1, {
+            "form_scope": "dialog:edit", "field_label": "用户标签", "selected_options": "VIP、高潜",
+        })
+        self.assertEqual(
+            _fields(PageObservation(1, 1, "http://app.test/member/user", "User", [], [multi_el], render_state="ready")),
+            {"用户标签": "VIP、高潜"},
+        )
 
     def test_business_handoff_ready_allows_unscoped_voucher_create_without_search(self):
         voucher_btn = ElementRef("e47", "button", "保存", "button", 1, {})
@@ -656,3 +683,65 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
             )
             self.assertIsNotNone(blocked, msg=f"must remain blocked: req={req!r} target={target!r}")
             self.assertEqual(blocked.error_code, "ambiguous_same_module_target")
+
+    def test_picker_select_hardening_offscreen_confirm_duplicate_label_and_instance_rotation(self):
+        client = NS(
+            read_generation=1,
+            tenant="1",
+            get=lambda path: {"user": {"id": 1, "deptId": 100}} if path == "system/auth/get-permission-info" else None,
+            read_window=lambda _check: nullcontext(),
+        )
+        review = NS(
+            reference="yudao:review",
+            allow_edit_prefill=False,
+            permits=lambda fam, route, ctrl=None: fam in {"fields", "query"},
+            reviewed_control=lambda fam, route, ctrl: True,
+        )
+        steps = NativeDraftSteps(
+            data=NS(_client=client),
+            forms=NS(_evidence=NS(mark=lambda: 1, since=lambda m: ())),
+            review=review,
+        )
+        ctx = _ctx()
+        # 1. Off-screen confirm button absent from before.elements still allows picker_select
+        row_radio = ElementRef("e31", "radio", "选择行：会议室A | 二楼", "label", 1, {
+            "form_scope": "dialog:picker", "form_instance": "p1",
+            "picker_row": "true", "aria-checked": "false",
+        })
+        obs_no_btn = PageObservation(
+            1, 1, "http://app.test/oa/meeting-room-booking", "Booking", [], [row_radio],
+            page_route="/oa/meeting-room-booking", render_state="ready",
+        )
+        sel_intent = ActionIntent.create("click", {"ref": "e31"}, obs_no_btn, ctx)
+        sel_permit = steps.prepare_step(sel_intent, context=ctx, checkpoint=lambda: None)
+        self.assertEqual(sel_permit.step, "picker_select")
+        # 2. form_instance rotation while dialog remains open MUST NOT blindly return True without aria-checked=true
+        other_btn = ElementRef("e32", "button", "清空", "button", 2, {
+            "form_scope": "dialog:picker", "form_instance": "p2",
+        })
+        rotated_obs = replace(
+            obs_no_btn, epoch=2, elements=[replace(row_radio, epoch=2, attrs={**row_radio.attrs, "form_instance": "p2"}), other_btn],
+        )
+        self.assertFalse(steps.verify_step(sel_permit, sel_intent, NS(ok=True), observation=rotated_obs, context=ctx, checkpoint=lambda: None))
+        # 3. Duplicate row label inside same dialog is rejected at prepare_step
+        dup_row = replace(row_radio, ref="e33")
+        with self.assertRaises(ActionAdmissionRefused):
+            steps.prepare_step(
+                ActionIntent.create("click", {"ref": "e31"}, replace(obs_no_btn, elements=[row_radio, dup_row]), ctx),
+                context=ctx, checkpoint=lambda: None,
+            )
+
+    def test_fields_and_lines_split_and_prefixed_field_label_fill_match(self):
+        from web_operation_agent_yudao.executor.page_prompts import _lines
+
+        line_el = ElementRef("e50", "textbox", "", "input", 1, {
+            "form_scope": "dialog:v", "field_label": "明细第1行·备注", "title": "明细第1行·备注", "value": "line1",
+        })
+        master_el = ElementRef("e51", "combobox", "", "input", 1, {
+            "form_scope": "dialog:v", "field_label": "请输入单据状态", "selected_options": "草稿",
+        })
+        obs = PageObservation(
+            1, 1, "http://app.test/fms/voucher", "Voucher", [], [line_el, master_el], render_state="ready",
+        )
+        self.assertEqual(_fields(obs), {"请输入单据状态": "草稿"})
+        self.assertEqual(_lines(obs), {1: {"备注": "line1"}})

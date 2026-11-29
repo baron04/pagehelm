@@ -137,13 +137,15 @@ export function collectElFormLineControls(root = document) {
   const text = element => (element.textContent || '').replace(/\s+/g, ' ').trim()
   const found = []
   for (const table of root.querySelectorAll('.el-form .el-table')) {
-    const heads = [...table.querySelectorAll('.el-table__header-wrapper thead tr:last-child th')].map(text)
-    const rows = [...table.querySelectorAll('.el-table__body-wrapper tbody > tr')]
+    const heads = [...(table.querySelector(':scope > .el-table__inner-wrapper > .el-table__header-wrapper thead tr:last-child, :scope > .el-table__header-wrapper thead tr:last-child'))?.querySelectorAll('th') || []].map(text)
+    const rows = [...table.querySelectorAll('.el-table__body-wrapper tbody > tr')].filter(r => r.closest('.el-table') === table)
     rows.forEach((row, at) => {
       for (const cell of row.children) {
+        if (cell.closest?.('tr') !== row) continue
         const column = cell instanceof HTMLTableCellElement ? heads[cell.cellIndex] : ''
         if (!column) continue
         for (const control of cell.querySelectorAll('input:not([type="hidden"]):not([type="file"]),textarea')) {
+          if (control.closest('.el-table') !== table) continue
           if (control.disabled || control.closest('.is-disabled')) continue
           const wrapper = control.closest('.el-select__wrapper')
           const area = wrapper && cell.contains(wrapper) ? wrapper : control
@@ -273,4 +275,89 @@ export function annotateObservedElTableRows(
     }
   }
   return facts.length ? formatSummary(facts) + '\n' + html : html
+}
+
+/** Annotate picker dialog `.el-table` row selection checkboxes/radios with row key text so
+ * models select rows by business text rather than blind indices. */
+export function annotateElDialogTableSelectionControls(selectorMap, html, root = document) {
+  if (!selectorMap || !root) return html
+  const text = element => (element.textContent || '').replace(/\s+/g, ' ').trim()
+  const safeAttr = value => String(value || '').replace(/[\r\n"<>]/g, ' ').replace(/\s+/g, ' ').trim()
+  const texts = (html || '').split('\n')
+  const posByIndex = new Map()
+  for (let i = 0; i < texts.length; i++) {
+    const m = /^\s*\*?\[(\d+)\]</.exec(texts[i])
+    if (m) posByIndex.set(Number(m[1]), i)
+  }
+  const byRef = new Map()
+  for (const [index, node] of selectorMap) {
+    if (node?.ref) byRef.set(node.ref, index)
+  }
+  let top = Math.max(0, ...selectorMap.keys())
+  const appended = []
+  const dialogs = [...root.querySelectorAll('[role="dialog"],dialog,.el-dialog')].filter(d => isElVisible(d))
+  for (const dialog of dialogs) {
+    if (!dialog.classList.contains('el-dialog') && dialog.querySelector('.el-dialog')) continue
+    for (const table of dialog.querySelectorAll('.el-table')) {
+      if (!isElVisible(table) || table.closest('.el-form')) continue
+      if (table.closest('[role="dialog"],dialog,.el-dialog') !== dialog) continue
+      const headerRow = table.querySelector(':scope > .el-table__inner-wrapper > .el-table__header-wrapper thead tr:last-child, :scope > .el-table__header-wrapper thead tr:last-child')
+      const heads = headerRow ? [...headerRow.querySelectorAll('th')].map(text) : []
+      const rows = [...table.querySelectorAll('.el-table__body-wrapper tbody > tr')]
+        .filter(r => r.closest('.el-table') === table && isElVisible(r)).slice(0, 40)
+      for (const row of rows) {
+        const controls = [...row.querySelectorAll('.el-checkbox, .el-radio')]
+          .filter(c => c.closest('.el-table') === table && isElVisible(c)
+            && !c.classList.contains('is-disabled') && c.getAttribute('aria-disabled') !== 'true')
+        if (controls.length !== 1) continue
+        const wrapper = controls[0]
+        const isRadio = wrapper.classList.contains('el-radio')
+        const input = wrapper.querySelector(isRadio ? 'input[type="radio"]' : 'input[type="checkbox"]')
+        if (input?.disabled) continue
+        const cells = [...row.children].filter(c => c.closest?.('tr') === row)
+        const parts = []
+        for (let i = 0; i < cells.length && parts.length < 5; i++) {
+          const head = heads[i] || ''
+          if (head && SENSITIVE_NAME.test(head)) continue
+          if (cells[i].contains(wrapper)) continue
+          if (cells[i].querySelector('button,input,textarea,select')) continue
+          const val = text(cells[i])
+          if (!val || val.length > 60 || /[\r\n]/.test(val)) continue
+          parts.push(val)
+        }
+        if (!parts.length) continue
+        const summary = safeAttr(parts.join(' | ')).slice(0, 120)
+        if (!summary) continue
+        const role = isRadio ? 'radio' : 'checkbox'
+        const checked = wrapper.classList.contains('is-checked')
+          || wrapper.getAttribute('aria-checked') === 'true'
+          || Boolean(input?.checked)
+        const label = `选择行：${summary}`
+        let matchedIdx = byRef.get(wrapper)
+        if (matchedIdx === undefined && input) matchedIdx = byRef.get(input)
+        if (matchedIdx === undefined) {
+          for (const desc of wrapper.querySelectorAll('*')) {
+            if (byRef.has(desc)) { matchedIdx = byRef.get(desc); break }
+          }
+        }
+        if (matchedIdx !== undefined) {
+          const entry = selectorMap.get(matchedIdx)
+          if (entry) entry.ref = wrapper
+          byRef.set(wrapper, matchedIdx)
+          const pos = posByIndex.get(matchedIdx)
+          if (pos !== undefined) {
+            const prefix = /^(\s*\*?)\[\d+\]</.exec(texts[pos])?.[1] ?? ''
+            texts[pos] = `${prefix}[${matchedIdx}]<label role=${role} aria-checked="${checked}" aria-label="${label}" data-picker-row="true">${label} />`
+          }
+          continue
+        }
+        const index = ++top
+        selectorMap.set(index, {ref: wrapper, tagName: 'label', isInteractive: true, highlightIndex: index})
+        byRef.set(wrapper, index)
+        appended.push(`[${index}]<label role=${role} aria-checked="${checked}" aria-label="${label}" data-picker-row="true">${label} />`)
+      }
+    }
+  }
+  const updated = texts.join('\n')
+  return appended.length ? (updated ? appended.join('\n') + '\n' + updated : appended.join('\n')) : updated
 }

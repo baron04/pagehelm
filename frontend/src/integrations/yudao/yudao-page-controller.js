@@ -4,7 +4,10 @@ import {PageController as GenericPageController, getElementByIndex as controller
 import {findElSelectWrapperForClick, isElSubMenuContainer,
   shouldAvoidSelectInnerInput} from '../element-plus/select.js'
 import {annotateElRangeEndControls} from '../element-plus/date-picker.js'
-import {annotateElRequiredControls, readElControlLabel, withElFormSwitches} from '../element-plus/form.js'
+import {annotateElRequiredControls, readElControlLabel, readElMultiSelectTags, withElFormSwitches} from '../element-plus/form.js'
+import {
+  annotateElDialogTableSelectionControls,
+} from '../element-plus/table.js'
 import {
   isElMonthRangeInput,
   isElRangePickerInput,
@@ -15,6 +18,7 @@ import {
   nativeMonthRangeStep,
   nativeRangeDateCell,
   nativeRangeDateStep,
+  pageComponentForRoot,
   rangePopupDialog,
   withLineControls,
   withTreeQueryControls,
@@ -178,11 +182,13 @@ export class PageController extends GenericPageController {
       const next = withObservedSurfaceDetails(
         withObservedRowColumns(withUserStatusControls(this.selectorMap,
           withTreeQueryControls(this.selectorMap,
-            annotateElRequiredControls(this.selectorMap,
-              withElFormSwitches(this.selectorMap,
-                annotateElRangeEndControls(this.selectorMap,
-                  withLineControls(this.selectorMap, this.simplifiedHTML, lineControls())),
-                document)))), document, this.selectorMap),
+            annotateElDialogTableSelectionControls(this.selectorMap,
+              annotateElRequiredControls(this.selectorMap,
+                withElFormSwitches(this.selectorMap,
+                  annotateElRangeEndControls(this.selectorMap,
+                    withLineControls(this.selectorMap, this.simplifiedHTML, lineControls())),
+                  document)),
+              document))), document, this.selectorMap),
         document,
       )
       this.simplifiedHTML = next
@@ -312,7 +318,10 @@ export function readElementPageControl(element) {
   const record = bindings && boundRecord(element)
   return record ? {kind: 'record', ...record} : ordinaryControl(element)
 }
-export {readElControlLabel as readElementControlLabel}
+export function readElementControlLabel(element) {
+  return readElControlLabel(element, {findComponent: pageComponentForRoot})
+}
+export {readElMultiSelectTags as readElementMultiSelectTags}
 export {readPageBlocker, readPageRecordRoute, readPageRoute, readPageQuery, readPageRead,
   readElementNavigation, readElementFormModel, restoreElementFormModel, readElementRowRecord, openPage} from './page-facts.js'
 export {acceptReadSource, installOverlayOffset, readConfirmBox, pressConfirmButton, readSubmitBusy} from './form-surface.js'

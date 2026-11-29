@@ -556,7 +556,16 @@ class NativeDraftSteps:
             and attrs.get("native_submit") != "true"
             and attrs.get("type") not in {"submit", "image"}
         )
-        if scope.startswith("dialog") and not self.review.allow_edit_prefill and not is_picker_confirm:
+        is_picker_row = (
+            element.role in {"checkbox", "radio"}
+            and element.tag not in {"button", "a"}
+            and not attrs.get("href")
+            and attrs.get("native_submit") != "true"
+            and attrs.get("type") not in {"submit", "image"}
+            and attrs.get("picker_row") == "true"
+            and scope.startswith("dialog")
+        )
+        if scope.startswith("dialog") and not self.review.allow_edit_prefill and not is_picker_confirm and not is_picker_row:
             binding = self._form_binding(before, scope, instance)
             if binding != ("create", ""):
                 raise ActionAdmissionRefused("unreviewed")
@@ -608,6 +617,23 @@ class NativeDraftSteps:
             if (is_picker_confirm
                     and (self.review.permits("fields", route) or self.review.permits("query", route))):
                 step = "picker_confirm"
+            elif (is_picker_row
+                  and element.name.strip()
+                  and (self.review.permits("fields", route) or self.review.permits("query", route))):
+                same_label = [
+                    e for e in before.elements
+                    if e.attrs.get("form_scope") == scope
+                    and e.attrs.get("form_instance") == instance
+                    and e.attrs.get("picker_row") == "true"
+                    and e.role == element.role
+                    and e.name.strip() == element.name.strip()
+                ]
+                if len(same_label) != 1:
+                    raise ActionAdmissionRefused("invalid_target")
+                prepared["label"] = element.name.strip()
+                prepared["row_role"] = element.role
+                prepared["before_checked"] = attrs.get("aria-checked") or ""
+                step = "picker_select"
             elif (element.role == "switch" and self.review.permits("fields", route)
                   and label and not form_control_unavailable(attrs)
                   and not (attrs.get("row_id") or attrs.get("record_id") or attrs.get("record_table"))):
@@ -653,6 +679,18 @@ class NativeDraftSteps:
         if expected["step"] == "picker_confirm":
             return not [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
                         and e.attrs.get("form_instance") == expected["instance"]]
+        if expected["step"] == "picker_select":
+            same_scope = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]]
+            if not same_scope:
+                return True
+            matches = [e for e in same_scope if e.attrs.get("picker_row") == "true"
+                       and e.role == expected["row_role"] and e.name.strip() == expected["label"]]
+            if len(matches) != 1:
+                return False
+            after_checked = matches[0].attrs.get("aria-checked") or ""
+            if expected["row_role"] == "radio":
+                return after_checked == "true"
+            return after_checked in {"true", "false"} and after_checked != expected["before_checked"]
         if "form_binding" in expected and self._form_binding(
                 observation, expected["scope"], expected["instance"]) != expected["form_binding"]:
             return False

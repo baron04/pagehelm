@@ -34,7 +34,7 @@ import {
   type PageQueryReader, type PageRecordRouteReader, type PageRouteReader,
 } from './page'
 import {readPageFormModel} from './pageForm'
-import {registerControlLabelReader, type ElementLookup} from './pageModel'
+import {registerControlLabelReader, registerMultiSelectTagsReader, type ElementLookup} from './pageModel'
 import type {PanelHost, TransportVerdict} from './panelHost'
 import {createRedactor, type Redactor} from './redaction'
 import type {PendingView} from './renderState'
@@ -459,7 +459,7 @@ export class EmbeddedWebRuntime {
     const {controller, lookup, readPageFacets, readFacetCandidates, applyPageFacet,
       readPageRecordRoute, readPageBlocker, readActiveView, readPageRoute, readPageQuery,
       readElementNavigation, readPageRead, readElementPageControl, readElementFormModel,
-      readElementControlLabel, readElementRowRecord, restoreElementFormModel,
+      readElementControlLabel, readElementMultiSelectTags, readElementRowRecord, restoreElementFormModel,
       openPage, acceptReadSource, readConfirmBox: confirmBoxReader, pressConfirmButton: confirmButtonPresser,
       readSubmitBusy: submitBusyReader} = await loadPageController(
       this.config.pageControllerModule, this.panelContainer ? [this.panelContainer] : [])
@@ -481,6 +481,11 @@ export class EmbeddedWebRuntime {
       const stopLabelReader = registerControlLabelReader(document, readElementControlLabel)
       if (!this.stopListening) this.stopListening = []
       this.stopListening.push(stopLabelReader)
+    }
+    if (readElementMultiSelectTags) {
+      const stopTagsReader = registerMultiSelectTagsReader(document, readElementMultiSelectTags)
+      if (!this.stopListening) this.stopListening = []
+      this.stopListening.push(stopTagsReader)
     }
     this.restoreElementFormModel = restoreElementFormModel
     this.readElementRowRecord = readElementRowRecord

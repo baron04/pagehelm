@@ -829,7 +829,7 @@ function currentPageComponent() {
 }
 
 /** Bind a real Element Plus component root to the active page's mounted VNode tree. */
-function pageComponentForRoot(root, name, allowDialog = false) {
+export function pageComponentForRoot(root, name, allowDialog = false) {
   const owner = currentPageComponent()
   if (!owner) return undefined
   let ancestor = owner.parent, appView
@@ -908,7 +908,23 @@ export function readElementRowRecord(element) {
 export function readElementPageControl(element) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return undefined
   if (element.closest('[role="dialog"],dialog')) {
-    return isElPickerConfirmButton(element) ? {kind: 'picker_confirm'} : nativeFormContext(element)
+    if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}
+    const pickerRow = element.closest?.('.el-checkbox, .el-radio')
+    if (pickerRow && !pickerRow.classList.contains('is-disabled') && pickerRow.getAttribute('aria-disabled') !== 'true') {
+      const dialog = pickerRow.closest('[role="dialog"],dialog')
+      const table = pickerRow.closest('.el-table')
+      const tr = pickerRow.closest('.el-table__body-wrapper tbody > tr')
+      if (dialog && table && tr && tr.closest('.el-table') === table && !table.closest('.el-form')) {
+        const title = String(dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '')
+          .replace(/\s+/g, ' ').trim()
+        const hasPickerConfirm = Array.from(dialog.querySelectorAll('button'))
+          .some(btn => btn.closest('[role="dialog"],dialog') === dialog && isElPickerConfirmButton(btn))
+        if (hasPickerConfirm && !/分配|授权|权限|绑定/.test(title)) {
+          return {kind: 'picker_row'}
+        }
+      }
+    }
+    return nativeFormContext(element)
   }
   if (element.closest('.el-picker-panel__footer') && isElPickerConfirmButton(element)) {
     return {kind: 'picker_confirm'}

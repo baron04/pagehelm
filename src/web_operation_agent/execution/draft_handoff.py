@@ -24,7 +24,7 @@ def draft_fields(observation):
 
 
 def field_value(element):
-    return element.attrs.get("selected_option", element.attrs.get("value", ""))
+    return element.attrs.get("selected_option", element.attrs.get("selected_options", element.attrs.get("value", "")))
 
 
 def value_matches(element, value):

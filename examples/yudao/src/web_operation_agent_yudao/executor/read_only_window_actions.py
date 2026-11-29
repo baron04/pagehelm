@@ -32,7 +32,7 @@ class ReadOnlyWindowDraftSteps(NativeDraftSteps):
         element = self._target(intent)
         if element.attrs.get("page_control") == "query":
             return False
-        if intent.action == "click" and element.role not in {"option", "treeitem", "radio"}:
+        if intent.action == "click" and element.role not in {"option", "treeitem", "radio", "checkbox"}:
             return False
         return super().handles(intent)
 
