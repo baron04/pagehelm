@@ -62,7 +62,63 @@ export function annotateElRequiredControls(selectorMap, html) {
     String(el.tagName || '').toUpperCase() !== 'BUTTON' && Boolean(el.closest?.('.el-form-item.is-required')))
 }
 
-/** Return whether an element is a live non-submit confirmation button in a date/time picker or selection sub-dialog. */
+/** Expose `.el-form-item .el-switch` controls omitted or collapsed by inner checkboxes so form prefill sees `role=switch`. */
+export function withElFormSwitches(selectorMap, html, doc = document) {
+  if (!doc || !selectorMap) return html
+  const texts = (html || '').split('\n')
+  const byRef = new Map()
+  for (const [index, node] of selectorMap) {
+    if (node?.ref) byRef.set(node.ref, index)
+  }
+  const posByIndex = new Map()
+  for (let i = 0; i < texts.length; i++) {
+    const m = /^\s*\*?\[(\d+)\]</.exec(texts[i])
+    if (m) posByIndex.set(Number(m[1]), i)
+  }
+  let top = Math.max(0, ...selectorMap.keys())
+  const appended = []
+  for (const sw of doc.querySelectorAll('.el-form-item .el-switch')) {
+    if (!isElVisible(sw) || sw.closest('.el-table')) continue
+    const item = sw.closest('.el-form-item')
+    if (!item || item.querySelectorAll('.el-switch').length !== 1) continue
+    const rawLabel = String(item?.querySelector?.('.el-form-item__label')?.textContent || '')
+      .replace(/\s+/g, ' ').replace(/[：:]+$/, '').trim()
+    if (!rawLabel || rawLabel.length > 80 || /[<>\r\n]/.test(rawLabel)) continue
+    const inner = sw.querySelector('input[type="checkbox"]')
+    const checked = sw.classList.contains('is-checked')
+      || sw.getAttribute('aria-checked') === 'true'
+      || Boolean(inner?.checked)
+    let matchedIndex = byRef.get(sw)
+    if (matchedIndex === undefined && inner) matchedIndex = byRef.get(inner)
+    if (matchedIndex === undefined) {
+      for (const [idx, node] of selectorMap) {
+        if (node?.ref && sw.contains(node.ref)) {
+          matchedIndex = idx
+          break
+        }
+      }
+    }
+    if (matchedIndex !== undefined) {
+      const entry = selectorMap.get(matchedIndex)
+      if (entry) entry.ref = sw
+      byRef.set(sw, matchedIndex)
+      const pos = posByIndex.get(matchedIndex)
+      if (pos !== undefined) {
+        const prefix = /^(\s*\*?)\[\d+\]</.exec(texts[pos])?.[1] ?? ''
+        texts[pos] = `${prefix}[${matchedIndex}]<div role=switch aria-checked="${checked}">${rawLabel} />`
+      }
+      continue
+    }
+    const index = ++top
+    selectorMap.set(index, {ref: sw, tagName: 'div', isInteractive: true, highlightIndex: index})
+    byRef.set(sw, index)
+    appended.push(`[${index}]<div role=switch aria-checked="${checked}">${rawLabel} />`)
+  }
+  const updated = texts.join('\n')
+  return appended.length ? (updated ? updated + '\n' + appended.join('\n') : appended.join('\n')) : updated
+}
+
+/** Return whether an element is a live non-submit confirmation button in a picker, filter popover, or selection sub-dialog. */
 export function isElPickerConfirmButton(element) {
   if (!(element instanceof Element)) return false
   if (String(element.tagName || '').toUpperCase() !== 'BUTTON') return false
@@ -72,16 +128,35 @@ export function isElPickerConfirmButton(element) {
   if (!['确定', '确认', 'OK'].includes(label)) return false
   if (element.closest?.('.el-picker-panel__footer')) return true
   const dialog = element.closest?.('[role="dialog"],.el-dialog')
+  const popover = element.closest?.('.el-popover,.el-popper')
+  if (popover && !dialog && !popover.querySelector?.('form')) {
+    const hasFilterControl = Boolean(popover.querySelector?.('.el-select,.el-input,.el-date-editor'))
+    const hasResetBtn = Array.from(popover.querySelectorAll?.('button') || []).some(btn => {
+      if (btn === element) return false
+      const t = String(btn.textContent || '').replace(/\s+/g, '')
+      return t === '清空' || t === '重置'
+    })
+    if (hasFilterControl && hasResetBtn) return true
+  }
   if (!dialog) return false
   const title = String(
     dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '',
   ).replace(/\s+/g, ' ').trim()
-  return /^选择/.test(title)
-    && Boolean(dialog.querySelector?.('.el-table,.el-tree'))
-    && !dialog.querySelector?.('form.el-form .el-form-item.is-required')
+  if (/分配|授权|权限/.test(title)) return false
+  if (!dialog.querySelector?.('.el-table,.el-tree,.el-transfer')
+      || dialog.querySelector?.('form.el-form .el-form-item.is-required')) return false
+  if (/^选择/.test(title)) return true
+  if (/选择/.test(title)) {
+    const doc = element.ownerDocument
+    const openLayers = doc
+      ? Array.from(doc.querySelectorAll('.el-dialog,.el-drawer,dialog[open]')).filter(isElVisible).length
+      : 0
+    return openLayers >= 2
+  }
+  return false
 }
 
-/** Read an Element Plus form-item fallback label when DOM labels are shared/absent (rich text, switches, multi-input items). */
+/** Read an Element Plus form-item fallback label when DOM labels are shared/absent (rich text, switches, multi-input items, labelless filters). */
 export function readElControlLabel(element) {
   if (!(element instanceof Element)) return null
   const item = element.closest?.('.el-form-item')
@@ -110,12 +185,14 @@ export function readElControlLabel(element) {
       item.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea'),
     ).filter(node =>
       !node.disabled && !node.closest?.('[hidden],[aria-hidden="true"],[style*="display: none"],[style*="display:none"]'))
+    const cleanPh = el => String(el.getAttribute?.('placeholder') || '').replace(/^(?:请输入|请选择)\s*/, '').trim()
+    const ph = cleanPh(element)
     if (visibleInputs.length >= 2) {
-      const cleanPh = el => String(el.getAttribute?.('placeholder') || '').replace(/^(?:请输入|请选择)\s*/, '').trim()
-      const ph = cleanPh(element)
       if (ph && ph.length <= 40 && visibleInputs.filter(n => cleanPh(n) === ph).length === 1) {
         return ph
       }
+    } else if (!cleanItemLabel() && visibleInputs.length === 1 && visibleInputs.includes(element) && ph && ph.length <= 40) {
+      return ph
     }
   }
   return null

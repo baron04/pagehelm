@@ -1735,9 +1735,36 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         and not _QUESTION_PROMPT.search(words_prompt)
                     )
                 )
+                obs_elements = s.obs.elements if s.obs is not None else ()
+                has_open_dialog_form = any(
+                    str(e.attrs.get("form_scope") or "").startswith("dialog")
+                    and e.attrs.get("page_control") != "query"
+                    for e in obs_elements
+                )
+                has_scoped_submit = any(
+                    _business_scope(e.attrs.get("form_scope"))
+                    and e.attrs.get("page_control") != "query"
+                    and e.role == "button"
+                    and plain(e.name) in SUBMIT_WORDS
+                    for e in obs_elements
+                )
+                verified_highlight_handoff = (
+                    bool(turn.get("marked"))
+                    and bool(_WRITE_HANDOFF_DISCLAIMER.search(answer_str))
+                    and (
+                        turn.get("verified_switch_handoff") == turn.get("marked")
+                        or (
+                            not turn.get("draft_form_entries")
+                            and not _business_scope(turn.get("marked_form_scope"))
+                            and not has_open_dialog_form
+                            and not has_scoped_submit
+                        )
+                    )
+                )
                 if (is_save_request
                         and not turn.get("written")
                         and not turn.get("handoff")
+                        and not verified_highlight_handoff
                         and not turn.get("submit_started")
                         and not turn.get("review_completion")
                         and getattr(getattr(self, "procedures", None), "form_fill", None) is None):

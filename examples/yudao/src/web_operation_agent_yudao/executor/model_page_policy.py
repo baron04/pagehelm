@@ -53,7 +53,9 @@ def _unsafe_button(element):
 
 
 def _entry_button(element):
-    return (element.tag == "button" and not _unsafe_button(element)
+    return ((element.tag == "button" or element.role == "menuitem")
+            and not element.attrs.get("navigation_kind")
+            and not _unsafe_button(element)
             and (bool(re.search(r"新增|新建|添加|编辑|修改|详情", element.name))
                  or element.attrs.get("action_icon") in {"ep:plus", "ep:edit"}))
 
@@ -534,6 +536,7 @@ class NativeDraftSteps:
         route = urlsplit(before.url).path
         unavailable = (
             element.attrs.get("disabled") == "true"
+            or (element.role == "menuitem" and element.attrs.get("aria-disabled") == "true")
             if intent.action == "click"
             else form_control_unavailable(element.attrs)
         )

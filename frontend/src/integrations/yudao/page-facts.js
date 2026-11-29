@@ -907,8 +907,12 @@ export function readElementRowRecord(element) {
 /** Local binding facts only; application effect review still owns action authority. */
 export function readElementPageControl(element) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return undefined
-  if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}
-  if (element.closest('[role="dialog"],dialog')) return nativeFormContext(element)
+  if (element.closest('[role="dialog"],dialog')) {
+    return isElPickerConfirmButton(element) ? {kind: 'picker_confirm'} : nativeFormContext(element)
+  }
+  if (element.closest('.el-picker-panel__footer') && isElPickerConfirmButton(element)) {
+    return {kind: 'picker_confirm'}
+  }
   const nodeRoot = element.closest('.el-tree-node[role="treeitem"]')
   const hit = nodeRoot?.querySelector(':scope > .el-tree-node__content')
   if (nodeRoot && (element === nodeRoot || element === hit)) {
@@ -965,38 +969,51 @@ export function readElementPageControl(element) {
   const popover = element.closest('.el-popover')
   if (popover && !popover.closest('[role="dialog"],dialog')) {
     const owner = currentPageComponent()
-    if (!owner) return undefined
-    const itemRoot = element.closest('.el-form-item')
-    const anchorTarget = itemRoot
-      ? pageComponentForRoot(itemRoot, 'ElFormItem', true)
-      : element.matches('button,a,[role="button"]')
-        ? pageComponentForRoot(element, 'ElButton', true)
-        : undefined
     let formInst
-    for (let cur = anchorTarget?.instance?.parent, depth = 0; cur && depth < 24; depth++, cur = cur.parent) {
-      if (cur.appContext !== owner.appContext || !isLiveComponent(cur)) break
-      if ((cur.type?.name || cur.type?.__name) === 'ElForm') {
-        formInst = cur
-        break
+    if (owner) {
+      const itemRoot = element.closest('.el-form-item')
+      const anchorTarget = itemRoot
+        ? pageComponentForRoot(itemRoot, 'ElFormItem', true)
+        : element.matches('button,a,[role="button"]')
+          ? pageComponentForRoot(element, 'ElButton', true)
+          : undefined
+      for (let cur = anchorTarget?.instance?.parent, depth = 0; cur && depth < 24; depth++, cur = cur.parent) {
+        if (cur.appContext !== owner.appContext || !isLiveComponent(cur)) break
+        if ((cur.type?.name || cur.type?.__name) === 'ElForm') {
+          formInst = cur
+          break
+        }
+      }
+      if (!formInst) {
+        const popoverForm = popover.querySelector('form')
+        if (popoverForm) {
+          const candidate = pageComponentForRoot(popoverForm, 'ElForm')?.instance
+          if (candidate && candidate.appContext === owner.appContext && isLiveComponent(candidate)) {
+            formInst = candidate
+          }
+        }
       }
     }
     const formEl = formInst?.subTree?.el
     const formBinding = formEl instanceof HTMLElement ? pageComponentForRoot(formEl, 'ElForm') : undefined
     const model = formBinding?.instance?.props?.model
-    if (!formBinding || formBinding.owned.length !== 1 || formBinding.owned[0] !== formInst ||
-        !model || typeof model !== 'object' || !Number.isSafeInteger(model.pageNo) ||
-        model.pageNo < 1 || !Number.isSafeInteger(model.pageSize) || model.pageSize < 1) {
-      return undefined
+    if (formBinding && formBinding.owned.length === 1 && formBinding.owned[0] === formInst &&
+        model && typeof model === 'object' && Number.isSafeInteger(model.pageNo) &&
+        model.pageNo >= 1 && Number.isSafeInteger(model.pageSize) && model.pageSize >= 1) {
+      const itemRoot = element.closest('.el-form-item')
+      const anchorTarget = itemRoot && pageComponentForRoot(itemRoot, 'ElFormItem', true)
+      const item = itemRoot && anchorTarget?.instance
+      const field = item?.props?.prop
+      const value = typeof field === 'string' ? model[field] : undefined
+      const choice = element.closest('.el-select') &&
+        (typeof value === 'boolean' || Number.isSafeInteger(value) && value >= 0 ||
+          typeof value === 'string' && /^(?:[0-9]{1,20}|true|false)$/.test(value))
+      return {kind: 'query', ...(typeof field === 'string' ? {field} : {}),
+        ...(choice ? {queryValue: String(value)} : {})}
     }
-    const item = itemRoot && anchorTarget?.instance
-    const field = item?.props?.prop
-    const value = typeof field === 'string' ? model[field] : undefined
-    const choice = element.closest('.el-select') &&
-      (typeof value === 'boolean' || Number.isSafeInteger(value) && value >= 0 ||
-        typeof value === 'string' && /^(?:[0-9]{1,20}|true|false)$/.test(value))
-    return {kind: 'query', ...(typeof field === 'string' ? {field} : {}),
-      ...(choice ? {queryValue: String(value)} : {})}
+    return isElPickerConfirmButton(element) ? {kind: 'picker_confirm'} : undefined
   }
+  if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}
   return readElPaginationControl(element, pageComponentForRoot)
 }
 

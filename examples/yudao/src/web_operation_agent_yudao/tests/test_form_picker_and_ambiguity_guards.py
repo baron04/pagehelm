@@ -14,10 +14,10 @@ from web_operation_agent.state.identity import OperationContext, PrincipalContex
 
 from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
 from web_operation_agent_yudao.executor.method_fenced_actions import _write_control
-from web_operation_agent_yudao.executor.model_page_policy import NativeDraftSteps
+from web_operation_agent_yudao.executor.model_page_policy import NativeDraftSteps, _entry_button
 from web_operation_agent_yudao.executor.page_module_context import resolve_prompt_module_clues
-from web_operation_agent_yudao.executor.page_prompts import _business_handoff_ready
-from web_operation_agent_yudao.executor.procedures import _unrequested_draft_fields
+from web_operation_agent_yudao.executor.page_prompts import _business_handoff_ready, _control_kind, _fields
+from web_operation_agent_yudao.executor.procedures import YudaoProceduresBase, _unrequested_draft_fields
 from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
 from web_operation_agent_yudao.writes.live_forms import LiveFormPort, LiveRequest
 
@@ -238,6 +238,15 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
                 checkpoint=lambda: None,
             )
 
+        # Disabled menuitem must be rejected by NativeDraftSteps.prepare_step.
+        disabled_menu = ElementRef("e115", "menuitem", "编辑", "li", 1, {"aria-disabled": "true"})
+        disabled_obs = PageObservation(
+            1, 1, "http://app.test/oa/schedule/list", "Schedule", [], [disabled_menu],
+            page_route="/oa/schedule/list", render_state="ready",
+        )
+        with self.assertRaises(ActionAdmissionRefused):
+            steps.prepare_step(ActionIntent.create("click", {"ref": "e115"}, disabled_obs, ctx), context=ctx, checkpoint=lambda: None)
+
     def test_business_handoff_ready_allows_unscoped_voucher_create_without_search(self):
         voucher_btn = ElementRef("e47", "button", "保存", "button", 1, {})
         voucher_obs = PageObservation(
@@ -299,3 +308,126 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         self.assertEqual(res.state, "needs_input")
         self.assertEqual(res.error_code, "ambiguous_same_module_target")
         self.assertEqual(len(res.input_options), 2)
+
+    def test_menuitem_entry_button_and_switch_prompt_formatting(self):
+        menu_edit = ElementRef("e113", "menuitem", "编辑", "li", 1, {})
+        menu_delete = ElementRef("e114", "menuitem", "删除", "li", 1, {})
+        nav_edit = ElementRef("e116", "menuitem", "编辑配置", "li", 1, {"navigation_kind": "page"})
+        self.assertTrue(_entry_button(menu_edit))
+        self.assertFalse(_entry_button(menu_delete))
+        self.assertFalse(_entry_button(nav_edit))
+
+        query_confirm = ElementRef("e91", "button", "确认", "button", 1, {"page_control": "query"})
+        query_export = ElementRef("e93", "button", "导出", "button", 1, {"page_control": "query"})
+        submit_confirm = ElementRef("e92", "button", "确认", "button", 1, {})
+        self.assertFalse(_write_control(query_confirm))
+        self.assertTrue(_write_control(query_export))
+        self.assertTrue(_write_control(submit_confirm))
+
+        sw_off = ElementRef("e19", "switch", "日程提醒", "div", 1, {"field_label": "日程提醒", "aria-checked": "false"})
+        sw_on = replace(sw_off, attrs={"field_label": "日程提醒", "aria-checked": "true"})
+        self.assertEqual(_control_kind(sw_off), "〔开关：关闭〕")
+        self.assertEqual(_control_kind(sw_on), "〔开关：开启〕")
+        obs = PageObservation(1, 1, "http://app.test/oa/schedule/list", "Sched", [], [sw_off], page_route="/oa/schedule/list", render_state="ready")
+        self.assertEqual(_fields(obs), {"日程提醒": "关闭"})
+
+    def test_highlight_returns_marked_and_unscoped_voucher_passes_delivery_disclaimer(self):
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        submit_btn = ElementRef("e109", "button", "保存", "button", 1, {})
+        obs = PageObservation(
+            1, 1, "http://app.test/fms/voucher/create", "Create Voucher", [],
+            [ElementRef("e55", "textbox", "", "input", 1, {"value": "2026-09-25"}), submit_btn],
+            page_route="/fms/voucher/create", render_state="ready", page_read=None,
+        )
+        procs = object.__new__(YudaoProceduresBase)
+        procs.knowledge = NS()
+        procs.goal_port = NS()
+        procs._ctx = lambda: NS(current_request="录入一张收字凭证", executor_turn={}, turn_tables=None, explicit_sort=False)
+        procs._element = lambda st, idx: next((e for e in st.obs.elements if e.ref == f"e{idx}"), None)
+        procs._pre_handoff_refusal = lambda st, pt, el, request_text="": None
+        procs._list_handoff_target = lambda st, el, req: False
+        procs._detail_handoff_target = lambda st, req: False
+        procs._act = lambda st, action, args: None
+        s = NS(obs=obs, audit=lambda *a, **k: None)
+        turn = {}
+        res = procs._tool(s, "highlight", {"index": 109}, turn)
+        self.assertEqual(res.marked, "保存")
+        self.assertEqual(turn.get("marked"), "保存")
+        self.assertEqual(turn.get("marked_form_scope"), "")
+
+        loop = object.__new__(YudaoTurnExecutor)
+        loop.turn_context = NS(
+            turn_tables=None,
+            explicit_sort=False,
+            prefix_limit=None,
+            ordinal_binding=None,
+            current_request="新增一张收字凭证",
+            write_intent=WriteIntent("save", "submit"),
+        )
+        loop.knowledge = NS(handoffs=None)
+        loop.procedures = NS(form_fill=None)
+        loop.config = NS(disabled_actions=frozenset())
+        ledger = NS(append=lambda *a, **k: None)
+        msg_state = NS(obs=obs, message=NS(text="新增一张收字凭证"), ledger=ledger)
+        args = {"status": "done", "answer": "已填入并标出「保存」按钮（尚未提交），请确认后提交。"}
+        self.assertEqual(loop._finish_feedback(msg_state, turn, args), "")
+
+        # Scoped save dialog highlighted directly via bare highlight must be rejected by delivery_write_unverified.
+        scoped_btn = ElementRef("e20", "button", "确定", "button", 1, {"form_scope": "dialog:save", "form_instance": "i1"})
+        scoped_obs = PageObservation(
+            1, 1, "http://app.test/system/notice", "Notice", [], [scoped_btn],
+            page_route="/system/notice", render_state="ready", page_read=None,
+        )
+        scoped_fb = loop._finish_feedback(
+            NS(obs=scoped_obs, message=NS(text="修改公告内容"), ledger=ledger),
+            {"marked": "确定", "marked_form_scope": "dialog:save"},
+            {"status": "done", "answer": "已修改并标出「确定」按钮（尚未提交）。"},
+        )
+        self.assertIsNotNone(scoped_fb)
+        self.assertEqual(scoped_fb.code, "delivery_write_unverified")
+
+        # Verified switch-only dialog handoff with verified_switch_handoff must pass.
+        self.assertEqual(loop._finish_feedback(
+            NS(obs=scoped_obs, message=NS(text="修改日程提醒开关"), ledger=ledger),
+            {"marked": "确定", "verified_switch_handoff": "确定"},
+            {"status": "done", "answer": "已切换开关并标出「确定」按钮（尚未提交）。"},
+        ), "")
+
+    def test_highlight_upgrades_scoped_form_fill_to_handoff_draft(self):
+        from unittest.mock import patch
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+
+        submit_btn = ElementRef("e20", "button", "保存", "button", 1, {
+            "form_scope": "dialog:edit", "form_instance": "i1", "form_lifetime": "lt1",
+        })
+        obs = PageObservation(
+            1, 1, "http://app.test/hrm/recruit/post", "Post", [],
+            [
+                ElementRef("e10", "textbox", "", "input", 1, {
+                    "form_scope": "dialog:edit", "form_instance": "i1", "field_label": "职位名称", "value": "计划专员",
+                }),
+                submit_btn,
+            ],
+            page_route="/hrm/recruit/post", render_state="ready", page_read=None,
+        )
+        procs = object.__new__(YudaoProceduresBase)
+        procs.knowledge = NS()
+        procs.goal_port = NS(data=NS())
+        procs._ctx = lambda: NS(current_request="发布职位", executor_turn={}, turn_tables=None, explicit_sort=False)
+        procs._element = lambda st, idx: next((e for e in st.obs.elements if e.ref == f"e{idx}"), None)
+        procs._pre_handoff_refusal = lambda st, pt, el, request_text="": None
+        procs.form_fill = {
+            "before": obs,
+            "expected": [(("dialog:edit", "i1", "label", "职位名称"), "计划专员")],
+        }
+        s = NS(obs=obs, audit=lambda *a, **k: None)
+        turn = {}
+        with patch("web_operation_agent_yudao.writes.draft_readback.product_price_readback", return_value=procs.form_fill["expected"]) as mock_readback, \
+             patch("web_operation_agent_yudao.executor.procedures.handoff_draft") as mock_handoff:
+            mock_handoff.return_value = LoopToolResult("ok", kind="page", state="completed", marked="保存")
+            res = procs._tool(s, "highlight", {"index": 20}, turn)
+            self.assertTrue(mock_readback.called)
+            self.assertTrue(mock_handoff.called)
+            self.assertEqual(res.marked, "保存")
+            self.assertEqual(turn.get("marked"), "保存")

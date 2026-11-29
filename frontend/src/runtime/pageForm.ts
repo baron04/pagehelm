@@ -569,6 +569,12 @@ async function selectComboboxChoice(
       }
       if (indexes.length === 0) {
         if (attempt === 8) break
+        if (attempt === 0 && hitArea instanceof HTMLElement && hitArea.isConnected &&
+            typeof hitArea.scrollIntoView === 'function') {
+          try { hitArea.scrollIntoView({block: 'center', inline: 'nearest'}) } catch { /* fall back to scoped scroll */ }
+          await sleep(60)
+          continue
+        }
         // Reuse PageController's scoped scroll. Anchor it to an indexed option in
         // this owned menu; never scroll an unrelated popup or choose an old index.
         const anchors = indexed.filter(i => {

@@ -223,7 +223,7 @@ def _table_tool_schemas(review, *, include_domain_switch: bool = True):
 
 SYSTEM_PAGE = """2. 页面操作用 search_menu / goto（有详情地址直接 goto，无详情定位唯一列表行，不用编辑代替查看）。
 - 只按最新观察序号操作（页面变化后旧序号失效），隐藏控件先 scroll。下拉用 select 或 fill_fields；筛选用 fill_fields+then_click，分页填“页码/每页条数”，树节点直接 click。只到列表不证明指定详情完成。
-- 无写工具的办理请求精确定位记录后 highlight 归属按钮并说明尚未点击；无法确认归属才 cannot。
+- 无写工具的办理请求精确定位记录后 highlight 归属按钮并说明尚未点击；无法确认归属才 cannot。用户仅要求查询、核对或打开页面/详情页查看时，展示完核实信息直接结束，不要主动追问是否执行审批、同意、拒绝、修改等未请求操作。
 """
 SYSTEM_FORM = """3. 页面表单只预填不代点提交。新建草稿的名称是待填值，已有修改才定位原记录；有详情先从详情进编辑，缺入口不等于无权限。
 - goto(open=入口) 后按观察用 fill_fields 填齐用户明确给出的字段（未要求字段保原值，明细用 add_lines，不编单价/税率；一个具体值也未给则 need_input）。只有当表单当前值中明确标有「(必填)=(空)」且用户未提供该字段值，或状态变更词（如“停用/关闭”）对应多个非正常状态选项（如维修中/不可用）而用户未指明具体目标状态时，禁止猜测或带 then_highlight 交接，须先用 finish(status="need_input", options=[...]) 问清后再填；未标「(必填)」的选填字段留空即可，不要为此追问；确认齐全后最后一批带 then_highlight 标出提交按钮交由用户点击。
@@ -553,7 +553,11 @@ def _fields(observation) -> dict[str, str]:
         label = element.attrs.get("field_label")
         if not label:
             continue
-        value = element.attrs.get("selected_option") or element.attrs.get("value") or ""
+        if element.role == "switch":
+            state = (element.attrs.get("aria-checked") or element.attrs.get("value") or "").strip().lower()
+            value = "开启" if state == "true" else "关闭"
+        else:
+            value = element.attrs.get("selected_option") or element.attrs.get("value") or ""
         found.setdefault(str(label).rstrip(":：").strip(), str(value))
     return found
 
@@ -749,6 +753,9 @@ def _control_kind(element) -> str:
         return "〔日期〕" if element.attrs.get("aria-haspopup") == "dialog" else "〔下拉〕"
     if element.role == "radiogroup":
         return "〔单选〕"
+    if element.role == "switch":
+        state = (element.attrs.get("aria-checked") or element.attrs.get("value") or "").strip().lower()
+        return f"〔开关：{'开启' if state == 'true' else '关闭'}〕"
     return ""
 
 

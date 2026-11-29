@@ -4,7 +4,7 @@ import {PageController as GenericPageController, getElementByIndex as controller
 import {findElSelectWrapperForClick, isElSubMenuContainer,
   shouldAvoidSelectInnerInput} from '../element-plus/select.js'
 import {annotateElRangeEndControls} from '../element-plus/date-picker.js'
-import {annotateElRequiredControls, readElControlLabel} from '../element-plus/form.js'
+import {annotateElRequiredControls, readElControlLabel, withElFormSwitches} from '../element-plus/form.js'
 import {
   isElMonthRangeInput,
   isElRangePickerInput,
@@ -179,8 +179,10 @@ export class PageController extends GenericPageController {
         withObservedRowColumns(withUserStatusControls(this.selectorMap,
           withTreeQueryControls(this.selectorMap,
             annotateElRequiredControls(this.selectorMap,
-              annotateElRangeEndControls(this.selectorMap,
-                withLineControls(this.selectorMap, this.simplifiedHTML, lineControls()))))), document, this.selectorMap),
+              withElFormSwitches(this.selectorMap,
+                annotateElRangeEndControls(this.selectorMap,
+                  withLineControls(this.selectorMap, this.simplifiedHTML, lineControls())),
+                document)))), document, this.selectorMap),
         document,
       )
       this.simplifiedHTML = next

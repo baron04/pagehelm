@@ -1152,6 +1152,27 @@ class YudaoProceduresBase:
                 guard_refusal = self._pre_handoff_refusal(s, policy_turn, element, request_text=ctx.current_request)
                 if guard_refusal is not None:
                     return guard_refusal
+                form_fill = getattr(self, "form_fill", None)
+                expected_fill = form_fill.get("expected") if isinstance(form_fill, dict) else None
+                if (expected_fill
+                        and element.attrs.get("picker_confirm") != "true"
+                        and expected_fill[0][0][0] == element.attrs.get("form_scope")):
+                    from ..writes.draft_readback import product_price_readback
+                    expected_fill = product_price_readback(s, form_fill["before"], expected_fill, self.goal_port.data)
+                    result = handoff_draft(
+                        s,
+                        form_fill["before"],
+                        expected_fill,
+                        element.name.strip(),
+                        blocked=policy_turn.get("unrestorable_forms"),
+                    )
+                    if result.marked:
+                        turn["marked"] = result.marked
+                        handoff_facts = build_handoff_facts(policy_turn or turn, s.obs)
+                        if handoff_facts is not None:
+                            turn["handoff_facts"] = handoff_facts
+                            policy_turn["handoff_facts"] = handoff_facts
+                    return result
             request = ctx.current_request
             needs_target = _record_handoff_control(element)
             detail_target = (self._detail_handoff_target(s, request)
@@ -1167,12 +1188,15 @@ class YudaoProceduresBase:
             failed = self._act(s, "highlight", {"ref": element.ref, "epoch": s.obs.epoch})
             if not failed:
                 turn["marked"] = element.name.splitlines()[0][:60] if element.name else "(控件)"
+                turn["marked_form_scope"] = str(element.attrs.get("form_scope") or "")
+                turn.pop("verified_switch_handoff", None)
                 s.audit("page_handoff_ready", observation_epoch=s.obs.epoch,
                                 submitted=False, persisted=False)
             text = "已标出：" + turn["marked"]
         else:
             return LoopToolResult("当前应用没有提供这个工具。", state="unavailable")
         return failed or LoopToolResult(text, kind="page", dispatch="acknowledged",
+                                       marked=turn.get("marked", "") if name == "highlight" else "",
                                        review_completion=review_completion)
 
     def _paging(self, s, control: str, label: str, value: str) -> LoopToolResult:
@@ -1583,6 +1607,8 @@ class YudaoProceduresBase:
                 if not failed:
                     marked_lbl = btn.name.splitlines()[0][:60] if btn.name else "(控件)"
                     turn["marked"] = marked_lbl
+                    turn["verified_switch_handoff"] = marked_lbl
+                    turn.pop("marked_form_scope", None)
                     s.audit("page_handoff_ready", observation_epoch=s.obs.epoch, submitted=False, persisted=False)
                     handoff_facts = build_handoff_facts(policy_turn or turn, s.obs)
                     if handoff_facts is not None:

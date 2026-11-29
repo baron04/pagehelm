@@ -5,7 +5,7 @@ import {formControlLabel, registerControlLabelReader} from '../src/runtime/pageM
 import {describeBrowserState} from '../src/runtime/pageSnapshot'
 import {createRedactor} from '../src/runtime/redaction'
 // @ts-expect-error Element Plus integration helper is plain JS
-import {isElPickerConfirmButton, readElControlLabel, readElFormModel} from '../src/integrations/element-plus/form.js'
+import {annotateElRequiredControls, isElPickerConfirmButton, readElControlLabel, readElFormModel, withElFormSwitches} from '../src/integrations/element-plus/form.js'
 // @ts-expect-error Yudao page facts helper is plain JS
 import {createPageFacts, readElementPageControl} from '../src/integrations/yudao/page-facts.js'
 // @ts-expect-error Yudao page controller helper is plain JS
@@ -34,6 +34,10 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
             <input placeholder="最高薪资" />
           </div>
         </div>
+        <div class="el-form-item">
+          <span class="el-form-item__label"></span>
+          <input id="labelless-filter" placeholder="请选择流程状态" />
+        </div>
         <label for="std-in">标准字段</label>
         <input id="std-in" />
       </form>`
@@ -43,12 +47,14 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     const sw = document.querySelector('[role="switch"]') as HTMLInputElement
     const minSal = document.querySelector('input[placeholder="最低薪资"]') as HTMLInputElement
     const maxSal = document.querySelector('input[placeholder="最高薪资"]') as HTMLInputElement
+    const labellessFilter = document.getElementById('labelless-filter') as HTMLInputElement
     const stdIn = document.getElementById('std-in') as HTMLInputElement
 
     expect(formControlLabel(stdIn)).toBe('标准字段')
     expect(formControlLabel(editor)).toBeNull()
     expect(formControlLabel(sw)).toBeNull()
     expect(formControlLabel(minSal)).toBeNull()
+    expect(formControlLabel(labellessFilter)).toBeNull()
 
     const unregister = registerControlLabelReader(document, readElControlLabel)
     try {
@@ -58,13 +64,14 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
       expect(formControlLabel(sw)).toBe('日程提醒')
       expect(formControlLabel(minSal)).toBe('最低薪资')
       expect(formControlLabel(maxSal)).toBe('最高薪资')
+      expect(formControlLabel(labellessFilter)).toBe('流程状态')
     } finally {
       unregister()
     }
     expect(formControlLabel(editor)).toBeNull()
   })
 
-  it('derives picker_confirm only from live non-submit DOM elements and scrubs spoofed HTML attributes', () => {
+  it('derives picker_confirm only from live non-submit DOM elements, nested pickers, filter popovers, and scrubs spoofed HTML attributes', () => {
     document.body.innerHTML = `
       <div class="el-picker-panel__footer"><button id="picker-ok">确认</button></div>
       <div role="dialog" class="el-dialog">
@@ -72,18 +79,56 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
         <div class="el-table"></div>
         <button id="sel-ok">确 定</button>
       </div>
+      <div role="dialog" class="el-dialog" id="nested-host">
+        <div class="el-dialog__header"><span class="el-dialog__title">新增</span></div>
+      </div>
+      <div role="dialog" class="el-dialog" id="nested-user-sel">
+        <div class="el-dialog__header"><span class="el-dialog__title">人员选择</span></div>
+        <div class="el-table"></div>
+        <button id="nested-user-ok">确 定</button>
+      </div>
+      <div role="dialog" class="el-dialog" id="assign-role">
+        <div class="el-dialog__header"><span class="el-dialog__title">选择并分配权限</span></div>
+        <div class="el-tree"></div>
+        <button id="assign-ok">确 定</button>
+      </div>
+      <div class="el-popover">
+        <div class="el-select"></div>
+        <button id="pop-reset">清空</button>
+        <button id="pop-ok">确认</button>
+      </div>
+      <div class="el-popover" id="form-popover">
+        <form class="el-form">
+          <div class="el-select"></div>
+          <button id="pop-form-reset">清空</button>
+          <button id="pop-form-ok">确认</button>
+        </form>
+      </div>
+      <div role="dialog" class="el-popper" id="fake-popper-dialog">popper</div>
       <div role="dialog" class="el-dialog">
         <div class="el-dialog__header"><span class="el-dialog__title">新增</span></div>
         <form class="el-form"><div class="el-form-item is-required"><input /></div></form>
         <button id="form-ok" type="submit">确 定</button>
       </div>`
 
+    const box = {width: 200, height: 100, left: 0, top: 0, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('[role="dialog"]')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box
+    }
     const pickerOk = document.getElementById('picker-ok')!
     const selOk = document.getElementById('sel-ok')!
+    const nestedUserOk = document.getElementById('nested-user-ok')!
+    const assignOk = document.getElementById('assign-ok')!
+    const popOk = document.getElementById('pop-ok')!
+    const popFormOk = document.getElementById('pop-form-ok')!
     const formOk = document.getElementById('form-ok')!
 
     expect(isElPickerConfirmButton(pickerOk)).toBe(true)
     expect(isElPickerConfirmButton(selOk)).toBe(true)
+    expect(isElPickerConfirmButton(nestedUserOk)).toBe(true)
+    expect(isElPickerConfirmButton(popOk)).toBe(true)
+    expect(isElPickerConfirmButton(popFormOk)).toBe(false)
+    expect(isElPickerConfirmButton(assignOk)).toBe(false)
     expect(isElPickerConfirmButton(formOk)).toBe(false)
 
     const nodes = new Map<number, HTMLElement>([[1, pickerOk], [2, selOk], [3, formOk]])
@@ -118,6 +163,13 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     expect(e2?.attrs.picker_confirm).toBe('true')
     // Spoofed picker_confirm on form submit button is stripped by pageSnapshot
     expect(e3?.attrs.picker_confirm).toBeUndefined()
+
+    // With only the selection .el-dialog open plus a popper carrying role="dialog", openLayers must remain 1.
+    selOk.closest('.el-dialog')!.remove()
+    document.getElementById('nested-host')!.remove()
+    document.getElementById('assign-role')!.remove()
+    document.getElementById('form-ok')!.closest('.el-dialog')!.remove()
+    expect(isElPickerConfirmButton(nestedUserOk)).toBe(false)
   })
 
   it('verifies contenteditable fields in verifyFormFields for both direct ref and scrolled no-ref paths', () => {
@@ -274,5 +326,39 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     ;(appEl as HTMLElement & {__vue_app__?: unknown}).__vue_app__ = app
     const facts = createPageFacts({appEl})
     expect(facts.readPageRoute()).toBe('/erp/purchase/order')
+  })
+
+  it('surfaces omitted visible .el-form-item .el-switch controls via withElFormSwitches while preserving aria-required and skipping table/hidden switches', () => {
+    document.body.innerHTML = `
+      <form class="el-form">
+        <div class="el-form-item is-required">
+          <label class="el-form-item__label">日程提醒</label>
+          <div id="sw1" class="el-switch is-checked"><input type="checkbox" checked /><span id="sw1-core" class="el-switch__core"></span></div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">自动续期</label>
+          <div id="sw2" class="el-switch"><input type="checkbox" /></div>
+        </div>
+        <div class="el-form-item">
+          <label class="el-form-item__label">隐藏开关</label>
+          <div id="sw-hidden" class="el-switch" style="display: none"><input type="checkbox" /></div>
+        </div>
+        <table class="el-table"><tbody><tr><td>
+          <div class="el-form-item"><span class="el-form-item__label">启用</span><div id="tbl-sw" class="el-switch"></div></div>
+        </td></tr></tbody></table>
+      </form>`
+    const box = {width: 80, height: 24, left: 0, top: 0, right: 80, bottom: 24, x: 0, y: 0, toJSON: () => ({})}
+    for (const id of ['sw1', 'sw2', 'tbl-sw']) {
+      ;(document.getElementById(id) as HTMLElement).getBoundingClientRect = () => box
+    }
+    const selectorMap = new Map<number, {ref: Element | null; tagName: string; isInteractive: boolean; highlightIndex: number}>([
+      [5, {ref: document.getElementById('sw1-core'), tagName: 'span', isInteractive: true, highlightIndex: 5}],
+    ])
+    const out = annotateElRequiredControls(selectorMap, withElFormSwitches(selectorMap, '*[5]<span />', document))
+    expect(selectorMap.get(5)?.ref).toBe(document.getElementById('sw1'))
+    expect(out).toContain('*[5]<div role=switch aria-checked="true" aria-required="true">日程提醒 />')
+    expect(out).toContain('[6]<div role=switch aria-checked="false">自动续期 />')
+    expect(out).not.toContain('启用')
+    expect(out).not.toContain('隐藏开关')
   })
 })
