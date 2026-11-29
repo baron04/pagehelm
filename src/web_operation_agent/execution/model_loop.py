@@ -38,6 +38,37 @@ def _normalize_compiled_inputs(op_name: str, raw: object) -> object:
     if op_name == "create_record":
         return normalize_create_arguments(raw)
     return raw
+
+
+def _selective_thinking_config() -> tuple[bool, int, str, int]:
+    """Read opt-in server policy bounds for selective lightweight thinking."""
+    enabled = str(os.environ.get("WOA_SELECTIVE_THINKING") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    try:
+        max_calls = int(str(os.environ.get("WOA_SELECTIVE_THINKING_MAX_CALLS") or "2").strip())
+    except ValueError:
+        max_calls = 2
+    max_calls = max(0, min(4, max_calls))
+    raw_effort = str(os.environ.get("WOA_SELECTIVE_THINKING_EFFORT") or "low").strip().lower()
+    effort = raw_effort if raw_effort in {"low", "medium", "high"} else "low"
+    try:
+        max_tokens = int(str(os.environ.get("WOA_SELECTIVE_THINKING_MAX_TOKENS") or "2048").strip())
+    except ValueError:
+        max_tokens = 2048
+    max_tokens = max(256, min(2048, max_tokens))
+    return enabled, max_calls, effort, max_tokens
+
+
+def _recovery_anchor_text(reason: str) -> str:
+    """Short user-role protocol boundary inserted before switching back into thinking."""
+    if reason == "stagnation":
+        return "（复盘提示：当前已连续数步未取得预期进展，请梳理已有证据与剩余目标并选择最直接的路径。）"
+    if reason == "pre_finish_review":
+        return "（复盘提示：交付前请对照用户原话、真实字段口径及过滤范围做一次简短复核。）"
+    if reason == "step1_plan":
+        return "（规划提示：请在执行前先简短明确目标条件、所需维度或范围边界。）"
+    return "（复盘提示：请先简短核对上一步失败或被退回的具体原因与真实约束，再决定下一步操作。）"
 from ..goal.ports import capabilities_of
 from ..goal.data import DataRefused
 from ..modeling.chat import require_chat_port
@@ -278,6 +309,10 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
 
     def _finish_feedback(self, s, turn, args):
         """Return a user-safe reason to send a malformed delivery back to the model."""
+        return ""
+
+    def _selective_thinking_step1_reason(self, s, prompt: str, turn: dict) -> str:
+        """Optional adapter hook returning a step-1 lightweight thinking reason, or ''."""
         return ""
 
     def _resolve_finish_table(self, s, arguments: dict) -> dict | None:
@@ -1659,6 +1694,8 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         if result.error_code:
             turn.setdefault("tool_error_codes", []).append(str(result.error_code))
             text += f"\nstate={result.state}; dispatch={result.dispatch}; error_code={result.error_code}"
+        if result.state in {"refused", "unverified", "unavailable"}:
+            turn["_st_step_failed"] = True
         outcomes_bucket = turn.setdefault("form_field_outcomes", {})
         for r in receipts:
             merge_receipt_form_outcomes(outcomes_bucket, r)
@@ -2050,39 +2087,103 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 self._messages.append({"role": "user", "content":
                                        "只剩最后两步：现在就调用 finish。已经查到的值照实写出；用户要的都做到了用 done，"
                                        "还有没做到的部分就用 cannot，说明哪些查到了、哪些没做到。"})
+            if s.obs is not None and isinstance(turn, dict):
+                turn["obs"] = s.obs
+            stalled_summary = bool(stalled_at and taken > stalled_at)
+            step_failed = bool(turn.pop("_st_step_failed", False))
+            pre_finish_review = bool(turn.pop("_st_pre_finish_review", False))
+            call_kwargs: dict[str, object] = {
+                "cancelled": s.cancelled,
+                "timeout_s": max(1.0, s.budget.remaining()),
+            }
+            scenario = getattr(self, "reasoning_scenario", None) or (
+                ReasoningScenario.COMPLEX_PLAN
+                if str(os.environ.get("WOA_REASONING_SCENARIO") or "").strip().lower()
+                == ReasoningScenario.COMPLEX_PLAN.value
+                else ReasoningScenario.ROUTINE
+            )
+            st_reason = ""
+            effective_thinking = scenario != ReasoningScenario.ROUTINE
+            if effective_thinking:
+                call_kwargs["options"] = scenario_options(scenario)
+            else:
+                st_enabled, st_max_calls, st_effort, st_max_tokens = _selective_thinking_config()
+                if (
+                    st_enabled
+                    and turn.get("_st_used", 0) < st_max_calls
+                    and (taken - turn.get("_st_last_taken", -99)) >= 2
+                    and not stalled_summary
+                    and not (forced_at and taken > forced_at)
+                ):
+                    if taken == 1:
+                        st_reason = str(self._selective_thinking_step1_reason(s, prompt, turn) or "")
+                    elif pre_finish_review:
+                        st_reason = "pre_finish_review"
+                    elif step_failed:
+                        st_reason = "recovery"
+                    elif (
+                        taken >= 4
+                        and not turn.get("written")
+                        and not turn.get("handoff")
+                        and not turn.get("_st_stagnation_fired")
+                    ):
+                        st_reason = "stagnation"
+                    if st_reason:
+                        effective_thinking = True
+                        call_kwargs["options"] = scenario_options(
+                            ReasoningScenario.SELECTIVE_RECOVERY, effort=st_effort
+                        )
+                        call_kwargs["max_tokens"] = st_max_tokens
+                        turn["_st_used"] = turn.get("_st_used", 0) + 1
+                        turn["_st_last_taken"] = taken
+                        if st_reason == "stagnation":
+                            turn["_st_stagnation_fired"] = True
+                        s.ledger.append(
+                            "selective_thinking_enabled",
+                            step=taken,
+                            reason=st_reason,
+                            effort=st_effort,
+                            max_tokens=st_max_tokens,
+                            used=turn["_st_used"],
+                        )
             self._forget_old_observations()
             last_user_idx = max(
                 (idx for idx, m in enumerate(self._messages) if m.get("role") == "user"),
                 default=-1,
             )
+            if effective_thinking:
+                needs_anchor = any(
+                    m.get("role") == "assistant"
+                    and (not isinstance(m.get("reasoning_content"), str) or not m.get("reasoning_content").strip())
+                    for m in self._messages[last_user_idx + 1:]
+                )
+                if needs_anchor:
+                    self._messages.append({
+                        "role": "user",
+                        "_synthetic_recovery_anchor": True,
+                        "content": _recovery_anchor_text(st_reason),
+                    })
+                    last_user_idx = len(self._messages) - 1
+                    s.ledger.append(
+                        "selective_thinking_anchor_inserted",
+                        step=taken,
+                        reason=st_reason or scenario.value,
+                    )
             wire = [
                 {
                     k: v
                     for k, v in m.items()
-                    if not k.startswith("_") and not (k == "reasoning_content" and idx < last_user_idx)
+                    if not k.startswith("_")
+                    and (effective_thinking or k != "reasoning_content")
+                    and not (k == "reasoning_content" and idx < last_user_idx)
                 }
                 for idx, m in enumerate(self._messages)
             ]
-            if s.obs is not None and isinstance(turn, dict):
-                turn["obs"] = s.obs
             try:
-                stalled_summary = bool(stalled_at and taken > stalled_at)
                 tools = ([self._finish_tool(turn)] if (
                          (forced_at and turn.get("forced_summary_kind") in {"read", "tools"} and taken > forced_at)
                          or stalled_summary
                          ) else self._tools(turn))
-                call_kwargs: dict[str, object] = {
-                    "cancelled": s.cancelled,
-                    "timeout_s": max(1.0, s.budget.remaining()),
-                }
-                scenario = getattr(self, "reasoning_scenario", None) or (
-                    ReasoningScenario.COMPLEX_PLAN
-                    if str(os.environ.get("WOA_REASONING_SCENARIO") or "").strip().lower()
-                    == ReasoningScenario.COMPLEX_PLAN.value
-                    else ReasoningScenario.ROUTINE
-                )
-                if scenario != ReasoningScenario.ROUTINE:
-                    call_kwargs["options"] = scenario_options(scenario)
                 message = s.chat.complete_cancellable(wire, tools, s.run_id, **call_kwargs)
             except (ProviderError, TimeoutError) as exc:
                 s.ledger.append("slim_model_failed", error_type=type(exc).__name__)
@@ -2121,7 +2222,11 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
             keep = {"role": "assistant", "content": message.get("content") or ""}
             if calls:
                 keep["tool_calls"] = calls
-                if "reasoning_content" in message and isinstance(message.get("reasoning_content"), str):
+                if (
+                    effective_thinking
+                    and "reasoning_content" in message
+                    and isinstance(message.get("reasoning_content"), str)
+                ):
                     keep["reasoning_content"] = message["reasoning_content"]
             self._messages.append(keep)
             if not calls:
@@ -2268,6 +2373,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         if feedback:
                             corrected = self._delivery_correction(s, turn, args, feedback)
                             if corrected is None:
+                                turn["_st_step_failed"] = True
                                 message = feedback.message if isinstance(feedback, DeliveryFeedback) else feedback
                                 self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                                        "content": "没有结束：" + message})
@@ -2358,6 +2464,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                                                    "content":"本轮以未完成结束。"})
                             position += 1
                             continue
+                        turn["_st_step_failed"] = True
                         self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                             "content": "没有结束：结束参数不符合工具定义。" + (
                                 "已经请求列表交付时，done必须选择工具给出的read_answer且answer为空；"
@@ -2378,6 +2485,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                                                    "content":"本轮以未完成结束。"})
                             position += 1
                             continue
+                        turn["_st_step_failed"] = True
                         self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                             "content": "没有结束：source_conclusions 必须引用本轮同类型证据，support 必须是原文，"
                                        "statement 不得包含代码、路径或哈希。请核对工具结果。"
@@ -2578,6 +2686,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                             attempt=1,
                             answer_preserved=False,
                         )
+                        turn["_st_step_failed"] = True
                         self._messages.append({"role": "user", "content":
                             "以下值在本轮读取中找不到：" + "、".join(untraced)
                             + "；请改用读到的值。编号必须逐字保留；若需多行合计、差额或比例，请先调用 sql（如 SELECT SUM(...)）在内存行表上算出结果后再交付；其它数值可说明计算依据或无法核实，然后重新调用 finish。"})

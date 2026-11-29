@@ -59,7 +59,11 @@ from web_operation_agent.execution.list_order import (
     resolve_ordinal_binding,
     target_matches_bound,
 )
-from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor, history_messages
+from web_operation_agent.execution.model_loop import (
+    ModelDrivenTurnExecutor,
+    _selective_thinking_config,
+    history_messages,
+)
 from web_operation_agent.execution.value_source import note_candidates
 from web_operation_agent.schemas.approval_details import ApprovalDetail
 from web_operation_agent.execution.model_loop_contracts import (
@@ -139,6 +143,24 @@ _STATUS_READ_TOOLS = frozenset({"find_record", "search_api", "call_api", "entity
 _CONCURRENT_READ_TOOLS = frozenset({"call_api", "find_record", "search_api", "entity_rules"})
 _NON_SUBMIT_HANDOFF_RE = re.compile(r"取消|关闭|返回|重置|搜索|查询|清空")
 _SUBMIT_SUFFIX_PREFIX_WORDS = ("保存", "提交", "确认", "确定")
+_STEP1_AGG_EXTREMA_RE = re.compile(r"合计|总和|总计|总额|求和|平均|均值|均价|差额|最多|最少|最高|最低|最大|最小|最早|最晚|排[名行]")
+_STEP1_SUBSET_SEMANTIC_RE = re.compile(
+    r"未付|部分付|有效|过期|评分|星级|描述|服务|支付单|交易单|商户单|渠道单|流水号|审批|发起人|明细|筛选"
+)
+_STEP1_COMPOUND_RE = re.compile(r"并且|同时|以及|并列出|并统计|分别|各有多少|各有几")
+_ARITHMETIC_AGG_RE = re.compile(
+    r"合计|总和|总计|总额|求和|总(?:金额|价|费用?|成本|支出|收入|余额|人数|数量)"
+    r"|平均|均值|均价|差额|环比|同比|占比|人均|每[单笔条个].{0,4}(?:平均|均价|金额|多少)|累计"
+)
+_SINGLE_PAGE_OR_TOPN_RE = re.compile(r"第\s*\d+\s*页|前\s*\d+\s*[条个项行名]|top\s*\d+", re.I)
+_FULL_SCOPE_OR_FILTER_RE = re.compile(
+    r"全部|所有|列出|有哪些|清单|明细|合计|总计|总额|总金额|总价|筛选|最高|最低|最大|最小|最[早晚]"
+)
+_PURE_COUNT_CUE_RE = re.compile(r"总数|多少[条个张笔单]|几[条个张笔单]|多少行")
+_ZERO_OR_EMPTY_ANSWER_RE = re.compile(r"0\s*[条个笔]|没有|暂无|为空|未找到|不存在")
+_SCORE_PROMPT_RE = re.compile(r"评分|打分|星级|描述|服务")
+_DOC_NO_PROMPT_RE = re.compile(r"支付单|交易单|商户单|渠道单|流水号|单号")
+_TIME_WINDOW_PROMPT_RE = re.compile(r"(?:今|去|明|本|上|下|近|当|各)?(?:年|月|周)|日期|时间|最近|近\d+|期间|区间")
 
 
 def _is_submit_handoff_label(label: object) -> bool:
@@ -1724,6 +1746,9 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                             + (f"取前 {preview_n} 项" if ctx.prefix_limit else "")
                             + f"（程序核对顺序：{expected_text}）。请按该顺序重新交付。",
                         )
+            read_guard = self._check_read_guardrails(s, turn, args, ctx, table_ctx[0]) if table_ctx is not None else None
+            if read_guard is not None:
+                return read_guard
         if args.get("table_ref"):
             if args.get("status") != "done":
                 return DeliveryFeedback("invalid_table_ref", "table_ref 仅可在 status=done 时使用。")
@@ -1944,6 +1969,194 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     s.ledger.append("model_page_delivery_receipt", reference=reference,
                                     command_id=observed[-1].command_id, state_sha256=digest)
         return text
+
+    def _selective_thinking_step1_reason(self, s, prompt: str, turn: dict) -> str:
+        """Opt step 1 into low-effort planning only on hub or multi-dimension/ambiguous queries."""
+        obs = getattr(s, "obs", None)
+        route = (
+            (getattr(obs, "page_route", "") or urlsplit(getattr(obs, "url", "") or "").path)
+            if obs is not None
+            else ""
+        )
+        is_hub = is_yudao_hub_route(route)
+        txt = str(prompt or "")
+        has_agg_or_extrema = bool(_STEP1_AGG_EXTREMA_RE.search(txt))
+        has_subset_or_semantic = bool(_STEP1_SUBSET_SEMANTIC_RE.search(txt))
+        has_compound = bool(_STEP1_COMPOUND_RE.search(txt))
+        if (is_hub and (has_agg_or_extrema or has_subset_or_semantic or has_compound)) or (
+            has_agg_or_extrema and (has_subset_or_semantic or has_compound)
+        ):
+            return "step1_plan"
+        return ""
+
+    def _check_read_guardrails(self, s, turn: dict, args: dict, ctx, tables: TurnTables) -> DeliveryFeedback | None:
+        """One-shot deterministic guardrails catching silent calculation/pagination/unit/filter errors."""
+        if (
+            turn.get("written")
+            or turn.get("handoff")
+            or (isinstance(ctx.write_intent, WriteIntent) and ctx.write_intent.mode in {"draft", "save"})
+        ):
+            return None
+        prompt_text = str(getattr(getattr(s, "message", None), "text", "") or "")
+        answer_text = str(args.get("answer") or "")
+        if "items" in args and isinstance(args.get("items"), (list, tuple)):
+            item_lines = " ".join(
+                str(it.get("item") or "") for it in args["items"] if isinstance(it, dict)
+            )
+            answer_text = f"{answer_text}\n{item_lines}".strip()
+
+        def _fire(code: str, msg: str, **meta) -> DeliveryFeedback:
+            s.ledger.append("read_guard_fired", guard=code, **meta)
+            return DeliveryFeedback(code, msg)
+
+        div_bad = turn.get("sql_misdivided_yuan")
+        if div_bad and not turn.get("unit_misdiv_bounced"):
+            turn["unit_misdiv_bounced"] = True
+            qref, bad_cols, _refs = div_bad
+            return _fire(
+                "money_unit_misdivided",
+                f"SQL 查询 {qref} 对本就以「元」存储的字段（{', '.join(bad_cols)}）除以了 100（或乘 0.01）；"
+                "请去掉 `/ 100` 用原值重新调用 sql 计算后再交付。",
+                table_ref=qref,
+                columns=list(bad_cols)[:6],
+            )
+
+        val_bad = turn.get("unrequested_validity_filter")
+        if val_bad and not turn.get("unrequested_filter_bounced"):
+            turn["unrequested_filter_bounced"] = True
+            col_name, src_ref = val_bad
+            return _fire(
+                "unrequested_implicit_filter",
+                f"用户未询问有效期或是否过期，禁止在查询条件中擅自附加 `{col_name}` 过滤（来自 {src_ref}）；"
+                "请移除该隐式过期过滤重查后再交付。",
+                column=col_name,
+                source=str(src_ref)[:120],
+            )
+
+        conflict = turn.get("page_vs_empty_api_conflict")
+        if (
+            conflict
+            and not turn.get("page_filter_conflict_bounced")
+            and _ZERO_OR_EMPTY_ANSWER_RE.search(answer_text)
+        ):
+            turn["page_filter_conflict_bounced"] = True
+            return _fire(
+                "page_filter_conflict",
+                f"当前页面 {conflict['path']} 已按筛选参数 {json.dumps(conflict['page_params'], ensure_ascii=False)} "
+                f"返回 total={conflict['page_total']} 条记录，而后续 call_api 传参不同导致返回 0 条；"
+                "请使用与页面一致的参数重新读取或核对页面有效行后再交付，不得误报 0 条。",
+                path=conflict["path"],
+                page_total=conflict["page_total"],
+            )
+
+        sub_bad = turn.get("unfiltered_extremum_subset")
+        if sub_bad and not turn.get("extremum_subset_bounced"):
+            turn["extremum_subset_bounced"] = True
+            tname, qref, prev_where = sub_bad
+            return _fire(
+                "extremum_subset_mismatch",
+                f"极值查询 {qref}（表 {tname}）未继承本轮先前统计 SQL 的过滤条件（{prev_where}）；"
+                "请核对用户提问是否针对同一过滤子集（尤其区分已付=0与部分付款），在极值 SQL 中补齐 WHERE 条件后再交付。",
+                table=tname,
+                table_ref=qref,
+            )
+
+        max_rows = max((int(t.get("row_count") or 0) for t in tables.tables.values()), default=0)
+        if (
+            _ARITHMETIC_AGG_RE.search(prompt_text)
+            and max_rows >= 2
+            and not tables.queries
+            and not turn.get("sql_agg_bounced")
+        ):
+            turn["sql_agg_bounced"] = True
+            return _fire(
+                "sql_aggregation_required",
+                "多行求和、合计、均值或差额计算严禁心算或直接引用概数；"
+                "请先在本轮行表上调用 sql（如 SELECT SUM(...) / COUNT(...)）计算精确结果后再交付。",
+                max_rows=max_rows,
+            )
+
+        complete_paths = {
+            str(t.get("path") or "") for t in tables.tables.values() if t.get("complete")
+        }
+        receipt_to_tname = {
+            str(t.get("receipt") or ""): k for k, t in tables.tables.items() if t.get("receipt")
+        }
+        queried_tables: set[str] = set()
+        for qinfo in tables.queries.values():
+            st = str(qinfo.get("source_table") or "")
+            if st:
+                queried_tables.add(st)
+            for srec in qinfo.get("sources") or ():
+                if srec in receipt_to_tname:
+                    queried_tables.add(receipt_to_tname[srec])
+        primary_tables = [
+            (k, t) for k, t in tables.tables.items()
+            if "_sib" not in k or k in queried_tables
+        ]
+        candidate_tables = (
+            [(k, t) for k, t in primary_tables if k in queried_tables]
+            if queried_tables
+            else (primary_tables[-1:] if primary_tables else [])
+        )
+        incomplete_tables = [
+            t for _k, t in candidate_tables
+            if (
+                t.get("complete") is False
+                and isinstance(t.get("total"), int)
+                and t["total"] > int(t.get("row_count") or 0)
+                and str(t.get("path") or "") not in complete_paths
+            )
+        ]
+        if (
+            incomplete_tables
+            and ctx.prefix_limit is None
+            and not _SINGLE_PAGE_OR_TOPN_RE.search(prompt_text)
+            and not turn.get("incomplete_read_bounced")
+        ):
+            tinfo = incomplete_tables[-1]
+            row_n, tot_n = int(tinfo.get("row_count") or 0), int(tinfo["total"])
+            disclosed = bool(
+                re.search(rf"未读全|未翻页|{row_n}\s*/\s*{tot_n}|(?:仅|只)[读含展列返].*{row_n}", answer_text)
+            )
+            wants_scope = bool(_FULL_SCOPE_OR_FILTER_RE.search(prompt_text)) or (
+                "统计" in prompt_text and not _PURE_COUNT_CUE_RE.search(prompt_text)
+            )
+            needs_full = wants_scope or (str(tot_n) not in answer_text)
+            if needs_full and not disclosed:
+                turn["incomplete_read_bounced"] = True
+                return _fire(
+                    "incomplete_pagination_read",
+                    f"接口 {tinfo.get('path')} 共有 total={tot_n} 条，本轮行表仅读到 {row_n} 条（complete=False）；"
+                    "请传 fields 或增大 pageSize 翻页读全后再汇总/列全，不得把单页截断结果当作全量交付。",
+                    path=str(tinfo.get("path") or ""),
+                    row_count=row_n,
+                    total=tot_n,
+                )
+
+        st_enabled, st_max_calls, _ef, _mt = _selective_thinking_config()
+        table_siblings = getattr(tables, "table_siblings", None) or {}
+        if st_enabled and st_max_calls > 0 and turn.get("_st_used", 0) == 0 and table_siblings and not turn.get("semantic_review_bounced"):
+            reasons: list[str] = []
+            if any(len(m.get("scores") or ()) >= 2 for m in table_siblings.values()) and _SCORE_PROMPT_RE.search(prompt_text):
+                reasons.append("多列评分字段（scores vs descriptionScores/benefitScores）")
+            if any(len(m.get("doc_nos") or ()) >= 2 for m in table_siblings.values()) and _DOC_NO_PROMPT_RE.search(prompt_text):
+                reasons.append("多类单号/ID列（内部主键 id、业务单号 no、商户订单号 merchantOrderId、渠道单号）")
+            if (
+                any(len(m.get("clocks") or ()) >= 2 for m in table_siblings.values())
+                and _TIME_WINDOW_PROMPT_RE.search(prompt_text)
+                and not tables.queries
+            ):
+                reasons.append("多个时间列口径与过滤范围")
+            if reasons:
+                turn["semantic_review_bounced"] = True
+                turn["_st_pre_finish_review"] = True
+                return _fire(
+                    "semantic_column_review",
+                    "交付前请结合本轮回执中的真实列名复核：" + "、".join(reasons) + "，确认所引用列与用户要求一致后再 finish。",
+                    reasons=reasons,
+                )
+        return None
 
     def _page(self, s, turn):
         ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)

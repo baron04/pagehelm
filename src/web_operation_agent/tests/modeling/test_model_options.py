@@ -734,8 +734,38 @@ class ReasoningScenarios(unittest.TestCase):
         with self.assertRaises(ValueError):
             scenario_options("complex_plan")
         with self.assertRaises(ValueError):
+            scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="unlimited")
+        with self.assertRaises(ValueError):
             request_options("qwen3.8-flash", "https://provider.example/v1",
                             {"_woa_reasoning_scenario": "unbounded"})
+        with self.assertRaises(ValueError):
+            request_options("deepseek-flash", "https://api.deepseek.com/v1",
+                            {"_woa_reasoning_scenario": "selective_recovery", "_woa_reasoning_effort": "xhigh"})
+
+    def test_selective_recovery_scenario_serializes_explicit_effort(self):
+        low_opts = scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="low")
+        self.assertEqual(
+            request_options("deepseek-flash", "https://api.deepseek.com/v1", low_opts),
+            {"thinking": {"type": "enabled"}, "reasoning_effort": "low"},
+        )
+        med_opts = scenario_options(ReasoningScenario.SELECTIVE_RECOVERY, effort="medium")
+        self.assertEqual(
+            request_options("deepseek-flash", "https://api.deepseek.com/v1", med_opts),
+            {"thinking": {"type": "enabled"}, "reasoning_effort": "medium"},
+        )
+        self.assertEqual(
+            request_options("deepseek-flash", "https://api.deepseek.com/v1", scenario_options(ReasoningScenario.ROUTINE)),
+            {"thinking": {"type": "disabled"}},
+        )
+        default_sr = scenario_options(ReasoningScenario.SELECTIVE_RECOVERY)
+        self.assertEqual(
+            request_options("deepseek-v4-pro", "https://api.deepseek.com/v1", default_sr),
+            {"thinking": {"type": "enabled"}, "reasoning_effort": "low"},
+        )
+        self.assertEqual(
+            request_options("gpt-5.4", "https://api.openai.com/v1", default_sr),
+            {"reasoning_effort": "low"},
+        )
 class WhatTheAgentIsToldAfterAWrite(unittest.TestCase):
     """After a write is permitted, the agent may stop and verify instead of submitting again."""
 

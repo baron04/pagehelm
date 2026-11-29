@@ -403,6 +403,8 @@ class TurnTables:
         self.queries: dict[str, dict] = {}
         self.table_rows: dict[str, list[dict]] = {}
         self.query_rows: dict[str, list[dict]] = {}
+        self.table_units: dict[str, dict[str, tuple[str, ...]]] = {}
+        self.table_siblings: dict[str, dict[str, tuple[str, ...]]] = {}
         self.decoded_ascii_labels: set[str] = set()
         self.precomputed_column_sums: set[str] = set()
 
@@ -413,6 +415,8 @@ class TurnTables:
         self.queries.clear()
         self.table_rows.clear()
         self.query_rows.clear()
+        self.table_units.clear()
+        self.table_siblings.clear()
         self.decoded_ascii_labels.clear()
         self.precomputed_column_sums.clear()
 
@@ -432,6 +436,8 @@ class TurnTables:
         published=(),
         column_labels=None,
         code_maps=None,
+        unit_meta=None,
+        sibling_meta=None,
         table_name: str | None = None,
         already_redacted: bool = False,
     ) -> dict:
@@ -556,6 +562,16 @@ class TurnTables:
             )
         self.tables[name] = info
         self.table_rows[name] = [dict(row) for row in rows]
+        if isinstance(unit_meta, dict):
+            self.table_units[name] = {
+                str(k): tuple(str(x) for x in (v or ()) if x)
+                for k, v in unit_meta.items()
+            }
+        if isinstance(sibling_meta, dict):
+            self.table_siblings[name] = {
+                str(k): tuple(str(x) for x in (v or ()) if x)
+                for k, v in sibling_meta.items()
+            }
         return info
 
     def describe(self) -> dict:

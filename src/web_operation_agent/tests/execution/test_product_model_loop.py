@@ -1563,3 +1563,162 @@ class FormHandoffSettlementTests(unittest.TestCase):
         self.assertEqual(res.state, "needs_input")
         self.assertEqual(res.error_code, "cross_module_ambiguous")
         self.assertEqual(res.feedback, "blocked:demo-skill")
+
+
+class SelectiveThinkingProtocolTests(unittest.TestCase):
+    def _fixture(self, replies, handler, *, step1_reason=""):
+        captured_calls = []
+
+        class RecordingChat:
+            def __init__(self, seq):
+                self.replies = list(seq)
+
+            def complete_cancellable(self, messages, tools, run_id, **kwargs):
+                captured_calls.append({
+                    "messages": deepcopy(messages),
+                    "options": deepcopy(kwargs.get("options")),
+                    "max_tokens": kwargs.get("max_tokens"),
+                })
+                return self.replies.pop(0)
+
+        class SelectiveFixture(LoopFixture):
+            def _tools(self, turn):
+                return [{
+                    "type": "function",
+                    "function": {
+                        "name": "probe",
+                        "description": "probe",
+                        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+                    },
+                }]
+
+            def _selective_thinking_step1_reason(self, s, prompt, turn):
+                return step1_reason
+
+        fx = SelectiveFixture(replies, handler)
+        fx.state.chat = RecordingChat(replies)
+        fx._messages = [{"role": "user", "content": "check query"}]
+        return fx, captured_calls
+
+    @staticmethod
+    def _assert_deepseek_protocol_compliant(test_case, messages, *, thinking_enabled: bool):
+        if not thinking_enabled:
+            for msg in messages:
+                test_case.assertNotIn("reasoning_content", msg)
+            return
+        last_user = max(i for i, m in enumerate(messages) if m.get("role") == "user")
+        for msg in messages[last_user + 1:]:
+            if msg.get("role") == "assistant":
+                test_case.assertIsInstance(msg.get("reasoning_content"), str)
+                test_case.assertTrue(msg.get("reasoning_content"))
+
+    def test_off_on_off_on_sequence_maintains_reasoning_anchor_and_strips_on_off_steps(self):
+        import os
+
+        step_results = [
+            LoopToolResult("bad args", kind="read", state="refused", error_code="invalid_arguments"),
+            LoopToolResult("ok row", kind="read", state="completed"),
+            LoopToolResult("empty retry", kind="read", state="refused", error_code="invalid_arguments"),
+            LoopToolResult("ok final", kind="read", state="completed"),
+        ]
+        replies = [
+            reply(call("probe")),  # step 1 (off) -> no reasoning_content
+            {**reply(call("probe")), "reasoning_content": "step2-thought"},  # step 2 (on)
+            reply(call("probe")),  # step 3 (off cooldown) -> no reasoning_content
+            {**reply(call("probe")), "reasoning_content": "step4-thought"},  # step 4 (on again)
+            reply(call("finish", status="done", answer="ok")),  # step 5 (off cooldown)
+        ]
+        fx, calls = self._fixture(replies, lambda *_a: step_results.pop(0))
+        env = {
+            "WOA_SELECTIVE_THINKING": "true",
+            "WOA_SELECTIVE_THINKING_EFFORT": "low",
+            "WOA_SELECTIVE_THINKING_MAX_CALLS": "2",
+            "WOA_SELECTIVE_THINKING_MAX_TOKENS": "2048",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            ans = fx.run("check query")
+        self.assertEqual(ans, "ok")
+        self.assertEqual(len(calls), 5)
+
+        # Step 1: off
+        self.assertIsNone(calls[0]["options"])
+        self._assert_deepseek_protocol_compliant(self, calls[0]["messages"], thinking_enabled=False)
+
+        # Step 2: on (recovery after step 1 failure) -> anchor inserted BEFORE wire built
+        self.assertEqual(
+            calls[1]["options"],
+            {"_woa_reasoning_scenario": "selective_recovery", "_woa_reasoning_effort": "low"},
+        )
+        self.assertEqual(calls[1]["max_tokens"], 2048)
+        self.assertEqual(calls[1]["messages"][-1]["role"], "user")
+        self._assert_deepseek_protocol_compliant(self, calls[1]["messages"], thinking_enabled=True)
+
+        # Step 3: off (cooldown) -> strips step 2's reasoning_content cleanly
+        self.assertIsNone(calls[2]["options"])
+        self._assert_deepseek_protocol_compliant(self, calls[2]["messages"], thinking_enabled=False)
+
+        # Step 4: on (2nd recovery after step 3 failure) -> inserts NEW anchor after step 3 non-thinking assistant
+        self.assertEqual(
+            calls[3]["options"],
+            {"_woa_reasoning_scenario": "selective_recovery", "_woa_reasoning_effort": "low"},
+        )
+        self.assertEqual(calls[3]["messages"][-1]["role"], "user")
+        self._assert_deepseek_protocol_compliant(self, calls[3]["messages"], thinking_enabled=True)
+
+        # Step 5: off (cooldown & max_calls=2 reached)
+        self.assertIsNone(calls[4]["options"])
+        self._assert_deepseek_protocol_compliant(self, calls[4]["messages"], thinking_enabled=False)
+
+        anchor_events = [e for e in fx.events if e[0] == "selective_thinking_anchor_inserted"]
+        self.assertEqual(len(anchor_events), 2)
+
+    def test_step1_plan_needs_no_synthetic_anchor_and_respects_budget_and_cooldown(self):
+        import os
+
+        replies = [
+            {**reply(call("probe")), "reasoning_content": "step1-thought"},
+            reply(call("probe")),  # step 2 in cooldown even after failure
+            {**reply(call("probe")), "reasoning_content": "step3-thought"},  # step 3 recovery allowed
+            reply(call("finish", status="done", answer="done")),  # step 4 max_calls=2 reached
+        ]
+        results = [
+            LoopToolResult("fail at 1", kind="read", state="refused", error_code="bad"),
+            LoopToolResult("fail at 2", kind="read", state="refused", error_code="bad"),
+            LoopToolResult("ok", kind="read", state="completed"),
+        ]
+        fx, calls = self._fixture(replies, lambda *_a: results.pop(0), step1_reason="step1_plan")
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            fx.run("hub query")
+        # Step 1 ends with real user message -> NO synthetic anchor inserted
+        self.assertEqual(
+            calls[0]["options"],
+            {"_woa_reasoning_scenario": "selective_recovery", "_woa_reasoning_effort": "low"},
+        )
+        self.assertLessEqual(calls[0]["max_tokens"], 2048)
+        self.assertEqual(len(calls[0]["messages"]), 1)
+        self.assertEqual([e for e in fx.events if e[0] == "selective_thinking_anchor_inserted" and e[1]["step"] == 1], [])
+        # Step 2 must remain off due to 1-step cooldown
+        self.assertIsNone(calls[1]["options"])
+        self._assert_deepseek_protocol_compliant(self, calls[1]["messages"], thinking_enabled=False)
+        # Step 3 triggers recovery with synthetic anchor after step 2 assistant message
+        self.assertEqual(
+            calls[2]["options"],
+            {"_woa_reasoning_scenario": "selective_recovery", "_woa_reasoning_effort": "low"},
+        )
+        self._assert_deepseek_protocol_compliant(self, calls[2]["messages"], thinking_enabled=True)
+
+    def test_disabled_by_default(self):
+        import os
+
+        replies = [
+            reply(call("probe")),
+            reply(call("finish", status="done", answer="done")),
+        ]
+        fx, calls = self._fixture(
+            replies,
+            lambda *_a: LoopToolResult("fail", kind="read", state="refused", error_code="bad"),
+            step1_reason="step1_plan",
+        )
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
+            fx.run("q")
+        self.assertTrue(all(c["options"] is None for c in calls))

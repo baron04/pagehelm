@@ -33,6 +33,7 @@ from web_operation_agent.goal.data import DataRefused
 from web_operation_agent.privacy import redact_sensitive_assignments
 from web_operation_agent.schemas.browser import MAX_SCROLL_PAGES
 
+from web_operation_agent.execution.turn_tables import _strip_comments
 from ..reads import bound_data_reads
 from ..reads.api_content import fenced, redacted
 from ..reads.record_access import contact_can_edit, customer_can_edit
@@ -81,6 +82,83 @@ _SCOPE = re.compile(r"(?:form|dialog|dialog_labelledby|dialog_describedby):")
 _FMS_DUAL_MONTH_TRIGGER = re.compile(
     r"凭证|账套|会计期间?|科目余额|总账|明细账|资产负债表|利润表|现金流量表|结账|期初|损益|试算|fms"
 )
+_VALIDITY_COL_RE = re.compile(r"\b(valid(?:Start|End)?Time|expire(?:d|ation)?Time|invalidTime)\b", re.I)
+_VALIDITY_PROMPT_CUE_RE = re.compile(r"有效期|过期|失效|到期|截止|时间窗|生效|有效期内|已过|未过|时间范围")
+_SQL_WHERE_CLAUSE_RE = re.compile(
+    r"\bWHERE\b([\s\S]*?)(?=\bGROUP\s+BY\b|\bORDER\s+BY\b|\bHAVING\b|\bLIMIT\b|\bUNION\b|\)|$)",
+    re.I,
+)
+_SQL_AGG_RE = re.compile(r"\b(?:COUNT|SUM|AVG|TOTAL)\s*\(|\bGROUP\s+BY\b", re.I)
+_SQL_EXTREMUM_RE = re.compile(r"\bORDER\s+BY\b[\s\S]*\bLIMIT\s+\d+|\b(?:MAX|MIN)\s*\(", re.I)
+_OVERALL_EXTREMUM_CUE_RE = re.compile(r"全部.{0,6}(?:最|排|单)|所有.{0,6}(?:最|排|单)|整体.{0,6}(?:最|排|单)")
+
+
+def _norm_api_path(raw: object) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    return txt if txt.startswith("/admin-api/") else "/admin-api/" + txt.lstrip("/")
+
+
+def _norm_filter_scalar(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    txt = str(value if value is not None else "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}\s+(?:00:00:00|23:59:59)", txt):
+        return txt[:10]
+    return txt
+
+
+def _normalized_query_filters(params: dict | None) -> dict[str, tuple[str, ...]]:
+    """Canonicalize query parameters across page_query string indices and JSON lists/scalars."""
+    indexed: dict[str, list[tuple[int, str]]] = {}
+    out: dict[str, tuple[str, ...]] = {}
+    for k, v in (params or {}).items():
+        if not isinstance(k, str) or k in {"pageNo", "pageSize"} or v in (None, "", [], ()):
+            continue
+        m_idx = re.fullmatch(r"([A-Za-z][A-Za-z0-9_]*)\[(\d+)\]", k)
+        if m_idx:
+            base, idx = m_idx.group(1), int(m_idx.group(2))
+            indexed.setdefault(base, []).append((idx, _norm_filter_scalar(v)))
+        elif isinstance(v, (list, tuple)):
+            vals = tuple(_norm_filter_scalar(item) for item in v if item not in (None, ""))
+            if vals:
+                out[k] = vals
+        else:
+            val = _norm_filter_scalar(v)
+            if val:
+                out[k] = (val,)
+    for base, items in indexed.items():
+        items.sort(key=lambda pair: pair[0])
+        out[base] = tuple(val for _idx, val in items if val)
+    return out
+
+
+def _outer_where_text(clean_sql: str) -> str:
+    """Extract the top-level (depth 0) WHERE clause from `clean_sql`, ignoring CTEs/subqueries."""
+    out: list[str] = []
+    depth = 0
+    i, n = 0, len(clean_sql)
+    while i < n:
+        ch = clean_sql[i]
+        if ch in "'\"`":
+            j = i + 1
+            while j < n and (clean_sql[j] != ch or (j + 1 < n and clean_sql[j + 1] == ch)):
+                j += 2 if (j + 1 < n and clean_sql[j] == ch and clean_sql[j + 1] == ch) else 1
+            if depth == 0:
+                out.append(clean_sql[i:j + 1])
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(ch)
+        i += 1
+    top_sql = "".join(out)
+    m = _SQL_WHERE_CLAUSE_RE.search(top_sql)
+    return m.group(1) if m else ""
 
 
 def _found_candidate_pairs(found: list) -> list[tuple[str, object]]:
@@ -749,6 +827,11 @@ class YudaoProceduresBase:
                 if name == "sql" and isinstance(data, dict):
                     if data.get("order_enforced"):
                         body += "\n[程序顺序约束] 用户未指定排序方式，已移除 SQL 中擅自添加的 ORDER BY，恢复应用列表默认顺序。"
+                    sql_guard_note = self._post_sql_guard_notes(
+                        store, str(args.get("query") or ""), data, policy_turn=policy_turn
+                    )
+                    if sql_guard_note:
+                        body += "\n" + sql_guard_note
                     if data.get("table_ref") and (data.get("returned_rows", 0) >= 20 or data.get("truncated")):
                         body += f"\n本结果集较大，可用 finish(..., table_ref=\"{data['table_ref']}\") 原样交付完整表格。"
                 return LoopToolResult(body, kind="read")
@@ -884,6 +967,11 @@ class YudaoProceduresBase:
                         fms_note = self._maybe_fms_dual_month_note(s, called_path, policy_turn=policy_turn)
                         if fms_note:
                             text += "\n" + fms_note
+                    guard_note = self._post_call_api_guard_notes(
+                        s, called_path, params, policy_turn=policy_turn
+                    )
+                    if guard_note:
+                        text += "\n" + guard_note
                 except TurnReadError as exc:
                     return LoopToolResult(str(exc), kind="read", state="unverified", error_code=exc.code)
                 except SummaryRefused as exc:
@@ -2044,6 +2132,181 @@ class YudaoProceduresBase:
             return ""
         return _attach_fms_dual_month_receipt(store, note, vals, policy_turn=policy_turn)
 
+    def _combined_request_text(self) -> str:
+        ctx = self._ctx()
+        return "\n".join(
+            p for p in (getattr(ctx, "current_request", ""), *(getattr(ctx, "earlier_requests", ()) or ())) if p
+        )
+
+    def _post_call_api_guard_notes(
+        self,
+        context,
+        called_path: str,
+        params: dict,
+        *,
+        policy_turn: dict | None = None,
+    ) -> str:
+        notes: list[str] = []
+        last_read = getattr(getattr(self, "knowledge", None), "last_read", None)
+        last_count = last_read.get("count") if isinstance(last_read, dict) else None
+        obs = getattr(context, "obs", None)
+        page_read = getattr(obs, "page_read", None) if obs is not None else None
+        page_query = getattr(obs, "page_query", None) if obs is not None else None
+        api_norm = _normalized_query_filters(params)
+        same_page_path = (
+            isinstance(page_read, dict)
+            and isinstance(page_query, dict)
+            and _norm_api_path(page_read.get("path")) == called_path
+            and _norm_api_path(page_query.get("path")) == called_path
+        )
+        pq_norm = _normalized_query_filters(page_query.get("parameters")) if same_page_path else {}
+        if (
+            last_count == 0
+            and same_page_path
+            and isinstance(page_read.get("total"), int)
+            and page_read["total"] > 0
+            and pq_norm
+            and api_norm != pq_norm
+        ):
+            pq_filters = {
+                k: v for k, v in (page_query.get("parameters") or {}).items()
+                if k not in {"pageNo", "pageSize"} and v not in (None, "")
+            }
+            api_filters = {
+                k: v for k, v in (params or {}).items()
+                if k not in {"pageNo", "pageSize"} and v not in (None, "")
+            }
+            if isinstance(policy_turn, dict):
+                policy_turn["page_vs_empty_api_conflict"] = {
+                    "path": called_path,
+                    "page_total": page_read["total"],
+                    "page_params": dict(pq_filters),
+                    "api_params": dict(api_filters),
+                }
+            notes.append(
+                f"【页面已生效筛选提示】当前页面接口 {called_path} 已带筛选条件"
+                f"（{json.dumps(pq_filters, ensure_ascii=False)}）返回 total={page_read['total']} 条，"
+                f"但本次 call_api 传参 {json.dumps(api_filters, ensure_ascii=False)} 返回 0 条；"
+                "请核对页面已生效参数或以页面筛选结果为准，切勿直接报 0 条。"
+            )
+        elif (
+            isinstance(policy_turn, dict)
+            and (policy_turn.get("page_vs_empty_api_conflict") or {}).get("path") == called_path
+            and ((isinstance(last_count, int) and last_count > 0) or (pq_norm and api_norm == pq_norm))
+        ):
+            policy_turn.pop("page_vs_empty_api_conflict", None)
+
+        bad_pcols = [
+            k for k, v in (params or {}).items()
+            if isinstance(k, str) and _VALIDITY_COL_RE.search(k) and v not in (None, "", [], ())
+        ]
+        combined_req = self._combined_request_text()
+        if bad_pcols and not _VALIDITY_PROMPT_CUE_RE.search(combined_req):
+            if isinstance(policy_turn, dict):
+                policy_turn["unrequested_validity_filter"] = (bad_pcols[0], called_path)
+            notes.append(
+                f"【隐式条件警示】用户未提及有效期、过期或时间限制，但本次查询附加了参数 {', '.join(bad_pcols)}；"
+                "请去掉该未请求过滤条件重查，以免遗漏记录。"
+            )
+        elif isinstance(policy_turn, dict):
+            prev_val = policy_turn.get("unrequested_validity_filter")
+            if isinstance(prev_val, tuple) and len(prev_val) >= 2 and prev_val[1] == called_path:
+                policy_turn.pop("unrequested_validity_filter", None)
+        return "\n".join(notes)
+
+    def _post_sql_guard_notes(
+        self,
+        store,
+        query_sql: str,
+        data: dict,
+        *,
+        policy_turn: dict | None = None,
+    ) -> str:
+        notes: list[str] = []
+        clean_sql = _strip_comments(query_sql or "")
+        qref = str(data.get("table_ref") or "")
+        tables = getattr(store, "tables", None) or {}
+        ref_tables = [t for t in tables if re.search(rf"\b{re.escape(t)}\b", clean_sql, re.I)]
+        table_units = getattr(store, "table_units", None) or {}
+        yuan_cols = sorted({
+            c for t in ref_tables for c in ((table_units.get(t) or {}).get("yuan_cols") or ())
+        })
+        bad_yuan: list[str] = []
+        for col in yuan_cols:
+            div_pat = (
+                rf"(?:(?:SUM|AVG|TOTAL|MAX|MIN|COALESCE|IFNULL|NULLIF|ABS|ROUND|CAST)\s*\(\s*)*"
+                rf"(?:[A-Za-z_]\w*\.)?\"?{re.escape(col)}\"?"
+                rf"(?:\s*\)*(?:\s*,\s*-?\d+(?:\.\d+)?|\s+AS\s+[A-Za-z]+)?)*"
+                rf"\s*(?:/\s*100(?:\.0+)?\b|\*\s*0\.01\b)"
+            )
+            if re.search(div_pat, clean_sql, re.I):
+                bad_yuan.append(col)
+        if bad_yuan:
+            if isinstance(policy_turn, dict):
+                policy_turn["sql_misdivided_yuan"] = (qref, tuple(bad_yuan), tuple(ref_tables))
+            notes.append(
+                f"【单位误除警告】字段 {', '.join(bad_yuan)} 在行表中已为「元」，不得再除以 100（或乘 0.01）；"
+                "请改用原值重算后再交付！"
+            )
+        elif isinstance(policy_turn, dict):
+            prev_div = policy_turn.get("sql_misdivided_yuan")
+            if (
+                isinstance(prev_div, tuple)
+                and len(prev_div) >= 3
+                and set(prev_div[2]) & set(ref_tables)
+                and any(re.search(rf"\b{re.escape(c)}\b", clean_sql, re.I) for c in prev_div[1])
+            ):
+                policy_turn.pop("sql_misdivided_yuan", None)
+
+        where_clauses = _SQL_WHERE_CLAUSE_RE.findall(clean_sql)
+        combined_req = self._combined_request_text()
+        m_val = next((_VALIDITY_COL_RE.search(w) for w in where_clauses if _VALIDITY_COL_RE.search(w)), None)
+        if m_val is not None and not _VALIDITY_PROMPT_CUE_RE.search(combined_req):
+            if isinstance(policy_turn, dict):
+                policy_turn["unrequested_validity_filter"] = (m_val.group(1), qref)
+            notes.append(
+                f"【隐式条件警示】用户未要求按有效期/过期筛选，但本次 SQL WHERE 附加了 `{m_val.group(1)}`；"
+                "请去掉该未请求过滤条件重算。"
+            )
+        elif isinstance(policy_turn, dict):
+            prev_val = policy_turn.get("unrequested_validity_filter")
+            if isinstance(prev_val, tuple) and len(prev_val) >= 2 and str(prev_val[1]).startswith("q"):
+                policy_turn.pop("unrequested_validity_filter", None)
+
+        outer_where = _outer_where_text(clean_sql).strip()
+        if len(ref_tables) == 1 and isinstance(policy_turn, dict):
+            tname = ref_tables[0]
+            has_agg = bool(_SQL_AGG_RE.search(clean_sql))
+            has_extremum = bool(_SQL_EXTREMUM_RE.search(clean_sql))
+            rows_out = data.get("rows") or ()
+            empty_agg = (not rows_out) or (
+                len(rows_out) == 1 and all(v in (0, None, "") for v in (rows_out[0] or ()))
+            )
+            hist = policy_turn.setdefault("sql_table_history", {}).setdefault(tname, [])
+            if (
+                has_extremum
+                and not outer_where
+                and not _OVERALL_EXTREMUM_CUE_RE.search(combined_req)
+            ):
+                last_agg = next(
+                    ((pq, pw) for pq, pw, p_agg, _p_ext in reversed(hist) if p_agg),
+                    None,
+                )
+                if last_agg is not None and last_agg[1]:
+                    policy_turn["unfiltered_extremum_subset"] = (tname, qref, last_agg[1][:120])
+                    notes.append(
+                        f"【子集口径警示】本轮先在 {tname} 上带 WHERE 条件（{last_agg[1][:80]}）做了统计，"
+                        "而本次极值/排序 SQL 未继承该 WHERE 条件；若用户询问的是该统计子集下的极值记录，"
+                        "须带上相同的过滤条件（并注意区分已付=0与部分付款等互斥口径）！"
+                    )
+            elif has_extremum and outer_where:
+                prev_sub = policy_turn.get("unfiltered_extremum_subset")
+                if isinstance(prev_sub, tuple) and prev_sub[0] == tname:
+                    policy_turn.pop("unfiltered_extremum_subset", None)
+            if not (has_agg and empty_agg):
+                hist.append((qref, outer_where, has_agg, has_extremum))
+        return "\n".join(notes)
+
     def _writes_active(self, operation=None) -> bool:
         principal = getattr(operation, "principal", None)
         return bool(
@@ -2449,6 +2712,11 @@ class YudaoProceduresBase:
                         text += "\n" + _attach_fms_dual_month_receipt(
                             table_context[0], fms_note_raw, fms_vals, policy_turn=policy_turn
                         )
+                guard_note = self._post_call_api_guard_notes(
+                    context, called_path, params, policy_turn=policy_turn
+                )
+                if guard_note:
+                    text += "\n" + guard_note
             except TurnReadError as exc:
                 return LoopToolResult(str(exc), kind="read", state="unverified", error_code=exc.code)
             except SummaryRefused as exc:

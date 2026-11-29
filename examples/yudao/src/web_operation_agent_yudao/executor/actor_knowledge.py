@@ -27,6 +27,23 @@ _NOT_A_QUANTITY = re.compile(r"(?:^|[a-z])(?:Id|No|Status|State|Type|Sort|Level|
 _RELATION_NAMES = {"system/dept/list": {"leaderUserId": ("system/user/simple-list", "nickname", "负责人")}}
 _RECORD_KEY = re.compile(r"(?i)(^|_)(id|no|name|title|subject)$|name$")
 _SENSITIVE_COL_KEY = re.compile(r"(?:password|secret|token|apikey|privatekey)", re.I)
+_MONEY_COL_RE = re.compile(
+    r"(?:price|amount|fee|money|balance|debit|credit|cost|salary|wage|tax|pay|refund|discount|budget)",
+    re.I,
+)
+_NON_MONEY_COL_RE = re.compile(
+    r"(?:Rate|Ratio|Percent|Count|Num|Status|Type|Flag|Score|Point|Time|Date|No|Id|Url|Desc|Remark|Name)$"
+    r"|^(?:rate|ratio|percent|count|num|status|type|flag|score|point|time|date|no|id|url|desc|remark|name)$"
+    r"|_(?:rate|ratio|percent|count|num|status|type|flag|score|point|time|date|no|id|url|desc|remark|name)$"
+)
+_FEN_DESC_RE = re.compile(r"(?:单位[:：]?\s*分|[（(]分[）)])")
+_SCORE_LIKE_DESC_RE = re.compile(r"星级|评分|积分")
+_SCORE_COL_RE = re.compile(r"score|rating", re.I)
+_DOC_NO_COL_RE = re.compile(
+    r"(?:^no$|orderno$|orderid$|tradeno$|payorder|merchantorder|channelorder|logisticsno$)",
+    re.I,
+)
+_EXCLUDED_ENTITY_ID_RE = re.compile(r"^(?:userId|memberId|spuId|skuId|deptId|tenantId)$", re.I)
 
 #: Narrowed 16 pure default-config / financial-report-snapshot writing GETs allowed
 #: ONLY on active user Q&A `call_api` (2026-10-29 & 2026-11-20 owner decisions).
@@ -1316,6 +1333,86 @@ class ActorKnowledge:
                 out.append(line)
             merged_col_labels = self._merge_column_labels(column_names, keys, props, blanked)
             code_maps = self._extract_code_maps(native_names, keys, props, blanked)
+            col_schema_keys = tuple(dict.fromkeys((*keys, *fields)))
+            yuan_cols: list[str] = []
+            fen_cols: list[str] = []
+            for k in col_schema_keys:
+                if k in blanked or _SENSITIVE_COL_KEY.search(k):
+                    continue
+                if not (_MONEY_COL_RE.search(k) and not _NON_MONEY_COL_RE.search(k)):
+                    continue
+                schema_k = self._deref(props.get(k) or {}) if isinstance(props, Mapping) else {}
+                stype = str(schema_k.get("type") or "").strip().lower()
+                desc = str(schema_k.get("description") or "").strip()
+                has_float = any(
+                    isinstance(r, dict) and isinstance(r.get(k), float)
+                    for r in read_rows[:20]
+                )
+                is_certified_yuan = k in certified and "元" in str(certified[k].display_unit or "")
+                is_desc_yuan = "元" in desc and not _FEN_DESC_RE.search(desc)
+                is_num_yuan = (
+                    stype == "number"
+                    and not _FEN_DESC_RE.search(desc)
+                    and "百分比" not in desc
+                    and "%" not in desc
+                )
+                if is_certified_yuan or is_desc_yuan or is_num_yuan or has_float:
+                    yuan_cols.append(k)
+                elif (
+                    k not in certified
+                    and stype == "integer"
+                    and _FEN_DESC_RE.search(desc)
+                    and not _SCORE_LIKE_DESC_RE.search(desc)
+                ):
+                    fen_cols.append(k)
+            if yuan_cols:
+                out.append(
+                    "【金额单位核对】以下字段在行表中已为「元」（"
+                    + "、".join(yuan_cols[:12])
+                    + "），SQL 计算与答复严禁再除以 100！"
+                )
+            if fen_cols:
+                out.append(
+                    "【金额单位核对】以下字段接口原值为「分」（"
+                    + "、".join(fen_cols[:12])
+                    + "），换算元须在 SQL 中除以 100.0。"
+                )
+            score_cols = [
+                k for k in keys
+                if k not in blanked and not _SENSITIVE_COL_KEY.search(k) and _SCORE_COL_RE.search(k)
+            ]
+            if len(score_cols) >= 2:
+                score_desc = [
+                    f"{k}（{merged_col_labels[k]}）" if merged_col_labels.get(k) else k
+                    for k in score_cols[:8]
+                ]
+                out.append("这些行有多个评分列: " + "; ".join(score_desc) + "。请严格对照用户指定的评分维度，勿混用。")
+            doc_no_cols = [
+                k for k in keys
+                if (
+                    k not in blanked
+                    and not _SENSITIVE_COL_KEY.search(k)
+                    and not _EXCLUDED_ENTITY_ID_RE.search(k)
+                    and _DOC_NO_COL_RE.search(k)
+                )
+            ]
+            if len(doc_no_cols) >= 2:
+                doc_desc = [
+                    f"{k}（{merged_col_labels[k]}）" if merged_col_labels.get(k) else k
+                    for k in doc_no_cols[:10]
+                ]
+                out.append(
+                    "这些行有多个单号/编号列: "
+                    + "; ".join(doc_desc)
+                    + "。请严格区分内部主键 id、业务单号、商户订单号与支付单号/渠道单号，按用户所问字段核对。"
+                )
+            clock_cols = [k for k in keys if _TIME_KEY.search(k)][:6]
+            unit_meta = {"yuan_cols": tuple(yuan_cols), "fen_cols": tuple(fen_cols)}
+            sibling_meta = {
+                "scores": tuple(score_cols),
+                "doc_nos": tuple(doc_no_cols),
+                "clocks": tuple(clock_cols),
+            }
             sib_prepared = None
             if allow_cluster_probe and rows is not None and summary is None:
                 sib_prepared = self._prepare_s3_probe(
@@ -1354,6 +1451,8 @@ class ActorKnowledge:
                     "published": tuple(dict.fromkeys((*props, *fields))) if not observed else (),
                     "column_labels": merged_col_labels,
                     "code_maps": code_maps,
+                    "unit_meta": unit_meta,
+                    "sibling_meta": sibling_meta,
                     "already_redacted": True,
                 }
                 prepared["schema_owner_dept_fields"] = tuple(
@@ -1515,7 +1614,15 @@ class ActorKnowledge:
         out = list(prepared["out"])
         data_lines = set(prepared["data_lines"])
         if row_sink is not None:
-            info = row_sink(**prepared["row_sink_payload"])
+            sink_payload = dict(prepared["row_sink_payload"])
+            try:
+                sink_params = inspect.signature(row_sink).parameters
+                accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sink_params.values())
+                if not accepts_kw:
+                    sink_payload = {k: v for k, v in sink_payload.items() if k in sink_params}
+            except (TypeError, ValueError):
+                pass
+            info = row_sink(**sink_payload)
             cols_preview = ",".join(str(c) for c in (info.get("columns") or ())[:20])
             out.append(
                 f"本轮行表 {info['name']}，读取回执 {info['receipt']}"
@@ -1523,8 +1630,47 @@ class ActorKnowledge:
             )
             data_lines.add(len(out))
             out.append(json.dumps(info, ensure_ascii=False))
+            if (
+                not info.get("complete")
+                and isinstance(info.get("total"), int)
+                and info["total"] > int(info.get("row_count") or 0)
+            ):
+                out.append(
+                    f"【未读全警告】本接口共有 total={info['total']} 条，当前仅读到 {info['row_count']} 条（complete=False）；"
+                    f"若需列出全部、统计、筛选或找极值，请加大 pageSize 或传 fields 翻页读全后再汇总，"
+                    f"不得拿单页 {info['row_count']}/{info['total']} 当全量答复。"
+                )
             observed = prepared["row_sink_payload"]["rows"]
             if observed:
+                nested_hints: list[str] = []
+                for r in observed[:5]:
+                    if not isinstance(r, dict):
+                        continue
+                    for col, val in r.items():
+                        if not isinstance(col, str) or _SENSITIVE_COL_KEY.search(col) or not isinstance(val, dict):
+                            continue
+                        for sub_k, sub_v in val.items():
+                            if not isinstance(sub_k, str) or _SENSITIVE_COL_KEY.search(sub_k):
+                                continue
+                            hint = f"{col}.{sub_k} -> json_extract({col}, '$.{sub_k}')"
+                            if hint not in nested_hints:
+                                nested_hints.append(hint)
+                            if isinstance(sub_v, dict):
+                                for leaf_k in sub_v:
+                                    if isinstance(leaf_k, str) and not _SENSITIVE_COL_KEY.search(leaf_k):
+                                        leaf_hint = f"{col}.{sub_k}.{leaf_k} -> json_extract({col}, '$.{sub_k}.{leaf_k}')"
+                                        if leaf_hint not in nested_hints:
+                                            nested_hints.append(leaf_hint)
+                                        if len(nested_hints) >= 6:
+                                            break
+                            if len(nested_hints) >= 6:
+                                break
+                        if len(nested_hints) >= 6:
+                            break
+                    if len(nested_hints) >= 6:
+                        break
+                if nested_hints:
+                    out.append("嵌套对象列（SQL 可用 json_extract(列名, '$.子键') 读取）：" + "；".join(nested_hints[:6]))
                 data_lines.add(len(out))
                 shown_rows = prepared["shown_rows"]
                 has_int_time = any(
@@ -1547,7 +1693,7 @@ class ActorKnowledge:
                           if info["complete"] and len(observed) <= 30 else "")
                 if inline and len(inline) <= 9000:
                     out.append(f"全部行（共 {len(observed)} 行，已读完所有页；内联时间字段已按本应用时区换算为 YYYY-MM-DD HH:MM:SS，单表原样字段或名单可直接引用上方读取回执交付，"
-                               f"无需再调 tables/sql 重复取行；若需分转元÷100.0 等单位换算、子集计数、多行聚合、差额、分组或排序极值，须调 sql 计算，{sql_time_note}）：" + inline)
+                               f"无需再调 tables/sql 重复取行；若需按字段实际单位换算（仅标注为「分」的接口原值须 ÷100.0；已为「元」的字段严禁再 ÷100）、子集计数、多行聚合、差额、分组或排序极值，须调 sql 计算，{sql_time_note}）：" + inline)
                 else:
                     out.append("样例（不是全表）：" + json.dumps(shown_rows[:3], ensure_ascii=False)[:2600])
             else:
