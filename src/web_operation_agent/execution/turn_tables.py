@@ -653,16 +653,30 @@ class TurnTables:
         if not isinstance(statement, str) or not re.match(r"\s*(?:SELECT|WITH)\b", statement, re.IGNORECASE):
             raise TurnReadError("sql_refused", "只接受一条 SQLite SELECT 或 WITH 查询。")
         order_enforced = False
+        default_order_applied = False
         original_order = ""
         if preserve_default_order:
-            from .list_order import enforce_sql_default_order
+            from .list_order import (
+                _strip_sql_comments as _strip_order_comments,
+                _top_level_sql_skeleton,
+                enforce_sql_default_order,
+                primary_from_table_alias,
+                sql_has_multi_source,
+            )
 
-            referenced = [t for t in self.tables if re.search(rf"\b{re.escape(t)}\b", statement, re.IGNORECASE)]
+            clean_for_refs = _top_level_sql_skeleton(_strip_order_comments(statement))
+            referenced = [t for t in self.tables if re.search(rf"\b{re.escape(t)}\b", clean_for_refs, re.IGNORECASE)]
+            primary_alias, has_explicit_alias = primary_from_table_alias(statement, self.tables.keys())
+            multi_source = sql_has_multi_source(statement)
+            alias_for_order = primary_alias if (has_explicit_alias or multi_source or len(referenced) > 1) else None
+            before_rewrite = statement
             statement, order_enforced, original_order = enforce_sql_default_order(
                 statement,
                 allow_sort=False,
-                has_row_column=(len(referenced) == 1),
+                single_table_alias=alias_for_order,
+                has_row_column=(primary_alias is not None),
             )
+            default_order_applied = order_enforced or (statement != before_rewrite)
         deadline = time.monotonic() + 1.5
         expired = False
         sources: set[str] = set()
@@ -746,7 +760,7 @@ class TurnTables:
             "sources": [self.tables[name]["receipt"] for name in sorted(sources)],
             "sources_complete": all(self.tables[name]["complete"] for name in sources),
         }
-        tie = self._tie_boundary(conn, statement, authorize, deadline)
+        tie = None if default_order_applied else self._tie_boundary(conn, statement, authorize, deadline)
         if tie is not None:
             out["tie"] = tie
             rows_out = out["rows"]

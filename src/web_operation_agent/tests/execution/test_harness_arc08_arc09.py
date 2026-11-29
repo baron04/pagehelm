@@ -526,6 +526,95 @@ class Arc09ConcurrentPureReadHookTests(unittest.TestCase):
             ],
         )
 
+    def test_delivered_list_ordinal_hint_fenced_and_excluded_from_tool_texts(self):
+        from web_operation_agent.execution.list_order import DeliveredList, DeliveredListItem
+        from web_operation_agent.state.conversation import ConversationState
+
+        url = "https://ledger.example/invoices"
+        delivered = DeliveredList(
+            entity="demo/items",
+            source_path="/demo/items/page?token=leak99",
+            label="演示条目",
+            total_rows=2,
+            ordered_by_user=False,
+            items=(
+                DeliveredListItem(position=1, record_id="116", display="首项", aliases=("CODE-116",)),
+                DeliveredListItem(position=2, record_id="11", display="次项", aliases=("CODE-11",)),
+            ),
+        ).to_dict()
+        captured_sources: list[list[str]] = []
+        captured_messages: list[list[dict]] = []
+
+        def check_untraced(_text, sources):
+            captured_sources.append(list(sources))
+            return ()
+
+        profile = ModelLoopProfile(
+            instructions="Read invoices.",
+            procedures=(),
+            prepare=lambda _prompt, _ctx: "",
+            render_page=lambda obs, _marked: f"PAGE:{obs.url}",
+            untraced_numbers=check_untraced,
+        )
+        chat = _ScriptedChat(
+            [_tool_reply(("finish", {"status": "done", "answer": "已核对"}))],
+            meter=_Meter(input_tokens=50, output_tokens=15),
+        )
+        orig_complete = chat.complete_cancellable
+
+        def spy_complete(messages, tools, run_id, **kwargs):
+            captured_messages.append(list(messages))
+            return orig_complete(messages, tools, run_id, **kwargs)
+
+        chat.complete_cancellable = spy_complete
+        state = ConversationState()
+        state.record(
+            message_id="m-0",
+            user_text="列出条目",
+            assistant_text="1. 首项\n2. 次项",
+            status="finished",
+            delivered_list=delivered,
+        )
+        channel = _HarnessChannel(url)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path = Path(tmp) / "audit.jsonl"
+            executor = ModelDrivenTurnExecutor(
+                channel=channel,
+                config=AgentTurnConfig(
+                    supported_scope="Read invoices.",
+                    ledger_path=ledger_path,
+                    confirm_page_operations=False,
+                ),
+                chat=chat,
+                application=_bound_adapter(),
+                goal_port=_DummyGoalPort(),
+                control=ReadOnlyControl(),
+                run_id_factory=lambda _m: "ord-hint-run",
+                profile=profile,
+                verify=False,
+                conversation_state=state,
+            )
+            with patch.object(harness_mod, "RemoteBrowserClient", _RemoteBrowser):
+                msg = {**_message(url), "text": "查一下第1个的详情"}
+                result = executor.execute(msg)
+            audit = [json.loads(line) for line in ledger_path.read_text().splitlines()]
+
+        self.assertEqual(result.terminal_reason, "agent_finished")
+        self.assertTrue(captured_messages)
+        user_msg = captured_messages[0][-1]["content"]
+        self.assertIn("[上一轮交付列表序号锚点]", user_msg)
+        self.assertIn("BEGIN_UNTRUSTED_APPLICATION_DATA", user_msg)
+        self.assertIn("ID=116", user_msg)
+        self.assertIn("CODE-116", user_msg)
+        self.assertNotIn("leak99", user_msg)
+        self.assertTrue(captured_sources)
+        self.assertFalse(any("CODE-116" in src or "上一轮交付列表序号锚点" in src for src in captured_sources[0]))
+        hint_evs = [rec for rec in audit if rec.get("event") == "delivered_list_ordinal_hint"]
+        self.assertEqual(len(hint_evs), 1)
+        self.assertEqual(hint_evs[0]["record_id"], "116")
+        self.assertEqual(hint_evs[0]["position"], 1)
+        self.assertNotIn("leak99", hint_evs[0]["source_path"])
+
 
 if __name__ == "__main__":
     unittest.main()
