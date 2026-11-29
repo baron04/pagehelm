@@ -865,8 +865,15 @@ def _extract_vue_child_defaults(vue_path: Path, text: str, ts_consts: dict) -> t
     return tuple(out.values())
 
 
-def _compile_vue_create_defaults(source, ui=None) -> tuple[dict[str, tuple[CompiledFieldDefault, ...]], dict[str, tuple[CompiledFieldDefault, ...]]]:
-    """Extract D1 (current actor) and D2 (literal/constant) parent & child create defaults from ``*.vue`` forms."""
+def _compile_vue_create_defaults(
+    source, ui=None,
+) -> tuple[
+    dict[str, tuple[CompiledFieldDefault, ...]],
+    dict[str, tuple[CompiledFieldDefault, ...]],
+    dict[str, frozenset[str]],
+    frozenset[str],
+]:
+    """Extract D1/D2 create defaults, formRules required fields, and standalone view entities from ``*.vue`` forms."""
     ui_src: Path | None = None
     if source is not None and getattr(source, "root", None):
         cand = Path(source.root) / "ui" / "src"
@@ -877,29 +884,62 @@ def _compile_vue_create_defaults(source, ui=None) -> tuple[dict[str, tuple[Compi
         if (cand / "views").is_dir():
             ui_src = cand
     if ui_src is None:
-        return {}, {}
+        return {}, {}, {}, frozenset()
 
     ui_api = ui_src / "api"
     api_creates: dict[str, dict[str, str]] = {}
+    api_lists: dict[str, dict[str, str]] = {}
     if ui_api.is_dir():
         for ts_path in sorted(ui_api.rglob("*.ts")):
             rel = ts_path.relative_to(ui_api).as_posix()
             mod = "api/" + (rel[:-len("/index.ts")] if rel.endswith("/index.ts") else rel[:-len(".ts")])
             txt = ts_path.read_text(encoding="utf-8", errors="ignore")
             fn_urls: dict[str, str] = {}
+            fn_list_urls: dict[str, str] = {}
             for pat in (_POST_URL_ARROW_RE, _POST_URL_FN_RE):
                 for fn_name, url in pat.findall(txt):
                     cleaned = url.strip().removeprefix("/admin-api").strip("/")
                     if cleaned.endswith("/create"):
                         fn_urls[fn_name] = cleaned[:-len("/create")]
+                        fn_list_urls[fn_name] = cleaned[:-len("/create")]
+            for pat in (_GET_URL_ARROW_RE, _GET_URL_FN_RE):
+                for fn_name, url in pat.findall(txt):
+                    cleaned = url.strip().removeprefix("/admin-api").strip("/")
+                    for tail in ("/page", "/list"):
+                        if cleaned.endswith(tail):
+                            fn_list_urls[fn_name] = cleaned[:-len(tail)]
+                            break
             if fn_urls:
                 api_creates[mod] = fn_urls
+            if fn_list_urls:
+                api_lists[mod] = fn_list_urls
 
     ts_consts = _load_ui_constants(ui_src)
     defaults_out: dict[str, tuple[CompiledFieldDefault, ...]] = {}
     child_defaults_out: dict[str, tuple[CompiledFieldDefault, ...]] = {}
+    vue_form_required: dict[str, frozenset[str]] = {}
+    standalone_views: set[str] = set()
     for vue_path in sorted((ui_src / "views").rglob("*.vue")):
         text = vue_path.read_text(encoding="utf-8", errors="ignore")
+        if vue_path.name == "index.vue":
+            idx_aliases: dict[str, str] = {}
+            idx_directs: dict[str, str] = {}
+            for alias, named, mod in _API_IMPORT_RE.findall(text):
+                if alias and mod in api_lists:
+                    idx_aliases[alias] = mod
+                elif named and mod in api_lists:
+                    for tok in named.split(","):
+                        parts = tok.strip().split(" as ")
+                        orig, local = parts[0].strip(), parts[-1].strip()
+                        if orig in api_lists[mod] and local:
+                            idx_directs[local] = api_lists[mod][orig]
+            for obj, fn in re.findall(r"\b(\w+)\.(\w+)\(", text):
+                mod = idx_aliases.get(obj)
+                if mod and fn in api_lists[mod]:
+                    standalone_views.add(api_lists[mod][fn])
+            for local, ent in idx_directs.items():
+                if re.search(r"\b" + re.escape(local) + r"\s*\(", text):
+                    standalone_views.add(ent)
         if "create" not in text and "Create" not in text:
             continue
         aliases: dict[str, str] = {}
@@ -927,11 +967,11 @@ def _compile_vue_create_defaults(source, ui=None) -> tuple[dict[str, tuple[Compi
         entity = next(iter(matched_entities))
 
         field_defaults: dict[str, CompiledFieldDefault] = {}
-        # Check both createDefaultFormData() return literals and ref<{...}> / resetForm() literals
+        # Check createDefaultFormData() return literals, ref<{...}> / untyped ref({...}) and resetForm() literals
         default_pat_triggers = (
             re.compile(r"function\s+createDefaultFormData\b[^{]*\{[\s\S]{0,120}?\breturn\s*(?=\{)"),
             re.compile(r"\bresetForm\b[^{]*\{[\s\S]{0,120}?formData(?:\.value)?\s*=\s*(?=\{)"),
-            re.compile(r"const\s+formData\s*=\s*ref<[^>]+>\s*\(\s*(?=\{)"),
+            re.compile(r"const\s+formData\s*=\s*ref(?:<[^>]+>)?\s*\(\s*(?=\{)"),
         )
         for pat in default_pat_triggers:
             m = pat.search(text)
@@ -955,7 +995,40 @@ def _compile_vue_create_defaults(source, ui=None) -> tuple[dict[str, tuple[Compi
         cdefs = _extract_vue_child_defaults(vue_path, text, ts_consts)
         if cdefs:
             child_defaults_out[entity] = cdefs
-    return defaults_out, child_defaults_out
+        m_rules = re.search(
+            r"\b(?:formRules|rules)\s*(?::[^=]+)?=\s*(?:(?:reactive|ref)(?:<[^>]+>)?\s*\(\s*)?(?=\{)",
+            text,
+        )
+        if m_rules:
+            rblk = _extract_brace_object_literal(text, m_rules.end())
+            if rblk is not None:
+                rblk_clean = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", rblk)
+                req_fields: set[str] = set()
+                for fm in re.finditer(r"^\s*([A-Za-z_]\w*)\s*:\s*\[", rblk_clean, re.M):
+                    fname = fm.group(1)
+                    depth, idx, qchar = 0, fm.end() - 1, ""
+                    while idx < len(rblk_clean):
+                        ch = rblk_clean[idx]
+                        if qchar:
+                            if ch == "\\" and idx + 1 < len(rblk_clean):
+                                idx += 2
+                                continue
+                            if ch == qchar:
+                                qchar = ""
+                        else:
+                            if ch in ("'", '"', "`"):
+                                qchar = ch
+                            elif ch == "[":
+                                depth += 1
+                            elif ch == "]":
+                                depth -= 1
+                                if depth == 0:
+                                    break
+                        idx += 1
+                    if depth == 0 and re.search(r"\brequired\s*:\s*true\b", rblk_clean[fm.end() - 1:idx + 1]):
+                        req_fields.add(fname)
+                vue_form_required[entity] = vue_form_required.get(entity, frozenset()) | frozenset(req_fields)
+    return defaults_out, child_defaults_out, vue_form_required, frozenset(standalone_views)
 
 
 _DO_FIELD_RE = re.compile(r"(?:(?<=^)|(?<=[;{}\s]))private\s+(?!static\b|final\b)[\w<>\[\], ?]+\s+(\w+)\s*(?:=|;)", re.M)
@@ -3026,9 +3099,10 @@ def _compile_yudao_write_catalog_locked(
             kept.append(d)
         return tuple(kept)
 
-    form_defaults, form_child_defaults = _compile_vue_create_defaults(source, ui)
+    form_defaults, form_child_defaults, vue_form_required, standalone_view_entities = _compile_vue_create_defaults(source, ui)
 
     creates: dict[str, CompiledCreateSpec] = {}
+    java_create_required: dict[str, frozenset[str]] = {}
     excluded_create_reasons: dict[str, str] = {}
     updates: dict[str, ConventionUpdateSpec] = {}
     aggregates: dict[str, CompiledAggregateUpdateSpec] = {}
@@ -3896,6 +3970,8 @@ def _compile_yudao_write_catalog_locked(
             side_effects=create_companions,
             validation_rules=val_rules_c,
         )
+        if java_vo is not None:
+            java_create_required[entity] = frozenset(name for name, jf in java_fields.items() if jf.required)
 
     out = {
         "creates": creates,
@@ -3906,6 +3982,9 @@ def _compile_yudao_write_catalog_locked(
         "relations": relations,
         "immutable_fields": immutable_fields,
         "nonnull_refusals": nonnull_refusals,
+        "vue_form_required": vue_form_required,
+        "java_create_required": java_create_required,
+        "standalone_view_entities": standalone_view_entities,
     }
     with _COMPILED_ALL_LOCK:
         _COMPILED_ALL_CACHE[cache_key] = out

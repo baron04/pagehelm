@@ -393,6 +393,7 @@ def _compact_domain_writes(
     relations = [e for e in entries if e["kind"] == "compiled_relation"]
     excluded = [e for e in entries if e["kind"] == "excluded_create"]
 
+    mode = get_compiled_writes_mode()
     prompt_cf = str(prompt or "").casefold()
     segments: list[str] = []
     if dedicated:
@@ -426,7 +427,7 @@ def _compact_domain_writes(
     def _summarize_list(tag: str, items: list[dict], *, show_req: bool = False) -> None:
         if not items:
             return
-        if len(items) <= 20:
+        if mode != "clean_flat" and len(items) <= 20:
             segments.append(f"{tag}[" + "、".join(_format_item(e, show_req=show_req) for e in items) + "]")
             return
         prioritized: list[dict] = []
@@ -439,7 +440,13 @@ def _compact_domain_writes(
             if e.get("kind") == "compiled_aggregate_update" and e["entity"] not in seen_ents:
                 seen_ents.add(e["entity"])
                 prioritized.append(e)
-        if prioritized:
+        if mode == "clean_flat":
+            if prioritized:
+                shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:4])
+                segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，按需调search_api查精确实体)")
+            else:
+                segments.append(f"{tag}(全域共{len(items)}项；按需调search_api查精确实体)")
+        elif prioritized:
             shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:8])
             segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，调search_api查全量)")
         else:
@@ -537,13 +544,19 @@ def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
         }
         return overrides.get(pack.domain_id, pack.write_contract_text)
     if mode == "clean_flat":
+        fallback = "若实体未纳入编译写或预检遇到字段/外键/明细结构不匹配，立即改走目标页面原生表单预填并用 then_highlight 交接。"
+        if pack.domain_id == "crm":
+            return f"{pack.write_contract_text} {fallback}"
         if pack.domain_id == "fms_pay":
-            return "fms/voucher 等含分录明细单据的新增/修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。"
+            return f"扁平配置/开关可用 clean_flat 编译写（create_record/update_record/toggle_record_status），fms/voucher 等含分录明细单据走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。{fallback}"
         if pack.domain_id == "hrm":
             return (
                 "扁平人事记录（如招聘岗位/候选人）可用 create_record/update_record；"
-                "含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。"
+                f"含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。{fallback}"
             )
+        if pack.domain_id == "system_infra":
+            return f"system/user 新建含密码硬排除（仅草稿预填可填非密码项）；部门/岗位/通知公告等用专用 propose_operation 或干净扁平编译写，dict-data 与角色/权限弹窗分配等走原生表单或弹窗勾选交接。{fallback}"
+        return f"优先使用专用 propose_operation 与干净扁平编译写（create_record/update_record/toggle_record_status/assign_record_relations）；{fallback}"
     return pack.write_contract_text
 
 

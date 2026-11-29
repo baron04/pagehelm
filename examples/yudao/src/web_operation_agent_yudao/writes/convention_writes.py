@@ -15,6 +15,7 @@ bound release source tree (`YudaoSource`), never hardcoded to benchmark prompts 
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import os
@@ -62,6 +63,7 @@ YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
 )
 COMPILED_WRITES_MODES = frozenset({"full", "clean_flat", "skills_plus_light", "skills_only"})
 _CLEAN_FLAT_EXCLUDED_PREFIXES = ("ai/", "im/", "mp/", "infra/", "pay/", "statistics/", "iot/")
+_ORPHAN_SUBROW_RE = re.compile(r"-(?:line|lines|detail|details)|-plan-(?:machinery|subject)$")
 _UNBOUND_FK_FIELD_RE = re.compile(r"(?:Id|Ids)$")
 _ORTHO_FOLD_TABLE = str.maketrans({"劵": "券", "帐": "账"})
 _ELIDE_ZHI_RE = re.compile(r"之([前后内中外])")
@@ -3120,31 +3122,85 @@ def _prune_catalog_for_mode(catalog: dict, mode: str) -> dict:
         }
     if mode == "clean_flat":
         aggregates_raw = catalog.get("aggregates") or {}
-        clean_creates = {
-            ent: spec
-            for ent, spec in (catalog.get("creates") or {}).items()
-            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-            and not spec.collections
-            and not spec.side_effects
-            and not _has_unbound_required_fk_create(spec)
-        }
-        clean_updates = {
-            ent: spec
-            for ent, spec in (catalog.get("updates") or {}).items()
-            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-            and ent not in aggregates_raw
-            and not getattr(spec, "side_effects", ())
-            and not _has_unbound_required_fk_update(spec)
-        }
+        all_ents = (
+            set(catalog.get("creates") or ())
+            | set(catalog.get("updates") or ())
+            | set(aggregates_raw)
+        )
+        standalone_views = frozenset(catalog.get("standalone_view_entities") or ())
+
+        def _is_orphan_subrow(ent: str) -> bool:
+            if _ORPHAN_SUBROW_RE.search(ent):
+                return True
+            if standalone_views and ent.startswith("mes/") and ent not in standalone_views:
+                parent_slash = ent.rsplit("/", 1)[0] if "/" in ent else ""
+                parent_dash = ent.rsplit("-", 1)[0] if "-" in ent else ""
+                if parent_slash in all_ents or parent_dash in all_ents:
+                    return True
+            return False
+
+        vue_form_required = catalog.get("vue_form_required") or {}
+        java_create_required = catalog.get("java_create_required") or {}
+        hidden_req_fields_by_ent: dict[str, set[str]] = {}
+        clean_creates: dict[str, CompiledCreateSpec] = {}
+        for ent, spec in (catalog.get("creates") or {}).items():
+            if (
+                ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+                or _is_orphan_subrow(ent)
+                or spec.collections
+                or spec.side_effects
+                or _has_unbound_required_fk_create(spec)
+            ):
+                continue
+            if ent in vue_form_required and ent in java_create_required:
+                vue_req = vue_form_required[ent]
+                java_req = java_create_required[ent]
+                default_fields, _ = _valid_create_default_fields(spec)
+                hidden = {
+                    f.name for f in spec.fields
+                    if f.name in java_req
+                    and f.name not in default_fields
+                    and f.name not in spec.server_computed_fields
+                    and f.name not in vue_req
+                }
+                if hidden:
+                    hidden_req_fields_by_ent[ent] = hidden
+                    continue
+                updated_fields = tuple(
+                    replace(f, required=False)
+                    if (f.required and f.name not in java_req and f.name not in vue_req)
+                    else f
+                    for f in spec.fields
+                )
+                spec = replace(spec, fields=updated_fields)
+            clean_creates[ent] = spec
+
+        clean_updates: dict[str, ConventionUpdateSpec] = {}
+        for ent, spec in (catalog.get("updates") or {}).items():
+            if (
+                ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+                or _is_orphan_subrow(ent)
+                or ent in aggregates_raw
+                or getattr(spec, "side_effects", ())
+                or _has_unbound_required_fk_update(spec)
+            ):
+                continue
+            hidden = hidden_req_fields_by_ent.get(ent)
+            if hidden and any(uf.name in hidden and uf.required for uf in spec.fields):
+                continue
+            clean_updates[ent] = spec
+
         clean_statuses = {
             ent: spec
             for ent, spec in (catalog.get("statuses") or {}).items()
             if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+            and not _is_orphan_subrow(ent)
         }
         clean_relations = {
             ent: rels
             for ent, rels in (catalog.get("relations") or {}).items()
             if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+            and not _is_orphan_subrow(ent)
         }
         return {
             "creates": clean_creates,

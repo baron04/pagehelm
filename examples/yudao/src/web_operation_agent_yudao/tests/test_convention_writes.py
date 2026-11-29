@@ -4623,6 +4623,65 @@ class YudaoConventionWritesTests(unittest.TestCase):
         self.assertEqual(evaluate_validation_rules(order_rule, {"s": "2026-10-25T09:00", "e": "2026-10-25 18:00:00"}), [])
         self.assertEqual(len(evaluate_validation_rules(order_rule, {"s": "2026-10-25T19:00", "e": "2026-10-25 18:00:00"})), 1)
 
+    def test_clean_flat_static_cleanups_subrows_and_vue_required_mismatches(self):
+        from web_operation_agent.business.compiled_writes import CompiledCreateSpec
+        from web_operation_agent.business.convention_writes import ConventionFieldSpec, ConventionUpdateSpec
+        from web_operation_agent_yudao.writes.convention_writes import _prune_catalog_for_mode
+
+        f_req_id = ConventionFieldSpec(name="dictType", kind="string", label="字典类型", required=True)
+        f_lbl = ConventionFieldSpec(name="label", kind="string", label="标签", required=True)
+        f_opt_openapi = ConventionFieldSpec(name="remark", kind="string", label="备注", required=True)
+        creates = {
+            "mes/dv/repair": CompiledCreateSpec(entity="mes/dv/repair", label="维修", fields=(f_lbl,), defaults=()),
+            "mes/dv/repair-line": CompiledCreateSpec(entity="mes/dv/repair-line", label="维修行", fields=(f_lbl,), defaults=()),
+            "mes/wm/item-receipt-detail": CompiledCreateSpec(entity="mes/wm/item-receipt-detail", label="明细", fields=(f_lbl,), defaults=()),
+            "mes/dv/repair/substep": CompiledCreateSpec(entity="mes/dv/repair/substep", label="子步", fields=(f_lbl,), defaults=()),
+            "system/dict-data": CompiledCreateSpec(entity="system/dict-data", label="字典数据", fields=(f_req_id, f_lbl), defaults=()),
+            "oa/meeting-room-booking": CompiledCreateSpec(entity="oa/meeting-room-booking", label="会议室预定", fields=(f_lbl, f_opt_openapi), defaults=()),
+        }
+        updates = {
+            "mes/dv/repair-line": ConventionUpdateSpec(entity="mes/dv/repair-line", label="维修行", fields=(f_lbl,)),
+            "system/dict-data": ConventionUpdateSpec(entity="system/dict-data", label="字典数据", fields=(f_req_id, f_lbl)),
+            "oa/meeting-room-booking": ConventionUpdateSpec(entity="oa/meeting-room-booking", label="会议室预定", fields=(f_lbl,)),
+        }
+        raw_cat = {
+            "creates": creates,
+            "excluded_create_reasons": {},
+            "updates": updates,
+            "aggregates": {},
+            "statuses": {},
+            "relations": {},
+            "immutable_fields": {},
+            "nonnull_refusals": {},
+            "vue_form_required": {
+                "system/dict-data": frozenset({"label"}),
+                "oa/meeting-room-booking": frozenset({"label"}),
+            },
+            "java_create_required": {
+                "system/dict-data": frozenset({"dictType", "label"}),
+                "oa/meeting-room-booking": frozenset({"label"}),
+            },
+            "standalone_view_entities": frozenset({"mes/dv/repair", "oa/meeting-room-booking", "system/dict-data"}),
+        }
+        pruned = _prune_catalog_for_mode(raw_cat, "clean_flat")
+        self.assertNotIn("mes/dv/repair-line", pruned["creates"])
+        self.assertNotIn("mes/dv/repair-line", pruned["updates"])
+        self.assertNotIn("mes/wm/item-receipt-detail", pruned["creates"])
+        self.assertNotIn("mes/dv/repair/substep", pruned["creates"])
+        self.assertNotIn("system/dict-data", pruned["creates"])
+        self.assertNotIn("system/dict-data", pruned["updates"])
+        self.assertIn("oa/meeting-room-booking", pruned["creates"])
+        remark_field = next(f for f in pruned["creates"]["oa/meeting-room-booking"].fields if f.name == "remark")
+        self.assertFalse(remark_field.required)
+
+        # When java_create_required lacks an entity (e.g. Java VO unavailable), do not downgrade OpenAPI required.
+        raw_cat_no_java = {**raw_cat, "java_create_required": {}}
+        pruned_no_java = _prune_catalog_for_mode(raw_cat_no_java, "clean_flat")
+        self.assertIn("system/dict-data", pruned_no_java["creates"])
+        self.assertTrue(
+            next(f for f in pruned_no_java["creates"]["oa/meeting-room-booking"].fields if f.name == "remark").required
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
