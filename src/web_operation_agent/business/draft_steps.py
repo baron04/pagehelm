@@ -29,7 +29,10 @@ class DraftStepPermit:
     def __post_init__(self):
         ActionPermit(self.binding_digest, ActionEffect.TRANSIENT_DRAFT, self.review, self.postcondition)
         if (self.persistence != "transient_until_submit"
-                or self.step not in {"enter_value", "open_entry", "open_choice", "add_line"}
+                or self.step not in {
+                    "enter_value", "open_entry", "open_choice", "add_line",
+                    "picker_confirm", "toggle_switch",
+                }
                 or any(not isinstance(v, str) or not 0 < len(v) <= 200 for v in (self.form, self.instance))
                 or not isinstance(self.values, tuple) or len(self.values) > 12
                 or any(not isinstance(pair, tuple) or len(pair) != 2

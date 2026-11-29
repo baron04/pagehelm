@@ -1,4 +1,4 @@
-"""Unit tests for Phase 56 scoped page-module context, compiled-writes modes, and reasoning plumbing."""
+"""Unit tests for scoped page-module context, compiled-writes modes, and reasoning plumbing."""
 from __future__ import annotations
 
 import os
@@ -167,7 +167,7 @@ def _sample_openapi() -> dict:
     }
 
 
-class Phase56ScopedContextTests(unittest.TestCase):
+class ScopedModuleContextTests(unittest.TestCase):
     def test_gpt62_sol_registered_in_prices(self):
         p = price_for("gpt-6.2-sol", self_hosted=False)
         self.assertEqual(p["currency"], "CNY")
@@ -402,7 +402,7 @@ class Phase56ScopedContextTests(unittest.TestCase):
                 native_writes=True,
             )
             op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 39)
+            self.assertEqual(len(op_names), 40)
             self.assertNotIn("create_record", op_names)
             self.assertEqual(resolve_write_route_capability(app.goal_port), YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY)
 
@@ -649,7 +649,7 @@ class Phase56ScopedContextTests(unittest.TestCase):
                 native_writes=True,
             )
             op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 41)  # 39 curated Skill ops + toggle_record_status + assign_record_relations
+            self.assertEqual(len(op_names), 42)  # 40 curated Skill ops + toggle_record_status + assign_record_relations
             self.assertNotIn("create_record", op_names)
             self.assertNotIn("update_record", op_names)
             self.assertIn("toggle_record_status", op_names)

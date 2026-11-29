@@ -388,6 +388,15 @@ class NativeSubmitMixin:
                 if record is None:
                     raise ContractRefused("record_unreadable")
                 turn.setdefault("form_record_baselines", {})[key] = record
+                conventions = getattr(port, "contract", lambda: None)()
+                if conventions is not None:
+                    try:
+                        drops = self._opening_field_drops(record, form.model, form, conventions)
+                        if drops:
+                            dropped_labels = frozenset(label for _, label, _, _ in drops)
+                            turn.setdefault("form_opening_dropped_labels", {})[key] = dropped_labels
+                    except ContractRefused:
+                        pass
             if prefixes:
                 # Where the person's own press would land if this form is handed over.
                 turn.setdefault("submit_targets", {})[
@@ -404,6 +413,88 @@ class NativeSubmitMixin:
             baselines[key] = None
             s.ledger.append("native_submit_baseline", captured=False, reason="record_unreadable",
                             detail=str(exc)[:80])
+
+    @staticmethod
+    def _opening_field_drops(
+        record: dict,
+        loaded_model: dict,
+        current: FormData,
+        conventions,
+        *,
+        request_text: str = "",
+    ) -> list[tuple[str, str, object, object]]:
+        """Visible non-volatile update fields that had values in the record, were blanked at open, and remain blank."""
+        def _blank(val) -> bool:
+            if val is None:
+                return True
+            if isinstance(val, str):
+                return not val.strip()
+            if isinstance(val, (list, tuple, dict, set)):
+                return len(val) == 0
+            return False
+
+        comparison = record_model(record, current.model, conventions)
+        comp_clean = strip_volatile(comparison, conventions.volatile_keys)
+        loaded_clean = strip_volatile(loaded_model, conventions.volatile_keys)
+        conversions = conversion_fields(comp_clean, loaded_clean, conventions=conventions)
+        conversion_props = {path[0] for path in conversions if path}
+        item_props = {item.prop for item in current.items if item.label}
+        clear_intent = bool(re.search(r"清空|清除|置空|去掉|移除|删除", request_text or ""))
+        drops: list[tuple[str, str, object, object]] = []
+        for prop in sorted(current.model):
+            if prop == "id" or prop in conversion_props or prop not in comp_clean or prop not in item_props:
+                continue
+            orig_val = comp_clean.get(prop)
+            cur_val = current.model.get(prop)
+            if not _blank(orig_val) and _blank(loaded_clean.get(prop)) and _blank(cur_val):
+                label = current.label(prop)
+                negated_clear = bool(label and re.search(
+                    r"(?:不要|别|勿|不能|不可|保留|维持).{0,8}(?:清空|清除|置空|去掉|移除|删除|" + re.escape(label) + r")",
+                    request_text or "",
+                ))
+                if clear_intent and not negated_clear and label and label in (request_text or ""):
+                    continue
+                drops.append((prop, label, orig_val, cur_val))
+        return drops
+
+    def detect_opening_field_drops(
+        self,
+        s,
+        turn,
+        element,
+        *,
+        request_text: str = "",
+    ) -> list[tuple[str, str, object, object]]:
+        """Detect visible update fields blanked on open that remain blank before form handoff."""
+        if self.native_submit is None or element is None:
+            return []
+        key = self._form_key(element)
+        if key is None:
+            return []
+        loaded = (turn.get("form_baselines") or {}).get(key)
+        baseline = (turn.get("form_record_baselines") or {}).get(key)
+        if loaded is None or baseline is None or loaded.mode != "update":
+            return []
+        try:
+            page = getattr(s, "page", None)
+            if page is not None and callable(getattr(page, "execute", None)) and not hasattr(s, "ledger"):
+                outcome = page.execute("form_model", {"ref": element.ref, "kind": "form"})
+                receipt = getattr(outcome, "receipt", None)
+                if receipt is None or not receipt.ok or not isinstance(receipt.form_data, dict):
+                    return []
+                current = FormData.from_json(receipt.form_data)
+            else:
+                current, _raw = self._read_form(s, element)
+            conventions = self._conventions(self.native_submit)
+            return self._opening_field_drops(
+                baseline,
+                loaded.model,
+                current,
+                conventions,
+                request_text=request_text,
+            )
+        except ContractRefused:
+            return []
 
     @staticmethod
     def _form_key(element):

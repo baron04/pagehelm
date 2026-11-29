@@ -19,8 +19,8 @@ import {
 } from './formModel'
 import {canonicalUrl} from './navigation'
 import {
-  formControlLabel, formControlScope, formFieldName, isSensitiveFormControl,
-  refIndex, type ElementLike,
+  formControlLabel, formControlScope, formFieldName, isEditableControlRoot,
+  isSensitiveFormControl, refIndex, type ElementLike,
 } from './pageModel'
 import {radioChoices, radioEnabled, radioGroup, radioLabel, radioSelectionMatches} from './radio'
 import type {Redactor} from './redaction'
@@ -193,6 +193,12 @@ export function inputFormControl(
           throw new Error('execution_failed: entered form control changed before local commit')
         }
         element.dispatchEvent(new Event('change', {bubbles: true}))
+        element.blur()
+      } else if (commit && element instanceof HTMLElement
+          && (element.isContentEditable || element.getAttribute('contenteditable') === 'true')) {
+        if (!element.isConnected) {
+          throw new Error('execution_failed: entered form control changed before local commit')
+        }
         element.blur()
       }
       entered.remember(element, redactor)
@@ -650,15 +656,18 @@ export function verifyFormFields(
       if (!(live instanceof Element) || formInstance(live) !== binding.instance) return false
     } else if (formFieldName(live) !== binding.field) return false
     const tag = String(live.tagName || '').toLowerCase()
+    const editable = isEditableControlRoot(live)
     const declared = live.getAttribute?.('role')
     const control = declared === 'radiogroup' ? 'radiogroup' : tag === 'select' ? 'select' : declared === 'combobox' ? 'combobox'
       : declared === 'spinbutton' || tag === 'input' && live.type === 'number' ? 'spinbutton' : 'textbox'
     if (!binding.ref && (control !== binding.control ||
-        !['input', 'textarea', 'select'].includes(tag) && control !== 'radiogroup')) return false
+        !['input', 'textarea', 'select'].includes(tag) && control !== 'radiogroup' && !editable)) return false
     if (binding.control === 'select' && tag !== 'select') {
       return false
     }
-    const shown = String(live.value ?? '')
+    const shown = editable
+      ? String(live.textContent || '').replace(/\s+/g, ' ').trim()
+      : String(live.value ?? '')
     if (binding.option_label !== undefined) {
       if (binding.control === 'radiogroup') return typeof binding.option_label === 'string' &&
         binding.option_label.length <= browserContract.form_handoff.max_label_chars &&
@@ -671,6 +680,9 @@ export function verifyFormFields(
     if (binding.control === 'spinbutton') {
       const expected = numericValue(binding.value)
       return expected !== undefined && numericValue(shown) === expected
+    }
+    if (editable) {
+      return shown === String(binding.value ?? '').replace(/\s+/g, ' ').trim()
     }
     return shown === binding.value
   })

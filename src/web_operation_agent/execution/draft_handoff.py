@@ -62,13 +62,23 @@ def add_draft_lines(context, button, count):
             return refused()
         target = buttons[0]
         scope, lifetime = target.attrs["form_scope"], target.attrs["form_lifetime"]
+        before_dialogs = {
+            e.attrs.get("form_scope")
+            for e in before.elements
+            if str(e.attrs.get("form_scope", "")).startswith("dialog")
+        }
+
         def snapshot(obs):
             fields = [e for e in draft_fields(obs) if e.attrs["form_scope"] == scope]
-            if any(e.attrs.get("form_lifetime") != lifetime for e in fields):
+            if any(not e.attrs.get("form_lifetime") for e in fields):
                 return None
-            # Instance changes on addition; semantic identities and values must not.
-            pairs = [(field_identity(e)[:1] + field_identity(e)[2:], field_value(e)) for e in fields]
+            # Instance changes on addition; each field's semantic identity, value, and lifetime must not.
+            pairs = [
+                (field_identity(e)[:1] + field_identity(e)[2:], (field_value(e), e.attrs["form_lifetime"]))
+                for e in fields
+            ]
             return dict(pairs) if len(dict(pairs)) == len(pairs) else None
+
         old = snapshot(before)
         if old is None:
             return refused()
@@ -76,11 +86,26 @@ def add_draft_lines(context, button, count):
         if outcome.state != "completed":
             return LoopToolResult("明细建行未完成，请核对当前观察。", kind="page", state=outcome.state,
                                   dispatch=outcome.dispatch, error_code=outcome.error_code)
-        after, current = context.obs, snapshot(context.obs)
+        after = context.obs
+        after_dialogs = {
+            e.attrs.get("form_scope")
+            for e in after.elements
+            if str(e.attrs.get("form_scope", "")).startswith("dialog")
+        }
+        if after_dialogs - before_dialogs:
+            return LoopToolResult(
+                "点击建行按钮后打开了选择弹窗（而非直接新增空行）；"
+                "请先在当前弹窗中筛选/勾选目标并点击确定，再继续填写明细。",
+                kind="page",
+                state="unverified",
+                error_code="picker_dialog_opened",
+            )
+        current = snapshot(after)
         anchors = [e for e in after.elements if e.attrs.get("form_scope") == scope
                    and e.attrs.get("form_lifetime") == lifetime]
-        if (old is None or current is None or not anchors or before.url != after.url
-                or before.page_route != after.page_route or not old.keys() < current.keys()
+        if (old is None or current is None or not anchors
+                or before.url != after.url or before.page_route != after.page_route
+                or not old.keys() < current.keys()
                 or any(current[key] != value for key, value in old.items())):
             return refused()
     return None

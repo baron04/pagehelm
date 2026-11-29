@@ -26,6 +26,7 @@ import {
   hasVisibleElError,
   hasVisibleElLoading,
   installElOverlayOffset,
+  isElPickerConfirmButton,
   readElFormFacets,
   readElFormModel,
   readElPaginationControl,
@@ -534,7 +535,8 @@ export function createPageFacts({view = window, doc = document} = {}) {
       const main = sections[0].el
       const render = [instance.subTree], rendered = new Set()
       // A list showing fifty or a hundred rows renders tens of thousands of nodes; at
-      // 8192 such a page could never prove it had arrived.
+      // 8192 such a page could never prove it had arrived. Prune ElOption leaf subtrees
+      // so option-heavy forms do not exhaust the bound.
       const renderLimit = 65536
       let content = false
       // Bound element wrappers and child components together; truncation must
@@ -546,7 +548,10 @@ export function createPageFacts({view = window, doc = document} = {}) {
         if (node.suspense?.pendingBranch || node.component &&
             (!isLiveComponent(node.component) || errorComponent(node.component))) return undefined
         if (node.el?.nodeType === 1 && node.el.isConnected && main.contains(node.el) && isElVisible(node.el)) content = true
-        if (node.component) render.push(node.component.subTree)
+        if (node.component) {
+          const compName = node.component.type?.name || node.component.type?.__name
+          if (compName !== 'ElOption' && compName !== 'ElOptionGroup') render.push(node.component.subTree)
+        }
         if (Array.isArray(node.children)) {
           if (node.children.length + render.length > renderLimit) return undefined
           render.push(...node.children)
@@ -902,6 +907,7 @@ export function readElementRowRecord(element) {
 /** Local binding facts only; application effect review still owns action authority. */
 export function readElementPageControl(element) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return undefined
+  if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}
   if (element.closest('[role="dialog"],dialog')) return nativeFormContext(element)
   const nodeRoot = element.closest('.el-tree-node[role="treeitem"]')
   const hit = nodeRoot?.querySelector(':scope > .el-tree-node__content')
@@ -1036,6 +1042,7 @@ export function withUserStatusControls(selectorMap, html, root = document) {
   // Other native scalar switches expose their mounted column property and exact values.
   for (const area of root.querySelectorAll('.el-table .el-switch')) {
     if (lines.length >= 32) break
+    if (area.closest('[role="dialog"],dialog')) continue
     if ([...selectorMap.values()].some(value => value.ref === area)) continue
     const rect = area.getBoundingClientRect()
     if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= window.innerHeight) continue

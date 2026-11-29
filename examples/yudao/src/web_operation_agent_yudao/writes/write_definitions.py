@@ -163,7 +163,7 @@ RECORD_CONTRACTS = (
             RecordRelation("leader", "leaderUserId", "system/user", "system/user/simple-list", name_field="nickname"))),
     RecordContract("system_notice", "system/notice", "系统通知公告", json.dumps(NOTICE_FIELDS),
         ("title", "type", "content", "status"), (("type", "system_notice_type"),),
-        operations=("create",), name_field="title"),
+        operations=("create", "update"), name_field="title"),
     RecordContract("product_brand", "product/brand", "商品品牌", json.dumps(BRAND_FIELDS),
         ("name", "picUrl", "sort", "status")),
     RecordContract("product_category", "product/category", "商品分类", json.dumps(PRODUCT_CATEGORY_FIELDS),
@@ -213,6 +213,7 @@ BACKEND_WRITE_ATOMICITY = MappingProxyType({
     "promotion_coupon_template_status": (False, "CouponTemplateServiceImpl#updateCouponTemplateStatus"),
     "promotion_seckill_activity_close": (False, "SeckillActivityServiceImpl#closeSeckillActivity"),
     "system_notice_create": (False, "NoticeServiceImpl#createNotice"),
+    "system_notice_update": (False, "NoticeServiceImpl#updateNotice"),
     "product_brand_create": (False, "ProductBrandServiceImpl#createBrand"),
     "product_brand_update": (False, "ProductBrandServiceImpl#updateBrand"),
     "product_category_create": (False, "ProductCategoryServiceImpl#createCategory"),
@@ -291,5 +292,5 @@ def record_entries():
         if contract.prefix == "crm_clue":
             description += "创建须指定当前可选负责人；修改不转移负责人或转为客户。"
         if contract.prefix == "system_notice":
-            description += "只建系统通知记录，不推送消息；与 OA 发布区分。"
+            description += "只修改系统通知记录，不推送消息；与 OA 发布区分。" if update else "只建系统通知记录，不推送消息；与 OA 发布区分。"
         yield name, description, contract, schema, references, literals, bindings

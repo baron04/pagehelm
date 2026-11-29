@@ -288,7 +288,7 @@ def structured_write_routing_rules(
             )
         elif direct_skill_operations and cap.compiled_api_writes:
             lines.append(
-                "- 路 1（39 个专用 Skill + 轻量开关/关系直写走批准卡）：本部署仅对 39 个专用 Skill（propose_operation）"
+                "- 路 1（40 个专用 Skill + 轻量开关/关系直写走批准卡）：本部署仅对 40 个专用 Skill（propose_operation）"
                 "以及两态启停/上下架（toggle_record_status）、多对多关联分配（assign_record_relations）开放 API 直写；"
                 "缺失必填值或目标有同名歧义时调 finish(status='need_input') 追问，"
                 "修改备注除非明示追加否则按用户给定新文本写入，**专用 Skill 已覆盖的操作在用户未明示草稿预填时严禁滑向网页表单**；"
@@ -296,7 +296,7 @@ def structured_write_routing_rules(
             )
         elif direct_skill_operations:
             lines.append(
-                "- 路 1（39 个专用 Skill 操作走批准卡直写）：本部署仅对专用 Skill 操作开放 API 直写"
+                "- 路 1（40 个专用 Skill 操作走批准卡直写）：本部署仅对专用 Skill 操作开放 API 直写"
                 "（见末尾激活业务域契约中的 propose_operation 清单或用 search_api 查询）；"
                 "凡命中专用操作的实体必须调用 propose_operation(operation, inputs)，缺失必填值或存在多候选时调 finish(status='need_input') 追问，"
                 "修改备注除非明示追加否则按用户给定新文本写入，**专用 Skill 已覆盖的实体在用户未明示草稿预填时严禁滑向网页表单**；"
@@ -594,12 +594,23 @@ def _business_handoff_ready(observation, element, request: str, *, detail_target
         return False
     if observation.record_route == route:
         return detail_target
+    has_labeled_form = any(e.attrs.get("form_scope") or e.attrs.get("field_label") for e in observation.elements)
+    has_standalone_inputs = any(
+        e.role in {"textbox", "spinbutton", "combobox"}
+        and e.attrs.get("disabled") != "true"
+        and e.attrs.get("readonly") != "true"
+        for e in observation.elements
+    )
+    has_list_search = any(
+        e.role == "button" and plain(e.name) in {"搜索", "查询"}
+        for e in observation.elements
+    )
     if (
         observation.page_read is None
         and not element.attrs.get("record_id")
         and not element.attrs.get("record_table")
         and plain(element.name) in SUBMIT_WORDS
-        and any(e.attrs.get("form_scope") or e.attrs.get("field_label") for e in observation.elements)
+        and (has_labeled_form or (has_standalone_inputs and not has_list_search))
     ):
         return True
     return list_target

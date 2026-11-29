@@ -4,7 +4,7 @@ import {PageController as GenericPageController, getElementByIndex as controller
 import {findElSelectWrapperForClick, isElSubMenuContainer,
   shouldAvoidSelectInnerInput} from '../element-plus/select.js'
 import {annotateElRangeEndControls} from '../element-plus/date-picker.js'
-import {annotateElRequiredControls} from '../element-plus/form.js'
+import {annotateElRequiredControls, readElControlLabel} from '../element-plus/form.js'
 import {
   isElMonthRangeInput,
   isElRangePickerInput,
@@ -96,6 +96,41 @@ export async function inputTextElement(element, text, invoked = () => {}) {
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, text)
   element.dispatchEvent(new EventCtor('input', {bubbles: true}))
   await pause(100)
+}
+
+/** Typing into a contenteditable rich-text editor, triggering input events on commit/replace. */
+export async function inputContentEditableElement(element, text, invoked = () => {}) {
+  await clickElement(element, invoked)
+  const doc = element.ownerDocument
+  const win = doc.defaultView
+  element.focus?.({preventScroll: true})
+  const sel = win?.getSelection?.() || doc.getSelection?.()
+  if (sel && typeof doc.createRange === 'function') {
+    const range = doc.createRange()
+    range.selectNodeContents(element)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    doc.dispatchEvent(new (win?.Event ?? Event)('selectionchange'))
+    await pause(60)
+  }
+  notify(invoked)
+  const inserted = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)
+  await pause(80)
+  const wantedNorm = String(text || '').replace(/\s+/g, ' ').trim()
+  const actualNorm = String(element.textContent || '').replace(/\s+/g, ' ').trim()
+  if (!inserted || actualNorm !== wantedNorm) {
+    const InputCtor = win?.InputEvent ?? win?.Event ?? Event
+    const proceed = element.dispatchEvent(new InputCtor('beforeinput', {
+      bubbles: true, cancelable: true, inputType: 'insertReplacementText', data: text,
+    }))
+    if (proceed) {
+      element.textContent = text
+      element.dispatchEvent(new InputCtor('input', {
+        bubbles: true, inputType: 'insertText', data: text,
+      }))
+    }
+    await pause(80)
+  }
 }
 
 export class PageController extends GenericPageController {
@@ -220,9 +255,17 @@ export class PageController extends GenericPageController {
     return finish(result)
   }
 
-  /** The generic `inputText`; what is neither an input nor a text area is left to it. */
+  /** The generic `inputText`; what is neither an input nor a text area is left to it unless contenteditable. */
   async typed(index, element, text, invoked = () => {}) {
     if (!['INPUT', 'TEXTAREA'].includes(element.tagName)) {
+      if (element.isContentEditable || element.getAttribute?.('contenteditable') === 'true') {
+        try {
+          await inputContentEditableElement(element, text, invoked)
+          return {success: true, message: `Input text (${text}) into element (${this.elementTextMap.get(index) ?? index}).`}
+        } catch (error) {
+          return {success: false, message: `Failed to input text: ${error}`}
+        }
+      }
       notify(invoked)
       return super.inputText(index, text)
     }
@@ -267,6 +310,7 @@ export function readElementPageControl(element) {
   const record = bindings && boundRecord(element)
   return record ? {kind: 'record', ...record} : ordinaryControl(element)
 }
+export {readElControlLabel as readElementControlLabel}
 export {readPageBlocker, readPageRecordRoute, readPageRoute, readPageQuery, readPageRead,
   readElementNavigation, readElementFormModel, restoreElementFormModel, readElementRowRecord, openPage} from './page-facts.js'
 export {acceptReadSource, installOverlayOffset, readConfirmBox, pressConfirmButton, readSubmitBusy} from './form-surface.js'

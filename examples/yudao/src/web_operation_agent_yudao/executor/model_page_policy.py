@@ -547,7 +547,13 @@ class NativeDraftSteps:
                     "instance": instance, "label": label, "mark": mark, "ref": element.ref,
                     "lifetime": attrs.get("form_lifetime", "")}
         values = ()
-        if scope.startswith("dialog") and not self.review.allow_edit_prefill:
+        is_picker_confirm = (
+            element.tag == "button"
+            and attrs.get("picker_confirm") == "true"
+            and attrs.get("native_submit") != "true"
+            and attrs.get("type") not in {"submit", "image"}
+        )
+        if scope.startswith("dialog") and not self.review.allow_edit_prefill and not is_picker_confirm:
             binding = self._form_binding(before, scope, instance)
             if binding != ("create", ""):
                 raise ActionAdmissionRefused("unreviewed")
@@ -596,7 +602,15 @@ class NativeDraftSteps:
         elif scope.startswith("dialog"):
             if not instance:
                 raise ActionAdmissionRefused("invalid_target")
-            if (element.tag == "button" and not _unsafe_button(element)
+            if (is_picker_confirm
+                    and (self.review.permits("fields", route) or self.review.permits("query", route))):
+                step = "picker_confirm"
+            elif (element.role == "switch" and self.review.permits("fields", route)
+                  and label and not form_control_unavailable(attrs)
+                  and not (attrs.get("row_id") or attrs.get("record_id") or attrs.get("record_table"))):
+                prepared["before_checked"] = attrs.get("aria-checked") or attrs.get("value") or ""
+                step = "toggle_switch"
+            elif (element.tag == "button" and not _unsafe_button(element)
                     and self.review.permits("lines", route, element.name.strip())
                     and (_line_add_button(element) or self.review.reviewed_control(
                         "lines", route, element.name.strip()))):
@@ -633,6 +647,9 @@ class NativeDraftSteps:
             forms = {(e.attrs.get("form_scope"), e.attrs.get("form_instance")) for e in observation.elements
                      if str(e.attrs.get("form_scope", "")).startswith("dialog") and e.attrs.get("form_instance")}
             return len(forms) == 1
+        if expected["step"] == "picker_confirm":
+            return not [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
+                        and e.attrs.get("form_instance") == expected["instance"]]
         if "form_binding" in expected and self._form_binding(
                 observation, expected["scope"], expected["instance"]) != expected["form_binding"]:
             return False
@@ -641,10 +658,19 @@ class NativeDraftSteps:
         if not controls and expected["step"] != "add_line":
             return False
         if expected["step"] == "add_line":
-            controls = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
-                        and e.attrs.get("form_lifetime") == expected["lifetime"]]
-            lines = self._lines(replace(observation, elements=controls), expected["scope"])
-            return bool(controls) and set(expected["lines"]) < lines and len(lines) == len(expected["lines"]) + 1
+            anchors = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
+                       and e.attrs.get("form_lifetime") == expected["lifetime"]]
+            scope_controls = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
+                              and e.attrs.get("form_lifetime")]
+            lines = self._lines(replace(observation, elements=scope_controls), expected["scope"])
+            return bool(anchors) and set(expected["lines"]) < lines and len(lines) == len(expected["lines"]) + 1
+        if expected["step"] == "toggle_switch":
+            matches = [e for e in controls if e.role == "switch"
+                       and (e.attrs.get("field_label") or e.attrs.get("title")) == expected["label"]]
+            if len(matches) != 1:
+                return False
+            after_checked = matches[0].attrs.get("aria-checked") or matches[0].attrs.get("value") or ""
+            return after_checked in {"true", "false"} and after_checked != expected["before_checked"]
         if expected["step"] == "open_choice":
             matches = [e for e in controls if (e.attrs.get("field_label") or e.attrs.get("title")) == expected["label"]]
             return (len(matches) == 1 and matches[0].role == expected["role"] and matches[0].tag == expected["tag"]

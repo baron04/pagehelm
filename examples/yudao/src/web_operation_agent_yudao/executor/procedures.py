@@ -161,6 +161,29 @@ def _draft_field_named(label: str, text: str, *, labels=()) -> bool:
     return any(word in text for word in aliases.get(label, (label,)))
 
 
+def _value_mentioned_in_request(value: str, compact_request: str) -> bool:
+    """Match an entered field value against the user's request, including common date notations."""
+    compact_val = re.sub(r"\s+", "", value or "")
+    if not compact_val:
+        return False
+    if compact_val in compact_request:
+        return True
+    date_m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)", value.strip())
+    if date_m:
+        y, mo, d = int(date_m.group(1)), int(date_m.group(2)), int(date_m.group(3))
+        variants = (
+            f"{y}年{mo}月{d}日",
+            f"{y}年{mo:02d}月{d:02d}日",
+            f"{mo}月{d}日",
+            f"{mo:02d}月{d:02d}日",
+            f"{y}/{mo}/{d}",
+            f"{y}/{mo:02d}/{d:02d}",
+        )
+        if any(v in compact_request for v in variants):
+            return True
+    return False
+
+
 def _unrequested_draft_fields(
     fields: list[dict],
     current: str,
@@ -177,7 +200,7 @@ def _unrequested_draft_fields(
     return [
         label for label, value in items
         if label in labels and label not in named_now
-        and not (value and re.sub(r"\s+", "", value) in current)
+        and not _value_mentioned_in_request(value, current)
         and (named_now or not _draft_field_named(label, history, labels=labels))
     ]
 
@@ -411,7 +434,8 @@ class YudaoProceduresBase:
     """Application knowledge and bounded page procedures for the shared loop."""
 
     def __init__(self, knowledge, goal_port, origin, *, turn_context: SlimTurnContext | None = None,
-                 conventions=(), publish_step=None, check_fired=None):
+                 conventions=(), publish_step=None, check_fired=None, check_opening_drops=None,
+                 check_edit_ambiguity=None):
         self.knowledge, self.goal_port = knowledge, goal_port
         self.conventions = tuple(conventions or ())
         self.application = SimpleNamespace(descriptor=SimpleNamespace(origin=origin))
@@ -420,7 +444,34 @@ class YudaoProceduresBase:
         self.turn_context = turn_context if turn_context is not None else SlimTurnContext()
         self._publish_step_cb = publish_step
         self._check_fired_cb = check_fired
+        self._check_opening_drops_cb = check_opening_drops
+        self._check_edit_ambiguity_cb = check_edit_ambiguity
         self._last_action_receipt = None
+
+    def _pre_handoff_refusal(self, s, policy_turn, element, *, request_text: str = "") -> LoopToolResult | None:
+        if policy_turn is None or element is None:
+            return None
+        amb_cb = getattr(self, "_check_edit_ambiguity_cb", None)
+        if callable(amb_cb):
+            amb_res = amb_cb(s, policy_turn, element, request_text)
+            if amb_res is not None:
+                return amb_res
+        cb = getattr(self, "_check_opening_drops_cb", None)
+        if not callable(cb):
+            return None
+        drops = cb(s, policy_turn, element, request_text) or ()
+        if not drops:
+            return None
+        detail = "；".join(f"{lbl}（{prop}）：原值={orig} → 当前表单为空" for prop, lbl, orig, _ in drops)
+        return LoopToolResult(
+            "不能标出提交按钮：编辑表单打开时页面自动清空了原记录已有字段，直接保存会覆盖丢失原值（"
+            + detail
+            + "）。如能在页面上补选恢复原值请恢复后再交接；若无法恢复请勿标出提交按钮，"
+              "直接说明已填草稿与上述清空风险由用户自行核对处理。",
+            kind="page",
+            state="refused",
+            error_code="opening_changes",
+        )
 
     def _ctx(self) -> SlimTurnContext:
         ctx = getattr(self, "turn_context", None)
@@ -1097,6 +1148,10 @@ class YudaoProceduresBase:
                 return LoopToolResult("不能标出提交按钮：本轮这项提交的请求已被拒绝，"
                                       "按反馈处理后再请求提交。", kind="page",
                                       state="refused", error_code=blocked_code)
+            if plain(element.name) in SUBMIT_WORDS and _business_scope(element.attrs.get("form_scope")):
+                guard_refusal = self._pre_handoff_refusal(s, policy_turn, element, request_text=ctx.current_request)
+                if guard_refusal is not None:
+                    return guard_refusal
             request = ctx.current_request
             needs_target = _record_handoff_control(element)
             detail_target = (self._detail_handoff_target(s, request)
@@ -1189,6 +1244,19 @@ class YudaoProceduresBase:
                 other_labels=[str(e.attrs.get("field_label") or "") for e in s.obs.elements
                               if _business_scope(e.attrs.get("form_scope"))
                               and e.attrs.get("page_control") != "query"])
+            dropped_allowed: set[str] = set()
+            if policy_turn is not None:
+                active_keys = {
+                    (scope, ident)
+                    for e in s.obs.elements
+                    for scope in (e.attrs.get("form_scope"),)
+                    for ident in (e.attrs.get("form_lifetime") or e.attrs.get("form_instance"),)
+                    if _business_scope(scope) and isinstance(scope, str) and isinstance(ident, str) and ident
+                }
+                for key, lbls in (policy_turn.get("form_opening_dropped_labels") or {}).items():
+                    if key in active_keys:
+                        dropped_allowed.update(lbls or ())
+            unrequested = [lbl for lbl in unrequested if lbl not in dropped_allowed]
             if unrequested:
                 return LoopToolResult(
                     "这些表单字段没有得到用户请求支持，整批未填写：" + "、".join(unrequested)
@@ -1198,7 +1266,7 @@ class YudaoProceduresBase:
             failed = add_draft_lines(s, add_lines["button"], add_lines["count"])
             if failed:
                 return failed
-        before, expected = s.obs, []
+        before, expected, switch_touched, switch_scope = s.obs, [], False, ""
         said, incomplete, failure = [], False, None
         paging_commands, paging_targets = [], []
         batch_applied, batch_rejected, batch_previous, batch_restricted = {}, {}, {}, []
@@ -1326,6 +1394,7 @@ class YudaoProceduresBase:
                 )
             failed = ""
             dispatched_any = False
+            already_matched_switch = False
             for at, (element, text) in enumerate(steps):
                 if pair:
                     current = _date_pair(anchor, s.obs.elements)
@@ -1337,6 +1406,34 @@ class YudaoProceduresBase:
                         break
                     element = current[at]
                 text = _native_input_text(element, text)
+                is_dialog_switch = (
+                    element.role == "switch"
+                    and str(element.attrs.get("form_scope", "")).startswith("dialog")
+                    and not (element.attrs.get("row_id") or element.attrs.get("record_id") or element.attrs.get("record_table"))
+                )
+                if is_dialog_switch:
+                    norm_sw = text.strip().casefold()
+                    if norm_sw in {"true", "1", "on", "yes", "是", "开", "开启", "启用", "打开", "勾选"}:
+                        desired_sw = True
+                    elif norm_sw in {"false", "0", "off", "no", "否", "关", "关闭", "停用", "取消"}:
+                        desired_sw = False
+                    else:
+                        failed = LoopToolResult(f"{label}：开关值请写开启/关闭", kind="page",
+                                                state="refused", error_code="invalid_arguments")
+                        break
+                    cur_sw = (element.attrs.get("aria-checked") or element.attrs.get("value") or "").strip().lower() == "true"
+                    if desired_sw != cur_sw:
+                        failed = self._act(s, "click", {"ref": element.ref})
+                        if failed or s.terminal_reason:
+                            break
+                        dispatched_any = True
+                    else:
+                        already_matched_switch = True
+                    switch_touched = True
+                    switch_scope = switch_scope or str(element.attrs.get("form_scope") or "")
+                    if not pair and desired_sw != cur_sw:
+                        self._settled(s, waits=2)
+                    continue
                 if kind in ("〔下拉〕", "〔单选〕") and text.strip():
                     text = self._choice_label(s, element, text)
                     if _unavailable_already_matches(element, text):
@@ -1394,7 +1491,11 @@ class YudaoProceduresBase:
             else:
                 if not dispatched_any:
                     batch_applied[label] = value
-                    said.append(f"{label}：已是「{value}」（只读/禁用字段，保持原值）")
+                    said.append(
+                        f"{label}：已是「{value}」（目标状态，无需切换）"
+                        if already_matched_switch
+                        else f"{label}：已是「{value}」（只读/禁用字段，保持原值）"
+                    )
                 else:
                     batch_applied[label] = value
                     turn["touched"].append((label, value))
@@ -1448,6 +1549,48 @@ class YudaoProceduresBase:
             if policy_turn.get("submit_handoff_blocked"):
                 return LoopToolResult(text + "提交已被拒绝，不标出提交按钮。", kind="page",
                                       state="refused", error_code=str(policy_turn["submit_handoff_blocked"]))
+            target_scope = expected[0][0][0] if expected else switch_scope
+            submit_candidates = [
+                e for e in s.obs.elements
+                if e.role == "button"
+                and _business_scope(e.attrs.get("form_scope"))
+                and e.attrs.get("picker_confirm") != "true"
+                and plain(e.name) == plain(then_highlight)
+                and (not target_scope or e.attrs.get("form_scope") == target_scope)
+            ]
+            drop_anchor = submit_candidates[0] if submit_candidates else next(
+                (e for e in s.obs.elements if _business_scope(e.attrs.get("form_scope"))
+                 and e.attrs.get("page_control") != "query"),
+                None,
+            )
+            guard_refusal = self._pre_handoff_refusal(s, policy_turn, drop_anchor, request_text=ctx.current_request)
+            if guard_refusal is not None:
+                return replace(guard_refusal, feedback=text + guard_refusal.feedback)
+            if not expected and switch_touched:
+                if len(submit_candidates) != 1:
+                    return LoopToolResult(text + f"未找到唯一的“{then_highlight}”按钮，尚未交接；请核对当前表单。",
+                                          kind="page", state="unverified", error_code="unverified")
+                btn = submit_candidates[0]
+                blocked_form = unrestorable_form(
+                    policy_turn.get("unrestorable_forms"),
+                    btn.attrs.get("form_scope"),
+                    (btn.attrs.get("form_lifetime"), btn.attrs.get("form_instance")),
+                )
+                if blocked_form is not None:
+                    return replace(opening_changes_refusal(blocked_form),
+                                   feedback=text + opening_changes_refusal(blocked_form).feedback)
+                failed = self._act(s, "highlight", {"ref": btn.ref, "epoch": s.obs.epoch})
+                if not failed:
+                    marked_lbl = btn.name.splitlines()[0][:60] if btn.name else "(控件)"
+                    turn["marked"] = marked_lbl
+                    s.audit("page_handoff_ready", observation_epoch=s.obs.epoch, submitted=False, persisted=False)
+                    handoff_facts = build_handoff_facts(policy_turn or turn, s.obs)
+                    if handoff_facts is not None:
+                        turn["handoff_facts"] = handoff_facts
+                        policy_turn["handoff_facts"] = handoff_facts
+                    return LoopToolResult(text + f"已标出提交按钮「{marked_lbl}」（尚未提交）。",
+                                          kind="page", dispatch="acknowledged", marked=marked_lbl)
+                return replace(failed, feedback=text + failed.feedback)
             from ..writes.draft_readback import product_price_readback
             expected = product_price_readback(s, before, expected, self.goal_port.data)
             result = handoff_draft(s, before, expected, then_highlight,

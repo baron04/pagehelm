@@ -34,8 +34,7 @@ export function hasVisibleElError(doc) {
   return Array.from(doc.querySelectorAll('.el-message--error, .el-notification--error')).some(isElVisible)
 }
 
-/** Annotate Element Plus required form controls (`.el-form-item.is-required`) with `aria-required="true"` in the observed tree. */
-export function annotateElRequiredControls(selectorMap, html) {
+function annotateSelectorLines(selectorMap, html, attrName, attrValue, predicate) {
   if (!html || !selectorMap?.size) return html
   const texts = html.split('\n')
   const posByIndex = new Map()
@@ -43,18 +42,83 @@ export function annotateElRequiredControls(selectorMap, html) {
     const m = /^\s*\*?\[(\d+)\]<(\w+)([^>]*?)(\s*\/?>.*)$/.exec(texts[i])
     if (m) posByIndex.set(Number(m[1]), i)
   }
+  const attrRx = new RegExp(`\\b${attrName}=`)
   for (const [index, node] of selectorMap) {
     const el = node?.ref
-    if (!el || String(el.tagName || '').toUpperCase() === 'BUTTON') continue
-    if (!el.closest?.('.el-form-item.is-required')) continue
+    if (!el || !predicate(el, node)) continue
     const pos = posByIndex.get(index)
     if (pos === undefined) continue
     const line = texts[pos]
     const rec = /^(\s*\*?\[\d+\]<\w+)([^>]*?)(\s*(?:\/>|>.*))$/.exec(line)
-    if (!rec || /\baria-required=/.test(rec[2])) continue
-    texts[pos] = `${rec[1]}${rec[2]} aria-required="true"${rec[3]}`
+    if (!rec || attrRx.test(rec[2])) continue
+    texts[pos] = `${rec[1]}${rec[2]} ${attrName}="${attrValue}"${rec[3]}`
   }
   return texts.join('\n')
+}
+
+/** Annotate Element Plus required form controls (`.el-form-item.is-required`) with `aria-required="true"` in the observed tree. */
+export function annotateElRequiredControls(selectorMap, html) {
+  return annotateSelectorLines(selectorMap, html, 'aria-required', 'true', el =>
+    String(el.tagName || '').toUpperCase() !== 'BUTTON' && Boolean(el.closest?.('.el-form-item.is-required')))
+}
+
+/** Return whether an element is a live non-submit confirmation button in a date/time picker or selection sub-dialog. */
+export function isElPickerConfirmButton(element) {
+  if (!(element instanceof Element)) return false
+  if (String(element.tagName || '').toUpperCase() !== 'BUTTON') return false
+  if (String(element.getAttribute?.('type') || '').toLowerCase() === 'submit') return false
+  if (element.closest?.('form')) return false
+  const label = String(element.textContent || '').replace(/\s+/g, '')
+  if (!['确定', '确认', 'OK'].includes(label)) return false
+  if (element.closest?.('.el-picker-panel__footer')) return true
+  const dialog = element.closest?.('[role="dialog"],.el-dialog')
+  if (!dialog) return false
+  const title = String(
+    dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '',
+  ).replace(/\s+/g, ' ').trim()
+  return /^选择/.test(title)
+    && Boolean(dialog.querySelector?.('.el-table,.el-tree'))
+    && !dialog.querySelector?.('form.el-form .el-form-item.is-required')
+}
+
+/** Read an Element Plus form-item fallback label when DOM labels are shared/absent (rich text, switches, multi-input items). */
+export function readElControlLabel(element) {
+  if (!(element instanceof Element)) return null
+  const item = element.closest?.('.el-form-item')
+  if (!item) return null
+  const cleanItemLabel = () => String(item.querySelector?.('.el-form-item__label')?.textContent || '')
+    .replace(/\s+/g, ' ').replace(/[：:]+$/, '').trim()
+  const isEditableRoot = (node) => node.getAttribute?.('contenteditable') === 'true'
+    || (Boolean(node.isContentEditable) && !node.parentElement?.isContentEditable)
+  if (isEditableRoot(element)) {
+    const roots = Array.from(item.querySelectorAll('[contenteditable="true"]')).filter(isEditableRoot)
+    if (roots.length === 1 && roots[0] === element) {
+      return cleanItemLabel() || null
+    }
+    return null
+  }
+  if (element.getAttribute?.('role') === 'switch' || element.closest?.('.el-switch')) {
+    const switches = item.querySelectorAll('.el-switch')
+    const singleSwitch = (switches.length === 1 && switches[0].contains(element))
+      || (!switches.length && item.querySelectorAll('[role="switch"]').length === 1)
+    if (singleSwitch) return cleanItemLabel() || null
+    return null
+  }
+  if (element.matches?.('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea')
+      && !element.closest?.('.el-date-editor--daterange,.el-date-editor--datetimerange,.el-date-editor--monthrange')) {
+    const visibleInputs = Array.from(
+      item.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea'),
+    ).filter(node =>
+      !node.disabled && !node.closest?.('[hidden],[aria-hidden="true"],[style*="display: none"],[style*="display:none"]'))
+    if (visibleInputs.length >= 2) {
+      const cleanPh = el => String(el.getAttribute?.('placeholder') || '').replace(/^(?:请输入|请选择)\s*/, '').trim()
+      const ph = cleanPh(element)
+      if (ph && ph.length <= 40 && visibleInputs.filter(n => cleanPh(n) === ph).length === 1) {
+        return ph
+      }
+    }
+  }
+  return null
 }
 
 export function readElPaginationTotals(doc) {
@@ -155,8 +219,20 @@ function shownInFormItem(root) {
     const text = (node.textContent || '').replace(/\s+/g, ' ').trim()
     if (text) parts.push(text)
   }
+  for (const sw of root.querySelectorAll('.el-switch')) {
+    if (!isElRendered(sw)) continue
+    const checked = sw.classList.contains('is-checked')
+      || sw.getAttribute('aria-checked') === 'true'
+      || Boolean(sw.querySelector('input')?.checked)
+    parts.push(checked ? '开启' : '关闭')
+  }
+  for (const ce of root.querySelectorAll('[contenteditable="true"]')) {
+    if (!isElRendered(ce)) continue
+    const text = (ce.textContent || '').replace(/\s+/g, ' ').trim()
+    if (text) parts.push(text)
+  }
   for (const node of root.querySelectorAll('input:not([type="hidden"]):not([type="password"]),textarea')) {
-    if (node.closest('.el-select')) continue
+    if (node.closest('.el-select,.el-switch')) continue
     const text = String(node.value || '').trim()
     if (text) parts.push(text)
   }

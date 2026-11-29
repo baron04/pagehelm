@@ -1,6 +1,7 @@
 """Actor-scoped menu and OpenAPI read-only knowledge for Yudao."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 import inspect
 import json
@@ -413,7 +414,15 @@ class ActorKnowledge:
         hits = self.menu_matches(keyword)
         if not hits:
             return "没有匹配的菜单页面。换一个更短的业务词再试。"
-        return "\n".join(f"{m['path']}  {m['name']}" for m in hits)
+        records = getattr(getattr(self, "_ui", None), "records", None)
+        lines = []
+        for m in hits:
+            line = f"{m['path']}  {m['name']}"
+            detail = records.get(m["path"]) if isinstance(records, Mapping) else ""
+            if detail:
+                line += f"  (详情页: {detail})"
+            lines.append(line)
+        return "\n".join(lines)
 
     def _get_search_index(self, ui=None):
         self._load()

@@ -414,7 +414,8 @@ class NativeHostTests(unittest.TestCase):
             "crm_clue_create", "crm_clue_update", "erp_product_create", "erp_product_update",
             "erp_product_unit_create", "erp_product_unit_update", "erp_account_create", "erp_account_update",
             "erp_document_status", "promotion_coupon_template_status", "promotion_seckill_activity_close",
-            "system_dept_create", "system_dept_update", "product_brand_create", "product_brand_update", "product_category_create",
+            "system_dept_create", "system_dept_update", "system_notice_update",
+            "product_brand_create", "product_brand_update", "product_category_create",
             "crm_customer_put_pool", "crm_customer_receive", "crm_customer_lock", "crm_customer_deal_status",
             "crm_receivable_plan_create", "create_record", "update_record",
             "toggle_record_status", "assign_record_relations"}))
@@ -422,6 +423,8 @@ class NativeHostTests(unittest.TestCase):
         # operations must not become malformed schemas or guessed numeric inputs.
         self.assertNotIn("system_notice_create", executor.application.business_tools.mutation_tool_names)
         self.assertNotIn("oa_announcement_create", executor.application.business_tools.mutation_tool_names)
+        notice_update = executor.application.ports.operations.tools.get("system_notice_update")
+        self.assertNotIn("type", notice_update.schema["function"]["parameters"]["properties"]["changes"]["properties"])
         follow = executor.application.ports.operations.tools.get("crm_follow_up_create")
         self.assertEqual(follow.schema["function"]["parameters"]["properties"]["type"]["enum"], ["合成电话"])
         self.assertIn("yudao.write", executor.application.ports.identity.required_scopes)

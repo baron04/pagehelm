@@ -112,6 +112,18 @@ function uniqueId(document: Document | null | undefined, id: string): Element | 
   return matches.length === 1 ? matches[0]! : null
 }
 
+export type ControlLabelReader = (element: ElementLike) => string | null
+const controlLabelReaders = new WeakMap<Document, ControlLabelReader>()
+
+/** Register an optional document-scoped fallback label reader when standard DOM associations are absent. */
+export function registerControlLabelReader(doc: Document | null | undefined, reader: ControlLabelReader): () => void {
+  if (!doc) return () => {}
+  controlLabelReaders.set(doc, reader)
+  return () => {
+    if (controlLabelReaders.get(doc) === reader) controlLabelReaders.delete(doc)
+  }
+}
+
 /** Exactly one associated label, never a placeholder or arbitrary nearby text. */
 export function formControlLabel(element: ElementLike | null | undefined): string | null {
   if (!element) return null
@@ -130,10 +142,25 @@ export function formControlLabel(element: ElementLike | null | undefined): strin
   const ariaLabel = explicitAttribute(element, 'aria-label')
   if (ariaLabel !== null) names.push(ariaLabel)
   const normalized = names.map(name => name.replace(/\s+/g, ' ').trim())
-  if (!normalized.length || normalized.some(name => !name ||
-      name.length > browserContract.form_handoff.max_label_chars)
+  if (!normalized.length) {
+    let fallback: string | null | undefined = null
+    try {
+      fallback = element.ownerDocument ? controlLabelReaders.get(element.ownerDocument)?.(element) : null
+    } catch { return null }
+    if (typeof fallback !== 'string') return null
+    const clean = fallback.replace(/\s+/g, ' ').trim()
+    return clean && clean.length <= browserContract.form_handoff.max_label_chars ? clean : null
+  }
+  if (normalized.some(name => !name || name.length > browserContract.form_handoff.max_label_chars)
       || new Set(normalized).size !== 1) return null
   return normalized[0]!
+}
+
+export function isEditableControlRoot(element: ElementLike | null | undefined): element is HTMLElement {
+  return typeof HTMLElement !== 'undefined' && element instanceof HTMLElement && (
+    explicitAttribute(element, 'contenteditable') === 'true'
+    || (Boolean(element.isContentEditable) && !element.parentElement?.isContentEditable)
+  )
 }
 
 /** The one DOM-owned dialog/form identity; missing or duplicate IDs establish no scope. */
@@ -418,7 +445,11 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
             element.ownerDocument.querySelectorAll(`[id="${id}"]`).length === 1 &&
             redactor.redactString(id) === id) item.attrs.listbox_owner = id
       }
-      if (![...browserContract.form_handoff.input_controls, 'searchbox', 'button'].includes(item.role)) continue
+      const isEditableRoot = isEditableControlRoot(element)
+      if (isEditableRoot) {
+        item.role = 'textbox'
+      }
+      if (![...browserContract.form_handoff.input_controls, 'searchbox', 'button', 'switch'].includes(item.role)) continue
       delete item.attrs.form_scope
       delete item.attrs.form_instance
       delete item.attrs.form_lifetime
@@ -488,8 +519,26 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
       // What a text field currently shows, so the server can check a value it entered
       // before handing the form to the person. Redacted like any other observed text,
       // bounded, and never for a field whose name marks it sensitive.
-      if (item.role !== 'select' && typeof element?.value === 'string') {
+      if (item.role !== 'select' && item.role !== 'switch' && typeof element?.value === 'string') {
         item.attrs.value = redactor.redactString(element.value).slice(0, 120)
+      } else if (item.role === 'textbox' && typeof element?.value !== 'string' && isEditableRoot) {
+        item.attrs.value = redactor.redactString(
+          String(element?.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 120)
+      } else if (item.role === 'switch') {
+        const inner = (element as HTMLElement)?.querySelector?.('input[type="checkbox"]') as HTMLInputElement | null
+        const explicitOuter = explicitAttribute(element, 'aria-checked')
+        const explicitInner = inner ? explicitAttribute(inner, 'aria-checked') : null
+        const checked = explicitOuter === 'true'
+          ? true
+          : explicitOuter === 'false'
+            ? false
+            : explicitInner === 'true'
+              ? true
+              : explicitInner === 'false'
+                ? false
+                : Boolean((element as HTMLInputElement)?.checked === true || inner?.checked === true)
+        item.attrs['aria-checked'] = checked ? 'true' : 'false'
+        item.attrs.value = checked ? 'true' : 'false'
       }
       if (group) {
         delete item.attrs.value

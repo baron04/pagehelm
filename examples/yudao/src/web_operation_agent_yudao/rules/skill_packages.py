@@ -81,7 +81,7 @@ def packaged_skills(*, include_convention_mutation: bool | None = None):
                 "---\n\n"
                 "# 通用两态开关与多对多关联维护\n\n"
                 "**适用目标**：仅覆盖两态互逆启停/上下架切换（`toggle_record_status`）与角色/菜单等多对多关联集合分配（`assign_record_relations`）；"
-                "其余非 39 个专用 Skill 覆盖的新建与修改需求统一走目标业务页原生表单预填并标出保存按钮交接（不代点提交）。\n"
+                "其余非 40 个专用 Skill 覆盖的新建与修改需求统一走目标业务页原生表单预填并标出保存按钮交接（不代点提交）。\n"
             ).encode("utf-8")
         for path in sorted(injections.get(package.name, ())):
             if path in files:

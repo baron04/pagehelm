@@ -1079,9 +1079,28 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             return ""
         scope, _instance = next(iter(scopes))
         buttons = [e for e in s.obs.elements if e.role == "button" and e.attrs.get("form_scope") == scope
-                   and plain(e.name) in SUBMIT_WORDS]
+                   and e.attrs.get("picker_confirm") != "true" and plain(e.name) in SUBMIT_WORDS]
         labels = {e.name.strip() for e in buttons}
         if len(labels) != 1:
+            return ""
+        req_text = str(
+            getattr(getattr(self, "turn_context", None), "current_request", "")
+            or getattr(getattr(s, "message", None), "text", "")
+            or ""
+        )
+        drops = self.detect_opening_field_drops(s, turn, buttons[0], request_text=req_text)
+        if drops:
+            self._note_unrestorable(
+                turn,
+                self._form_key(buttons[0]),
+                buttons[0],
+                "编辑表单打开时页面自动清空了已有字段",
+                [f"{lbl}：{orig}→空" for _, lbl, orig, _ in drops],
+            )
+            return ""
+        amb_edit = self._check_edit_form_target_ambiguity(s, turn, buttons[0], request_text=req_text)
+        if amb_edit is not None:
+            turn["submit_handoff_blocked"] = "ambiguous_same_module_target"
             return ""
         chosen_label = next(iter(labels))
         context = self._procedure_context(s, "default_handoff", page_actions=True)
@@ -1912,36 +1931,16 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return None
 
     def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
-        return self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)
+        hub_amb = self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)
+        if hub_amb is not None:
+            return hub_amb
+        return self._check_same_module_target_ambiguity(s, operation, inputs, turn=turn)
 
-    def _check_hub_write_ambiguity(
-        self,
-        s,
-        operation: str,
-        inputs: dict,
-        *,
-        turn: dict | None = None,
-    ) -> LoopToolResult | None:
-        if not isinstance(inputs, dict):
-            return None
-        obs = getattr(s, "obs", None)
-        if obs is not None:
-            if not is_yudao_hub_route(obs):
-                return None
-            obs_or_route: object = obs
-        else:
-            start_route = str((turn or {}).get("start_route") or "").strip()
-            from .page_module_context import route_module
-
-            if route_module(start_route) != "hub":
-                return None
-            obs_or_route = start_route
-
+    @staticmethod
+    def _extract_write_operation_shape(operation: str, inputs: dict) -> tuple[str, bool, str, set[str]]:
         from ..writes.write_definitions import RECORD_OPERATIONS
         from ..writes.write_special import STATE_PATHS
-        from .page_module_context import check_hub_cross_module_write_ambiguity
 
-        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
         prop_entity = ""
         prop_is_create = False
         prop_target = ""
@@ -1979,6 +1978,244 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             prop_entity = str(inputs.get("entity") or "")
             prop_is_create = False
             prop_target = str(inputs.get("target") or "")
+        return prop_entity, prop_is_create, prop_target, prop_keys
+
+    @staticmethod
+    def _longest_common_substring(left: str, right: str) -> str:
+        """Longest case-insensitive contiguous substring (ignoring whitespace) shared by both strings."""
+        a = re.sub(r"\s+", "", left or "")
+        b = re.sub(r"\s+", "", right or "").casefold()
+        if not a or not b:
+            return ""
+        a_low = a.casefold()
+        best_start, best_len = 0, 0
+        # Standard O(|a|*|b|) DP over short record names (< 100 chars).
+        dp = [0] * (len(b) + 1)
+        for i, ch in enumerate(a_low, 1):
+            next_dp = [0] * (len(b) + 1)
+            for j, cb in enumerate(b, 1):
+                if ch == cb:
+                    length = dp[j - 1] + 1
+                    next_dp[j] = length
+                    if length > best_len:
+                        best_len = length
+                        best_start = i - length
+            dp = next_dp
+        return a[best_start:best_start + best_len]
+
+    _GENERIC_AMBIGUITY_STEMS = frozenset({
+        "有限公司", "有限责任公司", "股份有限公司", "集团有限公司",
+        "供应商", "采购订单", "销售订单", "联系人", "客户",
+    })
+
+    def _find_ambiguous_same_module_matches(
+        self,
+        entity: str,
+        target_name: str,
+        *,
+        current_request: str,
+        earlier_requests: tuple[str, ...],
+        ordinal_binding,
+        unique_identifiers: tuple[str, ...] = (),
+    ) -> tuple[str, list[tuple[str, str]]] | None:
+        target_clean = (target_name or "").strip()
+        target_compact = re.sub(r"\s+", "", target_clean).casefold()
+        if not entity or not target_compact or target_clean.isdigit():
+            return None
+        combined = "\n".join((*earlier_requests, current_request))
+        combined_compact = re.sub(r"\s+", "", combined).casefold()
+        if (
+            target_compact in combined_compact
+            or any(ident_cf in combined_compact for ident in unique_identifiers
+                   if (ident_cf := re.sub(r"\s+", "", str(ident or "")).casefold()) and len(ident_cf) >= 3)
+            or re.search(r"全部|所有|都改|批量|逐条|依次", current_request)
+        ):
+            return None
+        if (
+            ordinal_binding is not None
+            and getattr(ordinal_binding, "status", "") == "bound"
+            and getattr(ordinal_binding, "item", None) is not None
+        ):
+            return None
+        stem = self._longest_common_substring(target_clean, combined).strip("「」『』（）()《》【】、，。：:;；")
+        stem_cf = re.sub(r"\s+", "", stem).casefold()
+        if len(stem_cf) < 3 or stem_cf == target_compact or stem_cf in self._GENERIC_AMBIGUITY_STEMS:
+            return None
+        data = getattr(self.goal_port, "data", None)
+        if data is None or not hasattr(data, "find"):
+            return None
+        try:
+            found = data.find(entity, stem, limit=6) or ()
+        except Exception:  # noqa: BLE001 -- lookup failures fall through to normal resolution
+            return None
+        matches: list[tuple[str, str]] = []
+        seen_ids: set[str] = set()
+        for rec in found:
+            rid = str(getattr(rec, "id", "") or "").strip()
+            rname = str(getattr(rec, "name", "") or getattr(rec, "display", "") or "").strip()
+            if not rid or not rname or rid in seen_ids:
+                continue
+            if stem_cf in re.sub(r"\s+", "", rname).casefold():
+                seen_ids.add(rid)
+                matches.append((rid, rname))
+        if len(matches) < 2:
+            return None
+        for rid, rname in matches:
+            rname_cf = re.sub(r"\s+", "", rname).casefold()
+            if (rname_cf and rname_cf in combined_compact) or re.search(
+                r"(?:编号|ID|#)\s*[=:：]?\s*" + re.escape(rid) + r"(?![0-9])", combined, re.I
+            ):
+                return None
+        return stem, matches
+
+    @staticmethod
+    def _ambiguous_target_result(
+        stem: str,
+        entity: str,
+        matches: list[tuple[str, str]],
+        *,
+        kind: str = "write",
+    ) -> LoopToolResult:
+        opts = tuple(
+            {
+                "id": f"cand_{idx}",
+                "label": f"{rname}（ID={rid}）"[:80],
+                "prompt": f"修改「{rname}」（ID={rid}）",
+            }
+            for idx, (rid, rname) in enumerate(matches[:4], start=1)
+        )
+        prefix = "未提出写入提案也未执行任何修改" if kind == "write" else "不得直接标出提交按钮"
+        return LoopToolResult(
+            f"同模块（{entity}）中与「{stem}」匹配的记录不止一条，且用户未指明具体哪一条："
+            + "；".join(f"{rname}（ID={rid}）" for rid, rname in matches[:4])
+            + f"。{prefix}；请先用 finish(status='need_input', ...) 列出候选记录请用户确认目标后再操作。",
+            kind=kind,
+            state="needs_input",
+            dispatch="not_dispatched",
+            error_code="ambiguous_same_module_target",
+            input_options=opts,
+        )
+
+    def _check_edit_form_target_ambiguity(
+        self,
+        s,
+        turn: dict | None,
+        element,
+        *,
+        request_text: str = "",
+    ) -> LoopToolResult | None:
+        if not turn or element is None or self.native_submit is None:
+            return None
+        key = self._form_key(element)
+        if key is None:
+            return None
+        loaded = (turn.get("form_baselines") or {}).get(key)
+        baseline = (turn.get("form_record_baselines") or {}).get(key)
+        target_meta = (turn.get("submit_targets") or {}).get(key) or {}
+        if loaded is None or loaded.mode != "update" or not isinstance(baseline, dict):
+            return None
+        prefixes = target_meta.get("prefixes") or ()
+        if not prefixes:
+            return None
+        entity = str(prefixes[0]).removeprefix("/admin-api/").strip("/")
+        target_name = str(
+            baseline.get("name") or baseline.get("title") or baseline.get("nickname") or ""
+        ).strip()
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        current_request = str(
+            request_text
+            or (ctx.current_request if ctx is not None else "")
+            or getattr(getattr(s, "message", None), "text", "")
+            or ""
+        )
+        earlier_requests = (
+            (ctx.earlier_requests if ctx is not None else ())
+            or tuple(getattr(self, "_earlier_words", ()))
+        )
+        unique_idents = tuple(
+            str(baseline.get(k))
+            for k in ("code", "no", "mobile", "username", "sn")
+            if baseline.get(k) not in (None, "")
+        )
+        hit = self._find_ambiguous_same_module_matches(
+            entity,
+            target_name,
+            current_request=current_request,
+            earlier_requests=earlier_requests,
+            ordinal_binding=getattr(ctx, "ordinal_binding", None) if ctx is not None else None,
+            unique_identifiers=unique_idents,
+        )
+        if hit is None:
+            return None
+        stem, matches = hit
+        return self._ambiguous_target_result(stem, entity, matches, kind="page")
+
+    def _check_same_module_target_ambiguity(
+        self,
+        s,
+        operation: str,
+        inputs: dict,
+        *,
+        turn: dict | None = None,
+    ) -> LoopToolResult | None:
+        if not isinstance(inputs, dict):
+            return None
+        prop_entity, prop_is_create, prop_target, _ = self._extract_write_operation_shape(operation, inputs)
+        if prop_is_create:
+            return None
+        cache_key = (operation, prop_entity, prop_target)
+        cache = turn.setdefault("_same_module_amb_cache", {}) if isinstance(turn, dict) else None
+        if cache is not None and cache_key in cache:
+            return cache[cache_key]
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        current_request = str(
+            (ctx.current_request if ctx is not None else "")
+            or getattr(getattr(s, "message", None), "text", "")
+            or ""
+        )
+        earlier_requests = (
+            (ctx.earlier_requests if ctx is not None else ())
+            or tuple(getattr(self, "_earlier_words", ()))
+        )
+        hit = self._find_ambiguous_same_module_matches(
+            prop_entity,
+            prop_target,
+            current_request=current_request,
+            earlier_requests=earlier_requests,
+            ordinal_binding=getattr(ctx, "ordinal_binding", None) if ctx is not None else None,
+        )
+        res = None if hit is None else self._ambiguous_target_result(hit[0], prop_entity, hit[1], kind="write")
+        if cache is not None:
+            cache[cache_key] = res
+        return res
+
+    def _check_hub_write_ambiguity(
+        self,
+        s,
+        operation: str,
+        inputs: dict,
+        *,
+        turn: dict | None = None,
+    ) -> LoopToolResult | None:
+        if not isinstance(inputs, dict):
+            return None
+        obs = getattr(s, "obs", None)
+        if obs is not None:
+            if not is_yudao_hub_route(obs):
+                return None
+            obs_or_route: object = obs
+        else:
+            start_route = str((turn or {}).get("start_route") or "").strip()
+            from .page_module_context import route_module
+
+            if route_module(start_route) != "hub":
+                return None
+            obs_or_route = start_route
+
+        from .page_module_context import check_hub_cross_module_write_ambiguity
+
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        prop_entity, prop_is_create, prop_target, prop_keys = self._extract_write_operation_shape(operation, inputs)
 
         def _sibling_has_exact_record(sib_ent: str, target_nm: str) -> bool:
             data = getattr(self.goal_port, "data", None)
@@ -2065,6 +2302,9 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         amb_result = self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)
         if amb_result is not None:
             return amb_result
+        same_amb = self._check_same_module_target_ambiguity(s, operation, inputs, turn=turn)
+        if same_amb is not None:
+            return same_amb
         prefill_port = getattr(getattr(self, "profile", None), "mutation_prefill", None)
         if prefill_port is not None and hasattr(prefill_port, "last_handoff_facts"):
             prefill_port.last_handoff_facts = None
@@ -2146,6 +2386,12 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             conventions=self.conventions,
             publish_step=lambda facts, tid="": self._publish_step(facts, tid),
             check_fired=self._emit_check_fired,
+            check_opening_drops=lambda proc_s, pturn, el, req="": self.detect_opening_field_drops(
+                proc_s, pturn, el, request_text=req
+            ),
+            check_edit_ambiguity=lambda proc_s, pturn, el, req="": self._check_edit_form_target_ambiguity(
+                proc_s, pturn, el, request_text=req
+            ),
         )
         owner.page_reads = page_reads
         review = getattr(goal_port, "review", None)

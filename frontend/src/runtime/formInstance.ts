@@ -5,6 +5,8 @@ const documents = new WeakMap<Document, {
   roots: Map<Element, Entry>, lifetimes: Map<Element, string>, observer: MutationObserver, invalidate: (records: MutationRecord[]) => void,
 }>()
 
+const FORM_CONTROLS = 'input,textarea,select,button,form,dialog,[role="dialog"],[role="textbox"],[role="combobox"],[role="switch"],[contenteditable="true"]'
+
 const formRoot = (element: Element | null | undefined) =>
   element?.closest?.('[role="dialog"],dialog') || element?.closest?.('form')
 
@@ -16,9 +18,8 @@ export function formInstance(element: Element | null | undefined): string | null
   if (!state) {
     const roots = new Map<Element, Entry>()
     const lifetimes = new Map<Element, string>()
-    const controls = 'input,textarea,select,button,form,dialog,[role="dialog"],[role="textbox"],[role="combobox"],[contenteditable="true"]'
     const currentControls = (node: Node): Element[] => node instanceof Element
-      ? [...(node.matches(controls) ? [node] : []), ...node.querySelectorAll(controls)] : []
+      ? [...(node.matches(FORM_CONTROLS) ? [node] : []), ...node.querySelectorAll(FORM_CONTROLS)] : []
     const changesName = (owner: Element, target: Node) => {
       if (target instanceof Element && target.closest('label,legend,[role="heading"]')) return true
       const ids = ['aria-labelledby'].flatMap(a =>
@@ -63,8 +64,8 @@ export function formInstance(element: Element | null | undefined): string | null
   state.invalidate(state.observer.takeRecords())
   if (!state.roots.has(root)) {
     if (state.roots.size >= 128) return null
-    const controls = new Set(root.querySelectorAll('input,textarea,select,button,form,dialog,[role="dialog"],[role="textbox"],[role="combobox"],[contenteditable="true"]'))
-    if (controls.size > 200) return null
+    const controls = new Set(root.querySelectorAll(FORM_CONTROLS))
+    if (controls.size > 600) return null
     state.roots.set(root, {token: crypto.randomUUID(), controls})
   }
   return state.roots.get(root)!.token
