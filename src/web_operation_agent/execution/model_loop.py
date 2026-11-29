@@ -84,10 +84,12 @@ def _recovery_anchor_text(reason: str) -> str:
         )
     if reason == "step1_plan":
         return "[系统规划检查点] 请先依据用户原始请求明确目标条件与所需核实的数据维度，再选择最合适的工具。"
-    return (
-        "[系统工具恢复点] 上一步工具调用未成功。请直接根据工具返回的具体报错调整参数或改用其它可行工具，"
-        "继续完成用户原始请求；不要降低完成标准，也不要无故改口或重复同一无效调用。"
-    )
+    if reason == "recovery":
+        return (
+            "[系统工具恢复点] 上一步工具调用未成功。请直接根据工具返回的具体报错调整参数或改用其它可行工具，"
+            "继续完成用户原始请求；不要降低完成标准，也不要无故改口或重复同一无效调用。"
+        )
+    return "[系统继续检查点] 请依据上述已核实的工具回执继续完成用户原始请求。"
 from ..goal.ports import capabilities_of
 from ..goal.data import DataRefused
 from ..modeling.chat import require_chat_port

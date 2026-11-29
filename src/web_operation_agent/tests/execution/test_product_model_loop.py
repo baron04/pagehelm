@@ -1829,3 +1829,29 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             ["recovery"],
         )
         self._assert_deepseek_protocol_compliant(self, calls_pg[1]["messages"], thinking_enabled=True)
+
+        # OFF -> ON (recovery) -> ON (pre_finish_review): step 2's reasoning_content is stripped when
+        # step 3 inserts a fresh ephemeral wire anchor because step 1 was non-thinking after last_user_idx.
+        replies_oo = [
+            reply(call("probe")),  # step 1 (OFF, no reasoning_content)
+            {**reply(call("probe")), "reasoning_content": "step2-recovery-thought"},  # step 2 (ON recovery)
+            {**reply(call("finish", status="done", answer="ok-oo")), "reasoning_content": "step3-review-thought"},  # step 3 (ON pre_finish_review)
+        ]
+        oo_idx = {"n": 0}
+        def _oo_handler(*_a):
+            oo_idx["n"] += 1
+            if oo_idx["n"] == 1:
+                return LoopToolResult("bad args", kind="read", state="refused", error_code="invalid_arguments")
+            fx_oo.turn["_st_pre_finish_review"] = True
+            return LoopToolResult("ok", kind="read", state="completed")
+
+        fx_oo, calls_oo = self._fixture(replies_oo, _oo_handler)
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_oo.run("off-on-on"), "ok-oo")
+        self.assertEqual(
+            [e[1]["reason"] for e in fx_oo.events if e[0] == "selective_thinking_enabled"],
+            ["recovery", "pre_finish_review"],
+        )
+        self.assertEqual(calls_oo[2]["messages"][-1]["role"], "user")
+        self._assert_deepseek_protocol_compliant(self, calls_oo[2]["messages"], thinking_enabled=True)
+        self.assertEqual([m for m in fx_oo._messages if m.get("role") == "user"], [{"role": "user", "content": "check query"}])

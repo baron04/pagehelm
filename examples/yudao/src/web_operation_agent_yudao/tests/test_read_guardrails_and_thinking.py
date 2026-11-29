@@ -795,6 +795,23 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
             self.assertEqual(fb_h2.code, "money_fen_not_converted")
             self.assertIn("337.50", fb_h2.message)
 
+        # 5) Chinese count alias (`付款笔数 = 10`) in a /100 SQL query must NOT false-positive as 10x money
+        t_cnt = TurnTables()
+        know_ord.call_api("/admin-api/trade/order/page", {}, row_sink=t_cnt.add)
+        t_cnt.query("SELECT COUNT(*) AS 付款笔数, SUM(payPrice)/100.0 AS 实付总额 FROM t1")
+        loop_cnt, _pcnt, s_cnt, _tcnt, _ccnt, _ecnt = _make_loop("查订单付款笔数和实付总额", know=know_ord)
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
+            self.assertEqual(
+                loop_cnt._check_read_guardrails(
+                    s_cnt,
+                    {"read_tables_used": True},
+                    {"status": "done", "answer": "满 100 元可用，共 10 笔，实付 337.50 元。"},
+                    _ccnt,
+                    t_cnt,
+                ),
+                None,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

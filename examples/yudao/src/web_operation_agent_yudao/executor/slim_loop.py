@@ -169,10 +169,13 @@ _STATUS_PARAM_RE = re.compile(r"(?:status|state|stage|sceneType|tab)", re.I)
 _SQL_DIV_100_RE = re.compile(r"(?:/\s*100(?:\.0+)?\b|\*\s*0\.01\b)")
 _MONEY_RESULT_COL_RE = re.compile(
     r"(?:/\s*100|\*\s*0\.01|price|amount|pay|yuan|fee|money|cost|salary|balance|income|expense|refund|"
-    r"金额|总额|实付|应付|总价|费用|余额|元|款|价|薪)",
+    r"金额|总额|实付|应付|总价|单价|均价|原价|售价|费用|余额|货款|尾款|退款|薪资|薪酬|工资|元$)",
     re.I,
 )
-_COUNT_OR_ID_COL_RE = re.compile(r"^(?:id|.*(?:_id|Id)|cnt|count|total_count|row_count|qty|quantity)$", re.I)
+_COUNT_OR_ID_COL_RE = re.compile(
+    r"^(?:id|.*(?:_id|Id)|cnt|count|total_count|row_count|qty|quantity|.*(?:笔数|人数|次数|条数|数量|天数|率|比|号))$",
+    re.I,
+)
 _SQL_FILTER_CLAUSE_RE = re.compile(r"\b(?:WHERE|GROUP\s+BY|HAVING|CASE)\b.*", re.I | re.S)
 _SAFE_SQL_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _AMBIGUITY_ACTION_RE = re.compile(r"^(?:开启|关闭|启用|停用|打开|删除|移除|作废|修改|编辑|更新|查询|查看|新增|创建)$")
