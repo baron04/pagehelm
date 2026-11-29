@@ -796,6 +796,7 @@ class TurnTables:
             "title": title[:EXPORT_TITLE_CHARS],
             "path": source_paths[0] if len(source_paths) == 1 else "",
             "source_table": source_table,
+            "sql": statement,
             "columns": list(columns),
             "rows": export_rows,
             "row_count": len(export_rows),

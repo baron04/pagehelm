@@ -769,6 +769,24 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         know_one.call_api("/admin-api/hrm/recruit/candidate/page", {"name": "张三"}, row_sink=tables_1.add)
         self.assertEqual(loop_1._finish_feedback(s_1, {"read_tables_used": True}, {"status": "done", "answer": "id=1。"}), "")
 
+        # 4) h2-024 shape: markdown-bold number (**3375.00** 元) caught directly from TurnTables.queries['q1']['sql']
+        #    without calling _post_sql_guard_notes manually, and Chinese SQL alias 实付总额 works identically.
+        t_h2 = TurnTables()
+        know_ord.call_api("/admin-api/trade/order/page", {}, row_sink=t_h2.add)
+        t_h2.query("SELECT COUNT(*) AS cnt, SUM(payPrice)/100.0 AS 实付总额 FROM t1")
+        loop_h2, _ph2, s_h2, _th2, _ch2, _eh2 = _make_loop("查订单实付总额", know=know_ord)
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
+            fb_h2 = loop_h2._check_read_guardrails(
+                s_h2,
+                {"read_tables_used": True},
+                {"status": "done", "answer": "共 10 笔，合计 **3375.00** 元（每笔均为 **33.75** 元）。"},
+                _ch2,
+                t_h2,
+            )
+            self.assertIsNotNone(fb_h2)
+            self.assertEqual(fb_h2.code, "money_fen_not_converted")
+            self.assertIn("337.50", fb_h2.message)
+
 
 if __name__ == "__main__":
     unittest.main()

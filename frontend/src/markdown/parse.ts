@@ -79,14 +79,14 @@ export function parseInline(source: string): Inline[] {
       index += code[0].length
       continue
     }
-    const strong = /^\*\*([^*]+)\*\*/.exec(rest)
+    const strong = /^\*\*(?!\s)([^*]*[^\s*])\*\*/.exec(rest)
     if (strong) {
       flush()
       out.push({type: 'strong', children: parseInline(strong[1] ?? '')})
       index += strong[0].length
       continue
     }
-    const em = /^\*([^*]+)\*/.exec(rest)
+    const em = /^\*(?!\s)([^*]*[^\s*])\*/.exec(rest)
     if (em) {
       flush()
       out.push({type: 'em', children: parseInline(em[1] ?? '')})

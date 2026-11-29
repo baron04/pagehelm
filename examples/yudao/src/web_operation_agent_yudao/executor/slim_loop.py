@@ -175,7 +175,8 @@ _STATUS_COL_RE = re.compile(
 _STATUS_PARAM_RE = re.compile(r"(?:status|state|stage|sceneType|tab)", re.I)
 _SQL_DIV_100_RE = re.compile(r"(?:/\s*100(?:\.0+)?\b|\*\s*0\.01\b)")
 _MONEY_RESULT_COL_RE = re.compile(
-    r"(?:/\s*100|\*\s*0\.01|price|amount|pay|yuan|fee|money|cost|salary|balance|income|expense|refund)",
+    r"(?:/\s*100|\*\s*0\.01|price|amount|pay|yuan|fee|money|cost|salary|balance|income|expense|refund|"
+    r"金额|总额|实付|应付|总价|费用|余额|元|款|价|薪)",
     re.I,
 )
 _COUNT_OR_ID_COL_RE = re.compile(r"^(?:id|.*(?:_id|Id)|cnt|count|total_count|row_count|qty|quantity)$", re.I)
@@ -2124,7 +2125,10 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 alts = [str(iv)] + ([comma] if comma != str(iv) else [])
                 num_alt = "|".join(re.escape(a) for a in alts)
                 dec_opt = r"(?:\.0+)?" if allow_zero_dec else ""
-                pat = rf"(?:[¥￥]\s*(?:{num_alt}){dec_opt}(?![0-9.])|(?<![0-9.,])(?:{num_alt}){dec_opt}\s*元)"
+                pat = (
+                    rf"(?:[¥￥]\s*[*_`]*\s*(?:{num_alt}){dec_opt}(?![0-9.])"
+                    rf"|(?<![0-9.,])(?:{num_alt}){dec_opt}\s*[*_`]*\s*元)"
+                )
                 return bool(re.search(pat, answer_text))
             s_val = round(num_val, 2)
             forms = [f"{s_val:.2f}", f"{s_val:.2f}".rstrip("0").rstrip(".")]
@@ -2133,7 +2137,11 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             if abs(s_val) >= 1000:
                 forms.extend([f"{s_val:,.2f}", f"{s_val:,.2f}".rstrip("0").rstrip(".")])
             return any(
-                re.search(rf"(?:[¥￥]\s*{re.escape(f)}(?![0-9.])|(?<![0-9.,]){re.escape(f)}\s*元)", answer_text)
+                re.search(
+                    rf"(?:[¥￥]\s*[*_`]*\s*{re.escape(f)}(?![0-9.])"
+                    rf"|(?<![0-9.,]){re.escape(f)}\s*[*_`]*\s*元)",
+                    answer_text,
+                )
                 for f in dict.fromkeys(forms)
             )
 
@@ -2244,6 +2252,28 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 return (tname, score_cols, diff_rows)
         return None
 
+    @staticmethod
+    def _turn_sql_statements(turn: dict, table_queries: dict) -> list[tuple[str, str]]:
+        """Merge SQL statements recorded on `turn` with statements retained in `TurnTables.queries`."""
+        merged: list[tuple[str, str]] = []
+        seen_qrefs: set[str] = set()
+        for qref, qsql in (turn.get("_sql_statements") or ()):
+            ref = str(qref or "")
+            sql = str(qsql or "")
+            if ref and sql and ref not in seen_qrefs:
+                seen_qrefs.add(ref)
+                merged.append((ref, sql))
+        if isinstance(table_queries, dict):
+            for qref, qinfo in table_queries.items():
+                ref = str(qref or "")
+                if not ref or ref in seen_qrefs or not isinstance(qinfo, dict):
+                    continue
+                sql = str(qinfo.get("sql") or "")
+                if sql:
+                    seen_qrefs.add(ref)
+                    merged.append((ref, sql))
+        return merged
+
     def _check_read_guardrails(self, s, turn: dict, args: dict, ctx, tables: TurnTables) -> DeliveryFeedback | None:
         """One-shot deterministic guardrails catching silent calculation/pagination/unit/filter errors."""
         if (
@@ -2261,6 +2291,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             answer_text = f"{answer_text}\n{item_lines}".strip()
         table_map = getattr(tables, "tables", None) or {}
         table_queries = getattr(tables, "queries", None) or {}
+        sql_statements = self._turn_sql_statements(turn, table_queries)
         candidate_tables, fen_tables = self._candidate_tables_for_guard(tables)
         st_enabled, st_max_calls, _ef, _mt = _selective_thinking_config()
 
@@ -2285,7 +2316,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 tables,
                 fen_tables,
                 answer_text,
-                sql_statements=turn.get("_sql_statements") or (),
+                sql_statements=sql_statements,
             )
             if fen_pairs:
                 turn["fen_unconverted_bounced"] = True
@@ -2412,7 +2443,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 conn = getattr(tables, "connection", None)
                 sql_clause_texts = [
                     m.group(0)
-                    for _qr, qsql in (turn.get("_sql_statements") or ())
+                    for _qr, qsql in sql_statements
                     for m in (_SQL_FILTER_CLAUSE_RE.search(qsql),)
                     if m is not None
                 ]
