@@ -2824,7 +2824,43 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             definition = owned[1] if owned is not None else None
             inputs = _override_write_inputs_for_ordinal(inputs, definition, binding, s, turn)
             spec_decorator = _ordinal_spec_decorator(binding, s, operation)
+        compiled_fallback_key: tuple[str, str] | None = None
+        if operation in ("create_record", "update_record"):
+            from ..writes.convention_writes import get_compiled_writes_mode
+
+            if get_compiled_writes_mode() == "clean_flat":
+                prop_entity, _, _, _ = self._extract_write_operation_shape(operation, inputs if isinstance(inputs, dict) else {})
+                compiled_fallback_key = (operation, prop_entity or "__unknown__")
+                fails = turn.setdefault("_compiled_write_failures", {})
+                if fails.get(compiled_fallback_key, 0) >= 2:
+                    return LoopToolResult(
+                        f"该实体的编译写（{operation}）本轮已连续 2 次预检未通过，已暂停继续重试 compiled write（未触发熔断）。"
+                        "若缺少用户业务字段或枚举值请立即调用 finish(status='need_input', ...) 询问；"
+                        "若因结构/复合字段/字典映射受阻，请立即调用 goto 打开目标业务页面并改用原生表单 fill_fields + then_highlight 交接。",
+                        kind="write",
+                        state="refused",
+                        dispatch="not_dispatched",
+                        error_code="compiled_write_fallback_to_form",
+                    )
         result = super()._propose(s, writes, operation, inputs, turn, spec_decorator=spec_decorator)
+        if (
+            compiled_fallback_key is not None
+            and result.write_outcome is not None
+            and not result.write_outcome.asked
+            and result.write_outcome.state in ("reference", "refused")
+            and getattr(s, "terminal_reason", None) is None
+        ):
+            fails = turn.setdefault("_compiled_write_failures", {})
+            fails[compiled_fallback_key] = fails.get(compiled_fallback_key, 0) + 1
+            if fails[compiled_fallback_key] >= 2:
+                result = replace(
+                    result,
+                    feedback=(
+                        result.feedback
+                        + "\n提示：该实体编译写已连续 2 次预检未通过。如缺用户业务值请调用 finish(status='need_input', ...)；"
+                        "如因结构/枚举/复合条件受阻，请立即 goto 打开目标业务页面改用原生表单 fill_fields + then_highlight 交接，不要继续重试编译写。"
+                    ),
+                )
         field_outcomes = getattr(prefill_port, "last_field_outcomes", None)
         if isinstance(field_outcomes, dict):
             target_outcomes = turn.setdefault("form_field_outcomes", {})

@@ -4682,6 +4682,109 @@ class YudaoConventionWritesTests(unittest.TestCase):
             next(f for f in pruned_no_java["creates"]["oa/meeting-room-booking"].fields if f.name == "remark").required
         )
 
+    def test_t12b_dict_vmodel_binding_and_access_time_volatile(self):
+        from web_operation_agent.business.convention_writes import ConventionUpdateHandler
+        from web_operation_agent.business.errors import BusinessMutationRefusedError
+        from web_operation_agent_yudao.writes import convention_writes as cw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            _write_synthetic_release(troot)
+            utils_dir = troot / "ui/src/utils"
+            views_dir = troot / "ui/src/views/hrm/recruit"
+            api_dir = troot / "ui/src/api/hrm/recruit"
+            utils_dir.mkdir(parents=True, exist_ok=True)
+            views_dir.mkdir(parents=True, exist_ok=True)
+            api_dir.mkdir(parents=True, exist_ok=True)
+            (utils_dir / "dict.ts").write_text(
+                "export enum DICT_TYPE {\n  HRM_RECRUIT_SALARY_UNIT = 'hrm_recruit_salary_unit'\n}\n",
+                encoding="utf-8",
+            )
+            (api_dir / "index.ts").write_text(
+                "export const updateRecruitPost = (data) => request.put({ url: '/hrm/recruit/post/update', data })\n",
+                encoding="utf-8",
+            )
+            (views_dir / "PostForm.vue").write_text(
+                "<script setup lang=\"ts\">\nimport { updateRecruitPost } from '@/api/hrm/recruit'\nconst save = () => updateRecruitPost(formData.value)\n</script>\n"
+                "<template><el-form>\n"
+                "  <el-form-item label=\"最低薪资\" prop=\"minSalary\">\n"
+                "    <el-input-number v-model=\"formData.minSalary\" />\n"
+                "    <el-select v-model=\"formData.salaryUnit\">\n"
+                "      <el-option v-for=\"dict in getIntDictOptions(DICT_TYPE.HRM_RECRUIT_SALARY_UNIT)\" :key=\"dict.value\" :value=\"dict.value\" />\n"
+                "    </el-select>\n"
+                "  </el-form-item>\n"
+                "</el-form></template>\n",
+                encoding="utf-8",
+            )
+            _labels, dicts, _scales = cw._compile_ui_metadata(YudaoSource(troot, release="v-t12b"), ui=None)
+            ent_dicts = dicts.get("hrm/recruit/post") or {}
+            self.assertEqual(ent_dicts.get("salaryUnit"), "hrm_recruit_salary_unit")
+            self.assertNotIn("minSalary", ent_dicts)
+
+        class AccessClient(FakeYudaoClient):
+            def __init__(self):
+                super().__init__()
+                self.access_seq = 0
+                self.stored = {"id": 43, "name": "研发项目", "accessTime": 1000, "updateTime": 1000}
+                self.records[("pms/pm/project", 43)] = self.stored
+
+            def get(self, path: str, **params):
+                if path == "pms/pm/project/page":
+                    return {"list": [{"id": 43, "name": self.stored["name"]}]}
+                if path == "pms/pm/project/get":
+                    self.access_seq += 1
+                    return {**self.stored, "accessTime": 1000 + self.access_seq, "updateTime": 1000 + self.access_seq}
+                return super().get(path, **params)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            _write_synthetic_release(troot)
+            (troot / "ui/src/views/pms/pm/project").mkdir(parents=True, exist_ok=True)
+            (troot / "ui/src/api/pms/pm/project").mkdir(parents=True, exist_ok=True)
+            (troot / "ui/src/api/pms/pm/project/index.ts").write_text(
+                "export const updateProject = (data) => request.put({ url: '/pms/pm/project/update', data })\n",
+                encoding="utf-8",
+            )
+            (troot / "ui/src/views/pms/pm/project/index.vue").write_text(
+                "<script setup lang=\"ts\">\nimport { updateProject } from '@/api/pms/pm/project'\nconst save = () => updateProject(formData.value)\n</script>\n"
+                "<template><el-form><el-form-item label=\"项目名称\" prop=\"name\"><el-input v-model=\"formData.name\" /></el-form-item></el-form></template>\n",
+                encoding="utf-8",
+            )
+            docs = {
+                "paths": {
+                    "/admin-api/pms/pm/project/page": {"get": {"parameters": [], "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}}}},
+                    "/admin-api/pms/pm/project/get": {"get": {"parameters": [{"name": "id", "in": "query", "required": True, "schema": {"type": "integer"}}], "responses": {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/ProjectResp"}}}}}}},
+                    "/admin-api/pms/pm/project/update": {
+                        "put": {
+                            "tags": ["管理后台 - 项目"],
+                            "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}}}}},
+                            "responses": {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/CommonResultBoolean"}}}}},
+                        }
+                    },
+                },
+                "components": {
+                    "schemas": {
+                        "CommonResultBoolean": {"type": "object", "properties": {"code": {"type": "integer"}, "data": {"type": "boolean"}}},
+                        "ProjectResp": {"type": "object", "properties": {"data": {"type": "object", "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}}}},
+                    }
+                },
+            }
+            client = AccessClient()
+            port = YudaoConventionWritePort(client, FakeGoalData(docs, source=YudaoSource(troot, release="v-t12b-acc")))
+            spec = port.update_specs()["pms/pm/project"]
+            self.assertIn("accessTime", spec.volatile_fields)
+            ctx = _ctx()
+            handler = ConventionUpdateHandler(port)
+            prepared = handler.prepare({"entity": "pms/pm/project", "target": "研发项目（ID=43）", "changes": [{"field": "name", "value": "研发项目-二期"}]}, context=ctx)
+            res = handler.dispatch(prepared.args, context=ctx)
+            self.assertEqual(client.stored["name"], "研发项目-二期")
+            self.assertTrue(res.content)
+
+            prepared_drift = handler.prepare({"entity": "pms/pm/project", "target": "研发项目-二期（ID=43）", "changes": [{"field": "name", "value": "研发项目-三期"}]}, context=ctx)
+            client.stored["name"] = "并发修改项目"
+            with self.assertRaises(BusinessMutationRefusedError):
+                handler.dispatch(prepared_drift.args, context=ctx)
+
 
 if __name__ == "__main__":
     unittest.main()

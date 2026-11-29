@@ -635,4 +635,55 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
       </form>`
     expect(readElControlLabel(document.getElementById('nested-in')!)).toBe('明细第1行·内列')
   })
+
+  it('2.5 populates readElFormModel items[].label fallback for labelless non-table filters', () => {
+    document.body.innerHTML = `
+      <form class="el-form el-form--inline">
+        <div class="el-form-item" prop="status">
+          <div class="el-select">
+            <div class="el-select__wrapper">
+              <input id="f-status" role="combobox" />
+              <span class="el-select__placeholder is-transparent">请选择流程状态</span>
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item" prop="keyword">
+          <input id="f-kw" aria-label="请输入关键字" placeholder="请输入名称" />
+        </div>
+        <div class="el-table">
+          <table><tbody><tr><td>
+            <div class="el-form-item" prop="lineNote">
+              <input id="f-line" placeholder="请输入行备注" />
+            </div>
+          </td></tr></tbody></table>
+        </div>
+      </form>`
+    const box = {width: 200, height: 32, left: 0, top: 0, right: 200, bottom: 32, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('form.el-form, .el-form-item, .el-select, input')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box
+    }
+    const formEl = document.querySelector('form.el-form') as HTMLElement
+    const [statusItem, kwItem, lineItem] = Array.from(document.querySelectorAll('.el-form-item')) as HTMLElement[]
+    const fakeForm = {
+      props: {model: {status: '', keyword: '', lineNote: ''}},
+      appContext: {},
+      subTree: {
+        children: [
+          {component: {type: {name: 'ElFormItem'}, props: {prop: 'status'}, subTree: {el: statusItem}}},
+          {component: {type: {name: 'ElFormItem'}, props: {prop: 'keyword'}, subTree: {el: kwItem}}},
+          {component: {type: {name: 'ElFormItem'}, props: {prop: 'lineNote'}, subTree: {el: lineItem}}},
+        ],
+      },
+    }
+    const read = readElFormModel(formEl, {
+      findComponent: () => ({instance: fakeForm}),
+      readSource: () => undefined,
+    })
+    expect(read?.items).toHaveLength(3)
+    expect(read?.items).toEqual(expect.arrayContaining([
+      {prop: 'status', label: '流程状态', display: ''},
+      {prop: 'keyword', label: '关键字', display: ''},
+      {prop: 'lineNote', label: '', display: ''},
+    ]))
+  })
 })

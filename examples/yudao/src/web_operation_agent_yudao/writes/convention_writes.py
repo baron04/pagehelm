@@ -330,6 +330,7 @@ _PUT_URL_FN_RE = re.compile(
 )
 _FORM_ITEM_RE = re.compile(r"<el-form-item\b([^>]*)>(.*?)</el-form-item>", re.S)
 _DICT_CALL_RE = re.compile(r"get(?:Int|Str|Bool)?DictOptions\(\s*DICT_TYPE\.([A-Z][A-Z0-9_]*)\s*\)")
+_VMODEL_FIELD_RE = re.compile(r"""\bv-model(?:[:.][A-Za-z0-9_]+)?\s*=\s*["'](?:[^"']*\.)?([A-Za-z][A-Za-z0-9_]*)["']""")
 _FEN_ASSIGN_RE = re.compile(
     r"(?:(\w+)\s*:\s*(?:convertToInteger|yuanToFen)\(\s*(?:formData(?:\.value)?|data)\.(\w+)"
     r"|(?:formData(?:\.value)?|data|item|row)\.(\w+)\s*=\s*(?:convertToInteger|yuanToFen)\()"
@@ -445,9 +446,22 @@ def _compile_ui_metadata(source, ui=None) -> tuple[dict[str, dict[str, str]], di
                 lbl = " ".join(m_label.group(1).split()).rstrip(":：").strip()
                 if lbl:
                     ent_labels.setdefault(prop, lbl)
-            m_dict = _DICT_CALL_RE.search(body)
-            if m_dict and m_dict.group(1) in dict_map:
-                ent_dicts.setdefault(prop, dict_map[m_dict.group(1)])
+            for m_dict in _DICT_CALL_RE.finditer(body):
+                dict_const = m_dict.group(1)
+                if dict_const not in dict_map:
+                    continue
+                target_prop = ""
+                tag_start = body.rfind("<", 0, m_dict.start())
+                tag_end = body.find(">", m_dict.end())
+                if tag_start != -1 and tag_end != -1 and "<" not in body[m_dict.end():tag_end]:
+                    tag_hits = _VMODEL_FIELD_RE.findall(body[tag_start:tag_end])
+                    if tag_hits:
+                        target_prop = tag_hits[-1]
+                if not target_prop:
+                    pre_hits = _VMODEL_FIELD_RE.findall(body[:m_dict.start()])
+                    if pre_hits:
+                        target_prop = pre_hits[-1]
+                ent_dicts.setdefault(target_prop or prop, dict_map[dict_const])
 
         for p1, p2, p3 in _FEN_ASSIGN_RE.findall(text):
             field_name = p1 or p2 or p3

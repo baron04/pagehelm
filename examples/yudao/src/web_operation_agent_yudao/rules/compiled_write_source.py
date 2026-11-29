@@ -28,7 +28,7 @@ from web_operation_agent.business.write_pipeline import DEFAULT_SECRET_FIELD_PAT
 from .java_scan import _CALL, _METHOD_MAPPING, _OPERATION, _SERVICE_CALL, _SERVICE_FIELD, _mask, _methods, _signature_params
 
 _SECRET = DEFAULT_SECRET_FIELD_PATTERN
-_VOLATILE = frozenset({"updateTime", "updater", "updaterName", "modifyTime", "version", "createTime", "creator", "creatorName"})
+_VOLATILE = frozenset({"updateTime", "updater", "updaterName", "modifyTime", "version", "createTime", "creator", "creatorName", "accessTime"})
 _NAME_CANDIDATES = (
     "name", "title", "no", "employeeName", "postName", "companyName", "nickname",
     "username", "voucherNumber", "digest", "subject",

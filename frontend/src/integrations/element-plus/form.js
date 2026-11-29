@@ -158,6 +158,74 @@ export function isElPickerConfirmButton(element) {
   return false
 }
 
+function cleanElHint(value) {
+  return String(value || '').replace(/\s+/g, ' ').replace(PLACEHOLDER_PREFIX, '').replace(/[：:]+$/, '').trim()
+}
+
+function elSelectPlaceholderText(root, findComponent) {
+  const selectRoot = root?.matches?.('.el-select') ? root : root?.closest?.('.el-select')
+  if (!selectRoot) return ''
+  const attrPh = cleanElHint(
+    selectRoot.getAttribute?.('placeholder')
+    || selectRoot.querySelector?.('input[placeholder]')?.getAttribute?.('placeholder')
+    || '',
+  )
+  if (attrPh) return attrPh
+  const compPh = cleanElHint(
+    typeof findComponent === 'function' ? (findComponent(selectRoot, 'ElSelect', true)?.instance?.props?.placeholder || '') : '',
+  )
+  if (compPh) return compPh
+  const ph = selectRoot.querySelector('.el-select__placeholder.is-transparent')
+  return ph ? cleanElHint(ph.textContent || '') : ''
+}
+
+function readElHintLabel(target, findComponent) {
+  const aria = cleanElHint(target.getAttribute?.('aria-label') || target.closest?.('.el-select,.el-input')?.getAttribute?.('aria-label') || '')
+  if (aria && aria.length <= 40) return aria
+  const ph = cleanElHint(target.getAttribute?.('placeholder') || '') || elSelectPlaceholderText(target, findComponent)
+  if (ph && ph.length <= 40) return ph
+  return null
+}
+
+function readElFormItemFallbackLabel(item, element, {findComponent, allowProp = false, hasItemLabel = false} = {}) {
+  if (!item || item.closest?.('.el-table')) return null
+  const isNodeVisible = node =>
+    !node.disabled && !node.closest?.('[hidden],[aria-hidden="true"],[style*="display: none"],[style*="display:none"]')
+  const visibleInputs = Array.from(
+    item.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea'),
+  ).filter(isNodeVisible)
+  const cleanPh = el => cleanElHint(el.getAttribute?.('placeholder') || '') || elSelectPlaceholderText(el, findComponent)
+  if (element && visibleInputs.length >= 2) {
+    const ph = cleanPh(element)
+    if (ph && ph.length <= 40 && visibleInputs.filter(n => cleanPh(n) === ph).length === 1) {
+      return ph
+    }
+    return null
+  }
+  if (hasItemLabel) return null
+  if (visibleInputs.length === 1 && (!element || visibleInputs.includes(element))) {
+    const hint = readElHintLabel(visibleInputs[0], findComponent)
+    if (hint) return hint
+  } else if (visibleInputs.length === 0) {
+    const visibleSelects = Array.from(item.querySelectorAll('.el-select,[role="combobox"]')).filter(node =>
+      isNodeVisible(node) && !node.parentElement?.closest?.('.el-select,[role="combobox"]'))
+    if (visibleSelects.length === 1 && (!element || visibleSelects[0].contains(element) || visibleSelects[0] === element)) {
+      const hint = readElHintLabel(visibleSelects[0], findComponent)
+      if (hint) return hint
+    }
+  }
+  if (allowProp && visibleInputs.length === 1 && (!element || visibleInputs.includes(element))) {
+    const rawProp = String(
+      item.getAttribute?.('prop')
+      || item.getAttribute?.('data-prop')
+      || (typeof findComponent === 'function' ? findComponent(item, 'ElFormItem', true)?.instance?.props?.prop : '')
+      || '',
+    ).trim()
+    if (rawProp && ASCII_PROP_NAME.test(rawProp) && !FORM_SECRET.test(rawProp)) return rawProp
+  }
+  return null
+}
+
 /** Read an Element Plus form-item fallback label when DOM labels are shared/absent (line tables, rich text, switches, multi-input items, labelless filters). */
 export function readElControlLabel(element, {findComponent} = {}) {
   if (!(element instanceof Element)) return null
@@ -179,31 +247,11 @@ export function readElControlLabel(element, {findComponent} = {}) {
     }
     return null
   }
-  const cleanHint = value => String(value || '').replace(/\s+/g, ' ').replace(PLACEHOLDER_PREFIX, '').replace(/[：:]+$/, '').trim()
-  const selectPlaceholderText = root => {
-    const selectRoot = root?.matches?.('.el-select') ? root : root?.closest?.('.el-select')
-    if (!selectRoot) return ''
-    const attrPh = cleanHint(
-      selectRoot.getAttribute?.('placeholder')
-      || selectRoot.querySelector?.('input[placeholder]')?.getAttribute?.('placeholder')
-      || '',
-    )
-    if (attrPh) return attrPh
-    const compPh = cleanHint(
-      typeof findComponent === 'function' ? (findComponent(selectRoot, 'ElSelect', true)?.instance?.props?.placeholder || '') : '',
-    )
-    if (compPh) return compPh
-    const ph = selectRoot.querySelector('.el-select__placeholder.is-transparent')
-    return ph ? cleanHint(ph.textContent || '') : ''
-  }
   const item = element.closest?.('.el-form-item')
   if (!item) {
     const popover = element.closest?.('.el-popover,.el-popper')
     if (popover && !popover.closest?.('[role="dialog"],dialog')) {
-      const aria = cleanHint(element.getAttribute?.('aria-label') || element.closest?.('.el-select,.el-input')?.getAttribute?.('aria-label') || '')
-      if (aria && aria.length <= 40) return aria
-      const ph = cleanHint(element.getAttribute?.('placeholder') || '') || selectPlaceholderText(element)
-      if (ph && ph.length <= 40) return ph
+      return readElHintLabel(element, findComponent)
     }
     return null
   }
@@ -225,33 +273,9 @@ export function readElControlLabel(element, {findComponent} = {}) {
     if (singleSwitch) return cleanItemLabel() || null
     return null
   }
-  if (element.matches?.('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea')
+  if (element.matches?.('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea,.el-select,[role="combobox"]')
       && !element.closest?.('.el-date-editor--daterange,.el-date-editor--datetimerange,.el-date-editor--monthrange')) {
-    const visibleInputs = Array.from(
-      item.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea'),
-    ).filter(node =>
-      !node.disabled && !node.closest?.('[hidden],[aria-hidden="true"],[style*="display: none"],[style*="display:none"]'))
-    const cleanPh = el => {
-      const own = cleanHint(el.getAttribute?.('placeholder') || '')
-      return own || selectPlaceholderText(el)
-    }
-    const ph = cleanPh(element)
-    if (visibleInputs.length >= 2) {
-      if (ph && ph.length <= 40 && visibleInputs.filter(n => cleanPh(n) === ph).length === 1) {
-        return ph
-      }
-    } else if (!cleanItemLabel() && visibleInputs.length === 1 && visibleInputs.includes(element)) {
-      const aria = cleanHint(element.getAttribute?.('aria-label') || element.closest?.('.el-select,.el-input')?.getAttribute?.('aria-label') || '')
-      if (aria && aria.length <= 40) return aria
-      if (ph && ph.length <= 40) return ph
-      const rawProp = String(
-        item.getAttribute?.('prop')
-        || item.getAttribute?.('data-prop')
-        || (typeof findComponent === 'function' ? findComponent(item, 'ElFormItem', true)?.instance?.props?.prop : '')
-        || '',
-      ).trim()
-      if (rawProp && ASCII_PROP_NAME.test(rawProp) && !FORM_SECRET.test(rawProp)) return rawProp
-    }
+    return readElFormItemFallbackLabel(item, element, {findComponent, allowProp: true, hasItemLabel: Boolean(cleanItemLabel())})
   }
   return null
 }
@@ -443,8 +467,11 @@ export function readElFormModel(element, {findComponent, readSource}) {
     if (!component || (component.type?.name || component.type?.__name) !== 'ElFormItem') continue
     const prop = component.props?.prop, root = component.subTree?.el
     if (typeof prop !== 'string' || !prop || !(root instanceof HTMLElement) || !root.isConnected) continue
-    const label = String(component.props.label || root.querySelector('.el-form-item__label')?.textContent || '')
+    let label = String(component.props.label || root.querySelector('.el-form-item__label')?.textContent || '')
       .replace(/\s+/g, ' ').trim().slice(0, 120)
+    if (!label && !root.closest('.el-table')) {
+      label = String(readElFormItemFallbackLabel(root, null, {findComponent, allowProp: false}) || '').slice(0, 120)
+    }
     items.push({prop, label, display: isElRendered(root) ? shownInFormItem(root) : ''})
     if (root.classList.contains('is-error')) invalid.push(prop)
     if (items.length >= 400) break

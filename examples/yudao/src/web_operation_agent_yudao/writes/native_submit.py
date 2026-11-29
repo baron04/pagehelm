@@ -89,7 +89,7 @@ def _enrich_erp_line_totals(prefix: str, data: dict) -> dict:
 
 
 YUDAO_SUBMIT_CONVENTIONS = SubmitConventions(
-    volatile_keys=frozenset({"updateTime", "updater", "updaterName", "modifyTime", "version"}),
+    volatile_keys=frozenset({"updateTime", "updater", "updaterName", "modifyTime", "version", "accessTime"}),
     record_key="id", line_key="id", name_key="name",
     epoch_zone=timezone(timedelta(hours=8)),
     decode_write=_decode_write)
