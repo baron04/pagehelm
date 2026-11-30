@@ -2604,6 +2604,37 @@ class YudaoProceduresBase:
                     policy_turn.pop("unfiltered_extremum_subset", None)
             if not (has_agg and empty_agg):
                 hist.append((qref, outer_where, has_agg, has_extremum))
+        if not re.search(r"\bSELECT\s+(?:\w+\.)?\*", clean_sql, re.I):
+            current_req = str(getattr(self._ctx(), "current_request", "") or "")
+            if current_req:
+                omit_skip_cols = frozenset({
+                    "id", "name", "title", "code", "no", "status", "status_label",
+                    "sort", "createTime", "updateTime", "deleted", "tenantId", "creator", "updater",
+                })
+                table_rows = getattr(store, "table_rows", None) or {}
+                omitted: list[tuple[str, str, str, str]] = []
+                for tname in ref_tables:
+                    info = tables.get(tname) or {}
+                    col_labels = info.get("column_labels") or {}
+                    rows = table_rows.get(tname) or ()
+                    if not isinstance(col_labels, dict) or not rows:
+                        continue
+                    tpath = str(info.get("path") or tname)
+                    for col_name, raw_lbl in col_labels.items():
+                        if col_name in omit_skip_cols:
+                            continue
+                        lbl = str(raw_lbl or "").strip()
+                        if len(lbl) < 2 or not re.search(r"[\u4e00-\u9fff]{2,}", lbl) or lbl not in current_req:
+                            continue
+                        if re.search(rf"\b{re.escape(col_name)}\b", clean_sql, re.I):
+                            continue
+                        if any(isinstance(r, dict) and r.get(col_name) not in (None, "", [], {}) for r in rows):
+                            omitted.append((tname, tpath, col_name, lbl))
+                if omitted:
+                    notes.append(
+                        "【漏列提示】以下已读原表包含与用户提问相关的非空字段，但本次 SQL 未选取，答复中请勿遗漏或误称无值："
+                        + "；".join(f"{t}（{p}）的「{lbl}」（{col}）" for t, p, col, lbl in omitted[:6])
+                    )
         return "\n".join(notes)
 
     def _writes_active(self, operation=None) -> bool:

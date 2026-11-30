@@ -1011,6 +1011,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             ctx.prefix_limit = prev_prefix_limit
             ctx.explicit_sort = prev_explicit_sort
             ctx.turn_tables = prev_tables
+            self._record_session_read_targets(state, tables)
             tables.close()
             self._active_model_state = prev_model_state
             ctx.write_intent = prev_intent
@@ -2205,6 +2206,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             "duplicate_create_same_name_in_session",
             "noop_form_already_matches",
             "unresolved_module_ambiguity",
+            "unresolved_target_ambiguity",
             "wrong_module_for_cue",
         }:
             return False
@@ -2815,6 +2817,69 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             self._verified_creates = store
         return store
 
+    def _session_read_targets_store(self) -> OrderedDict:
+        store = getattr(self, "_session_read_targets", None)
+        if not isinstance(store, OrderedDict):
+            store = OrderedDict()
+            self._session_read_targets = store
+        return store
+
+    def _record_session_read_targets(self, s, tables) -> None:
+        if tables is None:
+            return
+        session_key = self._session_idempotency_key(s)
+        table_meta = getattr(tables, "tables", None) or {}
+        table_rows = getattr(tables, "table_rows", None) or {}
+        store = self._session_read_targets_store()
+        for tname, info in table_meta.items():
+            if not isinstance(info, dict):
+                continue
+            rows = table_rows.get(tname) or ()
+            if not (2 <= len(rows) <= 20):
+                continue
+            try:
+                total_n = int(info.get("total") if info.get("total") is not None else len(rows))
+            except (TypeError, ValueError):
+                total_n = len(rows)
+            if total_n > 20 or not info.get("complete", len(rows) == total_n):
+                continue
+            tpath = str(info.get("path") or "").removeprefix("/admin-api/").strip("/")
+            entity_slug = tpath.rsplit("/", 1)[0] if "/" in tpath else ""
+            if not entity_slug:
+                continue
+            pairs: list[tuple[str, str]] = []
+            seen_rids: set[str] = set()
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                rid = str(r.get("id") or "").strip()
+                if not rid or rid in seen_rids:
+                    continue
+                seen_rids.add(rid)
+                disp = str(r.get("name") or r.get("title") or r.get("nickname") or "").strip()
+                pairs.append((rid, disp))
+            if len(pairs) < 2:
+                continue
+            sess_bucket = store.get(session_key)
+            if not isinstance(sess_bucket, OrderedDict):
+                sess_bucket = OrderedDict()
+                store[session_key] = sess_bucket
+            ent_map = sess_bucket.get(entity_slug)
+            if not isinstance(ent_map, OrderedDict):
+                ent_map = OrderedDict()
+            for rid, disp in pairs:
+                ent_map[rid] = disp
+                ent_map.move_to_end(rid)
+                while len(ent_map) > 32:
+                    ent_map.popitem(last=False)
+            sess_bucket[entity_slug] = ent_map
+            sess_bucket.move_to_end(entity_slug)
+            while len(sess_bucket) > 64:
+                sess_bucket.popitem(last=False)
+            store.move_to_end(session_key)
+            while len(store) > 64:
+                store.popitem(last=False)
+
     def _session_idempotency_key(self, s) -> str:
         channel_sid = getattr(getattr(self, "channel", None), "session_id", "")
         if channel_sid:
@@ -2836,8 +2901,10 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 return
             ctx_map = conv.model_context() or {}
             prior_turns = ctx_map.get("prior_turns")
-        if not prior_turns and not (isinstance(turn, MutableMapping) and turn.get("_recorded_verified_create")):
-            self._verified_creates_store().pop(session_key, None)
+        if not prior_turns:
+            self._session_read_targets_store().pop(session_key, None)
+            if not (isinstance(turn, MutableMapping) and turn.get("_recorded_verified_create")):
+                self._verified_creates_store().pop(session_key, None)
 
     def _record_verified_create(self, s, operation: str, inputs: dict, result: LoopToolResult, *, turn=None) -> None:
         if (
@@ -3294,6 +3361,12 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 if rid_s and rid_s not in seen_ids:
                     seen_ids.add(rid_s)
                     read_ids.append(rid_s)
+        session_key = self._session_idempotency_key(s)
+        sess_entity_map = (self._session_read_targets_store().get(session_key) or {}).get(prop_entity) or {}
+        for rid_s in sess_entity_map:
+            if rid_s and rid_s not in seen_ids:
+                seen_ids.add(rid_s)
+                read_ids.append(rid_s)
         if len(read_ids) < 2:
             return None
 
@@ -3329,6 +3402,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             if isinstance(row, dict):
                 disp = str(row.get("name") or row.get("title") or row.get("nickname") or "").strip()
             if not disp:
+                disp = str(sess_entity_map.get(rid_s) or "").strip()
+            if not disp:
                 data = getattr(self.goal_port, "data", None)
                 if data is not None and hasattr(data, "read"):
                     try:
@@ -3337,6 +3412,19 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     except Exception:
                         disp = ""
             display_by_id[rid_s] = disp or f"记录 {rid_s}"
+
+        if earlier_requests:
+            from .page_module_context import _CLARIFY_DISMISS_RE, _UNCERTAIN_REPLY_RE
+
+            if _UNCERTAIN_REPLY_RE.search(current_request) and not _CLARIFY_DISMISS_RE.search(current_request):
+                return LoopToolResult(
+                    "用户已明确表示不清楚具体是哪一条记录；不得擅自择一修改，"
+                    "请直接调用 finish(status='cannot', ...) 如实说明无法确认目标记录并终止写入。",
+                    kind="write",
+                    state="refused",
+                    dispatch="not_dispatched",
+                    error_code="unresolved_target_ambiguity",
+                )
 
         if clean_norm:
             stem = self._longest_common_substring(clean_norm, combined_norm)
@@ -3475,14 +3563,44 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
 
         if not prop_entity:
             return None
+        cur_req = (ctx.current_request if ctx is not None else "") or s.message.text
+        earl_reqs = (ctx.earlier_requests if ctx is not None else ()) or tuple(self._earlier_words)
+        if not prop_is_create and prop_target.strip().isdigit():
+            num_id = prop_target.strip()
+            combined_req = "\n".join((*earl_reqs, cur_req))
+            if not re.search(rf"(?<!\d){re.escape(num_id)}(?!\d)", combined_req):
+                resolved_nm = ""
+                table_ctx = getattr(ctx, "turn_tables", None) if ctx is not None else None
+                if table_ctx is not None:
+                    store = table_ctx[0]
+                    tmeta = getattr(store, "tables", None) or {}
+                    trows = getattr(store, "table_rows", None) or {}
+                    for tname, info in tmeta.items():
+                        tpath = str(info.get("path") or "").removeprefix("/admin-api/").strip("/")
+                        if not tpath.startswith(prop_entity + "/"):
+                            continue
+                        for row in trows.get(tname) or ():
+                            if isinstance(row, dict) and str(row.get("id") or "").strip() == num_id:
+                                resolved_nm = str(row.get("name") or row.get("title") or row.get("nickname") or "").strip()
+                                if resolved_nm:
+                                    break
+                        if resolved_nm:
+                            break
+                if not resolved_nm:
+                    resolved_nm = str(
+                        ((self._session_read_targets_store().get(self._session_idempotency_key(s)) or {}).get(prop_entity) or {}).get(num_id)
+                        or ""
+                    ).strip()
+                if resolved_nm:
+                    prop_target = resolved_nm
         amb = check_hub_cross_module_write_ambiguity(
             entity=prop_entity,
             is_create=prop_is_create,
             target_name=prop_target,
             supplied_keys=prop_keys,
             obs_or_route=obs_or_route,
-            current_request=(ctx.current_request if ctx is not None else "") or s.message.text,
-            earlier_requests=(ctx.earlier_requests if ctx is not None else ()) or tuple(self._earlier_words),
+            current_request=cur_req,
+            earlier_requests=earl_reqs,
             turn_targets=getattr(self.knowledge, "turn_targets", None),
             sibling_record_checker=_sibling_has_exact_record,
             labels=self._goal_entity_labels(s),

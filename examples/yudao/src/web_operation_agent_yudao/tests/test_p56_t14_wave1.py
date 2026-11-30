@@ -1847,6 +1847,210 @@ class P56T14Wave1Tests(unittest.TestCase):
         self.assertIn("组织默认约定", banner2)
         self.assertEqual(len(opts2), 4)
 
+    def test_wave2e_fix1_post_sql_omitted_requested_column_warning(self):
+        from web_operation_agent_yudao.executor.slim_loop import YudaoLoopProcedures
+
+        class _Proc(YudaoLoopProcedures):
+            def __init__(self, current_request: str):
+                self.turn_context = SimpleNamespace(
+                    current_request=current_request,
+                    earlier_requests=(),
+                )
+
+        proc = _Proc("先帮我看看杭州知澄锦程工业技术有限公司现在的联系人和电话是谁")
+        store = SimpleNamespace(
+            tables={
+                "t3": {
+                    "path": "erp/supplier/page",
+                    "column_labels": {
+                        "id": "供应商编号",
+                        "name": "名称",
+                        "contact": "联系人",
+                        "mobile": "手机号码",
+                        "telephone": "联系电话",
+                    },
+                }
+            },
+            table_rows={
+                "t3": [
+                    {
+                        "id": 998163,
+                        "name": "杭州知澄锦程工业技术有限公司",
+                        "contact": "褚安轩",
+                        "mobile": "13590000114",
+                    }
+                ]
+            },
+        )
+        # 1. SQL omits non-empty requested column "contact" ("联系人") -> emits warning
+        note_miss = proc._post_sql_guard_notes(
+            store,
+            "SELECT name, mobile, telephone FROM t3",
+            {"table_ref": "q1"},
+            policy_turn={},
+        )
+        self.assertIn("【漏列提示】", note_miss)
+        self.assertIn("t3", note_miss)
+        self.assertIn("contact", note_miss)
+        self.assertIn("联系人", note_miss)
+
+        # 2. SQL selects `contact` -> empty note
+        note_ok = proc._post_sql_guard_notes(
+            store,
+            "SELECT name, contact, mobile, telephone FROM t3",
+            {"table_ref": "q2"},
+            policy_turn={},
+        )
+        self.assertEqual(note_ok, "")
+
+        # 3. `contact` empty across all rows -> empty note
+        store_empty = SimpleNamespace(
+            tables=store.tables,
+            table_rows={"t3": [{"id": 998163, "name": "杭州知澄锦程工业技术有限公司", "contact": None, "mobile": "13590000114"}]},
+        )
+        self.assertEqual(
+            proc._post_sql_guard_notes(store_empty, "SELECT name, mobile FROM t3", {"table_ref": "q3"}, policy_turn={}),
+            "",
+        )
+
+        # 4. `SELECT * FROM t3` -> empty note
+        self.assertEqual(
+            proc._post_sql_guard_notes(store, "SELECT * FROM t3", {"table_ref": "q4"}, policy_turn={}),
+            "",
+        )
+
+        # 5. Prompt does not ask for "联系人" -> empty note
+        proc_phone = _Proc("查一下这家供应商的手机号")
+        self.assertEqual(
+            proc_phone._post_sql_guard_notes(store, "SELECT name, mobile FROM t3", {"table_ref": "q5"}, policy_turn={}),
+            "",
+        )
+
+    def test_wave2e_fix2_session_multi_read_guard_and_uncertain_refusal(self):
+        from collections import OrderedDict
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+        from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
+
+        ex = object.__new__(YudaoTurnExecutor)
+        ex._verified_creates = OrderedDict()
+        ex._session_read_targets = OrderedDict()
+        ex._earlier_words = ("先帮我看看杭州知澄锦程工业技术有限公司现在的联系人和电话是谁",)
+        ex.channel = SimpleNamespace(session_id="sess-w2e-1")
+        ex.conversation_state = SimpleNamespace(conversation_id="sess-w2e-1", model_context=lambda: {"prior_turns": [{"user": "u1"}]})
+        ex.goal_port = SimpleNamespace(data=None)
+
+        s = SimpleNamespace(
+            obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=()),
+            message=SimpleNamespace(text="联系人还是他 不过手机号换成13520261008了 帮我改一下"),
+        )
+        # 1. Record scoped 2-row read; ignore 1-row and 25-row broad reads
+        tables_t1 = SimpleNamespace(
+            tables={
+                "t1": {"path": "/admin-api/crm/contact/page-by-customer", "total": 2, "complete": True},
+                "t2": {"path": "/admin-api/erp/supplier/page", "total": 1, "complete": True},
+                "t3": {"path": "/admin-api/crm/contact/page", "total": 100, "complete": False},
+            },
+            table_rows={
+                "t1": [{"id": 998535, "name": "余清安"}, {"id": 998536, "name": "邵若文"}],
+                "t2": [{"id": 998163, "name": "杭州知澄锦程工业技术有限公司"}],
+                "t3": [{"id": i, "name": f"C{i}"} for i in range(1, 26)],
+            },
+        )
+        ex._record_session_read_targets(s, tables_t1)
+        bucket = ex._session_read_targets_store()["sess-w2e-1"]
+        self.assertEqual(list(bucket.keys()), ["crm/contact"])
+        self.assertEqual(dict(bucket["crm/contact"]), {"998535": "余清安", "998536": "邵若文"})
+
+        # 2. Turn 2 re-queries only "余清安" (turn_targets has 1 id), pronoun "他" still blocked with needs_input
+        ex.knowledge = SimpleNamespace(turn_targets={"/admin-api/crm/contact": {"998535"}})
+        ex.turn_context = SimpleNamespace(
+            current_request="联系人还是他 不过手机号换成13520261008了 帮我改一下",
+            earlier_requests=("先帮我看看杭州知澄锦程工业技术有限公司现在的联系人和电话是谁",),
+            ordinal_binding=None,
+            turn_tables=None,
+        )
+        blocked = ex._check_same_module_target_ambiguity(
+            s, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+        )
+        self.assertIsNotNone(blocked)
+        self.assertEqual(blocked.state, "needs_input")
+        self.assertEqual(blocked.error_code, "ambiguous_same_module_target")
+        self.assertGreaterEqual(len(blocked.input_options), 2)
+
+        # 3. Turn 3 uncertain reply refuses instead of re-asking indefinitely; non-recoverable
+        ex.turn_context.current_request = "这个我不清楚"
+        s_uncertain = SimpleNamespace(obs=s.obs, message=SimpleNamespace(text="这个我不清楚"))
+        refused = ex._check_same_module_target_ambiguity(
+            s_uncertain, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+        )
+        self.assertIsNotNone(refused)
+        self.assertEqual(refused.state, "refused")
+        self.assertEqual(refused.error_code, "unresolved_target_ambiguity")
+        self.assertFalse(
+            ex._is_recoverable_st_failure(
+                "propose_operation",
+                LoopToolResult("refused", kind="write", state="refused", error_code="unresolved_target_ambiguity"),
+            )
+        )
+
+        # 4. Explicit name or ID -> allowed
+        ex.turn_context.current_request = "把余清安手机号换成13520261008"
+        self.assertIsNone(
+            ex._check_same_module_target_ambiguity(
+                s, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+            )
+        )
+        ex.turn_context.current_request = "把 998535 手机号换成13520261008"
+        self.assertIsNone(
+            ex._check_same_module_target_ambiguity(
+                s, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+            )
+        )
+
+        # 5. Fresh session clears _session_read_targets_store
+        ex._sync_verified_creates_for_session("sess-w2e-1", prior_turns=[])
+        self.assertNotIn("sess-w2e-1", ex._session_read_targets_store())
+
+        # 6. _check_hub_write_ambiguity resolves unmentioned bare numeric ID via turn_tables
+        ex.goal_port = SimpleNamespace(
+            data=SimpleNamespace(
+                _entities={
+                    "erp/supplier": SimpleNamespace(label="ERP 供应商"),
+                    "mes/md/vendor": SimpleNamespace(label="MES 供应商"),
+                },
+                find=lambda ent, nm, limit=6: [SimpleNamespace(id="115", name="杭州知澄锦程工业技术有限公司")]
+                if ent == "mes/md/vendor" and nm == "杭州知澄锦程工业技术有限公司"
+                else [],
+            )
+        )
+        ex.turn_context = SimpleNamespace(
+            current_request="把这家供应商的手机号改一下",
+            earlier_requests=(),
+            ordinal_binding=None,
+            turn_tables=(
+                SimpleNamespace(
+                    tables={"t3": {"path": "/admin-api/erp/supplier/page"}},
+                    table_rows={"t3": [{"id": 998163, "name": "杭州知澄锦程工业技术有限公司"}]},
+                ),
+                "2026-10-25",
+                "Asia/Shanghai",
+            ),
+        )
+        s_hub = SimpleNamespace(obs=s.obs, message=SimpleNamespace(text="把这家供应商的手机号改一下"))
+        hub_amb = ex._check_hub_write_ambiguity(
+            s_hub, "erp_supplier_update", {"target": "998163", "changes": {"mobile": "13520261008"}}, turn={}
+        )
+        self.assertIsNotNone(hub_amb)
+        self.assertEqual(hub_amb.error_code, "cross_module_ambiguous")
+
+        # Mentioned explicit numeric ID -> does NOT substitute name
+        ex.turn_context.current_request = "把编号 998163 的手机号改一下"
+        self.assertIsNone(
+            ex._check_hub_write_ambiguity(
+                s_hub, "erp_supplier_update", {"target": "998163", "changes": {"mobile": "13520261008"}}, turn={}
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
