@@ -376,11 +376,22 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         )
         self.assertTrue(turn_st.get("_st_read_synth_done"))
         self.assertEqual(loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=4), "")
-        # Suppressed when write phase started
+        # Suppressed when write phase started or write intent is active
         self.assertEqual(
             loop_triv._selective_thinking_step_reason(s_triv, "修改记录", {"_compiled_write_failures": {("create_record", "x"): 1}}, taken=3),
             "",
         )
+        from web_operation_agent.business.write_contracts import WriteIntent
+
+        ctx_w = NS(
+            current_request="修改并保存",
+            earlier_requests=(),
+            write_intent=WriteIntent(mode="save", source="test"),
+            turn_tables=(tables_triv, "2026-11-29", "Asia/Shanghai"),
+        )
+        loop_w, _pw, s_w, _tw, _cw, _ew = _make_loop("修改并保存", page_route="/crm/customer")
+        loop_w._ctx = lambda: ctx_w
+        self.assertEqual(loop_w._selective_thinking_step_reason(s_w, "修改并保存", {}, taken=3), "")
 
         # 2. Divergent score columns fire semantic_column_review identically regardless of WOA_SELECTIVE_THINKING;
         #    when ST is enabled & budget remains, genuine guardrails opt into _st_pre_finish_review.

@@ -1994,15 +1994,19 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
 
     def _selective_thinking_step_reason(self, s, prompt: str, turn: dict, *, taken: int) -> str:
         """Trigger lightweight thinking on high-leverage non-error read decision points."""
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        write_intent = getattr(ctx, "write_intent", None) if ctx is not None else None
         if (
             not isinstance(turn, dict)
             or getattr(s, "write_intent", False)
-            or turn.get("write_proposed")
+            or getattr(s, "mutation_outcomes", None)
+            or turn.get("written")
+            or turn.get("handoff")
             or turn.get("form_field_outcomes")
             or turn.get("_compiled_write_failures")
+            or (isinstance(write_intent, WriteIntent) and write_intent.mode in {"draft", "save"})
         ):
             return ""
-        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
         tt = getattr(ctx, "turn_tables", None) if ctx is not None else None
         tables = tt[0] if isinstance(tt, tuple) and tt else None
         table_map = getattr(tables, "tables", None) or {}
@@ -2022,8 +2026,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 sib_rows = max(int(info.get("total") or 0), int(info.get("row_count") or 0))
                 if sib_rows <= 0 or str(info.get("receipt") or "") in queried_receipts:
                     continue
-                base_info = table_map.get(tname.removesuffix("_sib")) or {}
-                base_rows = int(base_info.get("row_count") or 0)
+                base_info = table_map.get(re.sub(r"_sib\d*$", "", tname)) or {}
+                base_rows = max(int(base_info.get("total") or 0), int(base_info.get("row_count") or 0))
                 if base_rows == 0 or sib_rows > base_rows:
                     turn["_st_sib_reviewed"] = True
                     return "sibling_disambiguation"

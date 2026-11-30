@@ -26,7 +26,7 @@ _NOT_A_QUANTITY = re.compile(r"(?:^|[a-z])(?:Id|No|Status|State|Type|Sort|Level|
 #: actor may make: {read path: {column: (lookup path, name field, column title)}}.
 _RELATION_NAMES = {"system/dept/list": {"leaderUserId": ("system/user/simple-list", "nickname", "负责人")}}
 _RECORD_KEY = re.compile(r"(?i)(^|_)(id|no|name|title|subject)$|name$")
-_SENSITIVE_COL_KEY = re.compile(r"(?:password|secret|token|apikey|privatekey)", re.I)
+_SENSITIVE_COL_KEY = re.compile(r"(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|private[_-]?key|credential|authorization)", re.I)
 _MONEY_COL_RE = re.compile(
     r"(?:price|amount|fee|money|balance|debit|credit|cost|salary|wage|tax|pay|refund|discount|budget)",
     re.I,
@@ -172,7 +172,7 @@ def _slim(value, deep: bool = False, *, max_list_items: int = 20):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            if item in (None, "", [], {}) or (deep and isinstance(key, str) and _SENSITIVE_COL_KEY.search(key)):
+            if item in (None, "", [], {}) or (isinstance(key, str) and _SENSITIVE_COL_KEY.search(key)):
                 continue
             if isinstance(item, (dict, list)):
                 if deep:

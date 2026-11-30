@@ -2,7 +2,7 @@
 import {isElDateOrDatetimeRangeInput} from './date-picker.js'
 import {collectLiveVNodes, isElAvailable, isElRendered, isElVisible} from './vue.js'
 
-const FORM_SECRET = /pass(word)?|pwd|secret|token|credential|密码|密钥|令牌/i
+const FORM_SECRET = /pass(word)?|pwd|secret|token|credential|api[_-]?key|authorization|密码|密钥|令牌/i
 const FORM_LIMITS = {depth: 8, nodes: 6000, bytes: 200000}
 const PLACEHOLDER_PREFIX = /^(?:请输入|请选择)\s*/
 const ASCII_PROP_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,40}$/
@@ -132,7 +132,7 @@ export function withElFormSelects(selectorMap, html, doc = document, {findCompon
     if (!root) return false
     if (byRef.has(root)) return true
     for (const ref of byRef.keys()) {
-      if (ref instanceof Node && (root.contains(ref) || ref.contains?.(root))) return true
+      if (ref instanceof Element && (root.contains(ref) || ref.contains?.(root))) return true
     }
     return false
   }
@@ -149,15 +149,27 @@ export function withElFormSelects(selectorMap, html, doc = document, {findCompon
     const rawItemLabel = String(item.querySelector?.('.el-form-item__label')?.textContent || '')
       .replace(/\s+/g, ' ').replace(/[：:]+$/, '').trim()
     const rawLabel = rawItemLabel || String(readElFormItemFallbackLabel(item, wrapper, {findComponent, allowProp: false}) || '').trim()
-    if (!rawLabel || rawLabel.length > 80 || /[<>\r\n]/.test(rawLabel) || FORM_SECRET.test(rawLabel)) continue
+    const innerInput = wrapper.querySelector('input')
+    const secretIdent = [
+      rawLabel,
+      item.getAttribute?.('prop'),
+      innerInput?.getAttribute?.('name'),
+      innerInput?.id,
+    ].some(v => v && FORM_SECRET.test(String(v)))
+    if (!rawLabel || rawLabel.length > 80 || /[<>\r\n]/.test(rawLabel) || secretIdent) continue
     const itemLabelEl = item.querySelector?.('.el-form-item__label')
     if (itemLabelEl && byRef.has(itemLabelEl)) continue
-    const selectedEl = Array.from(wrapper.querySelectorAll('.el-select__selected-item'))
-      .find(el => !el.classList.contains('el-select__placeholder') && !el.classList.contains('is-transparent'))
-    const shownRaw = selectedEl?.textContent
-      || wrapper.querySelector('.el-select__placeholder')?.textContent
-      || rawLabel
-    const shown = String(shownRaw || '').replace(/\s+/g, ' ').replace(/[<>\r\n]/g, ' ').trim().slice(0, 80)
+    const cleanShown = (val) => String(val || '').replace(/\s+/g, ' ').replace(/[<>\r\n]/g, ' ').trim()
+    const selectedText = Array.from(wrapper.querySelectorAll('.el-select__selected-item'))
+      .filter(el =>
+        !el.classList.contains('el-select__placeholder')
+        && !el.classList.contains('is-transparent')
+        && !el.classList.contains('el-select__input-wrapper'))
+      .map(el => cleanShown(el.textContent))
+      .filter(Boolean)
+      .join('、')
+    const placeholderText = cleanShown(wrapper.querySelector('.el-select__placeholder')?.textContent)
+    const shown = (selectedText || placeholderText || cleanShown(rawLabel)).slice(0, 80)
     const escLabel = escAttr(rawLabel)
     const index = ++top
     selectorMap.set(index, {ref: wrapper, tagName: 'div', isInteractive: true, highlightIndex: index})
