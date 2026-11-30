@@ -103,6 +103,56 @@ class PrefixTests(unittest.TestCase):
             ("/admin-api/mes/wm/warehouse/",),
         )
 
+    def test_handoff_prefixes_isolates_current_window_and_supports_save_endpoints(self):
+        from web_operation_agent_yudao.host.page_guard import NativePageGuard
+
+        docs_save = {
+            "paths": {
+                **DOCS["paths"],
+                "/admin-api/system/dept/list": {"get": {}},
+                "/admin-api/system/dept/create": {"post": {}},
+                "/admin-api/pms/kb/document-label/list": {"get": {}},
+                "/admin-api/pms/kb/document-label/create": {"post": {}},
+                "/admin-api/hrm/recruit/config/eliminate-reason/list": {"get": {}},
+                "/admin-api/hrm/recruit/config/eliminate-reason/save": {"post": {}},
+            }
+        }
+        guard = NativePageGuard(frozenset(), writing_gets=frozenset())
+        actor = "a" * 64
+        guard.note_read(actor, "/admin-api/system/dept/list?pageNo=1&pageSize=100")
+        guard.begin(actor, "win-label")
+        with guard.request(actor, "GET", "/admin-api/pms/kb/document-label/list", window="win-label") as ticket:
+            ticket.status, ticket.response = 200, b'{"code":0,"data":[]}'
+        guard.end(actor, "win-label")
+        client = Client([{"id": 1, "name": "薪资预期超出预算"}])
+        client._login = lambda: "u"
+        client.tenant = "1"
+        proxy = NS(guard=guard, resolve_actor=lambda *_a: actor)
+        p = YudaoSubmitPort(client, proxy, lambda: docs_save, window="win-label")
+        reads = guard.recent_reads(actor, window="win-label")
+        # Strict prefixes() sees 2 creatable entities across starting-page bucket "" and window bucket, returning ()
+        self.assertEqual(p.prefixes(reads, mode="create", record_id="", page_route="/pms/kb/label"), ())
+        # handoff_prefixes isolates current window reads and resolves cleanly
+        self.assertEqual(
+            p.handoff_prefixes(reads, mode="create", record_id="", page_route="/pms/kb/label"),
+            ("/admin-api/pms/kb/document-label/",),
+        )
+        # /save endpoint supported for create/any + read_list
+        self.assertEqual(
+            p.route_prefixes("/hrm/recruit/settings/eliminate-reason", mode="any"),
+            (),
+        )
+        self.assertEqual(
+            p.prefixes((("/admin-api/hrm/recruit/config/eliminate-reason/list", ""),), mode="create", record_id=""),
+            ("/admin-api/hrm/recruit/config/eliminate-reason/",),
+        )
+        rows = p.read_list(("/admin-api/hrm/recruit/config/eliminate-reason/",))
+        self.assertEqual(rows, [{"id": 1, "name": "薪资预期超出预算"}])
+        guard.note_user_write(actor, "POST", "/admin-api/hrm/recruit/config/eliminate-reason/save", status=200, accepted=True)
+        ev = guard.user_write_after(actor, 0, ("/admin-api/hrm/recruit/config/eliminate-reason/",), "", create_only=True)
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["prefix"], "/admin-api/hrm/recruit/config/eliminate-reason/")
+
 
 class RecordTests(unittest.TestCase):
     def test_the_record_is_read_as_the_signed_in_person_through_the_prefixs_get(self):

@@ -961,11 +961,12 @@ class YudaoProceduresBase:
                 )
             if policy_turn is not None:
                 note_candidates(policy_turn, _found_candidate_pairs(found))
+                if hub_options:
+                    policy_turn["pending_tool_input_options"] = [dict(opt) for opt in hub_options]
             return LoopToolResult(
                 text,
                 kind="read",
                 answer_targets=tuple(targets),
-                input_options=tuple(hub_options),
             )
         if name == "call_api":
             self._note(s, stage="tool", tool=name, arguments=said)
@@ -2747,13 +2748,15 @@ class YudaoProceduresBase:
                     "查找未完成：" + str(exc) + "。用 search_api 核对接口，再用 call_api 读取。",
                     kind="read", state="refused", error_code="invalid_arguments",
                 )
+            hub_opts = prepared.get("hub_options") or ()
             if policy_turn is not None:
                 note_candidates(policy_turn, _found_candidate_pairs(prepared["found"]))
+                if hub_opts:
+                    policy_turn["pending_tool_input_options"] = [dict(opt) for opt in hub_opts]
             return LoopToolResult(
                 prepared["text"],
                 kind="read",
                 answer_targets=tuple(prepared["targets"]),
-                input_options=tuple(prepared.get("hub_options") or ()),
             )
         if name == "call_api":
             know = self.knowledge

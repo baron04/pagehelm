@@ -709,6 +709,7 @@ class NativeSubmitMixin:
             return f"已看到你点击「{marked}」，但应用拒绝了这次保存（{detail}），记录未保存落库，请核对后重试。"
         eff_prefixes = (event["prefix"],) if event.get("prefix") else prefixes
         new_id = str(event.get("record_id") or record_id)
+        event_leaf = str(event.get("path") or "").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
         is_delete = str(event.get("method") or "").upper() == "DELETE"
         record = None
         readback_error = ""
@@ -740,6 +741,21 @@ class NativeSubmitMixin:
                         f"但同一账号回读仍看到记录（编号 {new_id}），请到应用里核对结果。")
             return (f"已看到你点击「{marked}」，应用已接受这次删除；"
                     "但按同一账号回读核验没有成功，请到应用里核对结果。")
+        expected_fields = _handoff_expected_fields(turn)
+        if not new_id and event_leaf == "save":
+            list_verified, list_changes, list_error = _verify_collection_save_readback(
+                port, eff_prefixes, event, expected_fields, zone=zone
+            )
+            if list_verified:
+                turn["handoff_wait_outcome"] = "verified"
+                s.ledger.append("handoff_wait_result", step=s.step, result="pressed",
+                                method=str(event.get("method") or ""), path=str(event.get("path") or "")[:200],
+                                status=int(event.get("status") or 0),
+                                record_id="", readback_verified=True, changes=list_changes,
+                                dispatched=False, side_effect_possible=False)
+                return (f"已看到你点击「{marked}」，应用已接受写入；同一账号列表回读已核对到保存结果："
+                        + "、".join(list_changes) + "。")
+            readback_error = list_error or readback_error
         if record is None or not isinstance(record, dict):
             turn["handoff_wait_outcome"] = "readback_failed"
             s.ledger.append("handoff_wait_result", step=s.step, result="pressed",
@@ -751,7 +767,6 @@ class NativeSubmitMixin:
             return (f"已看到你点击「{marked}」，应用已接受这次写入；"
                     "但按同一账号回读记录没有成功，无法确认落库内容，请到应用里核对结果。")
         changes = _readback_changes(target.get("baseline"), record, zone=zone, volatile_keys=volatile_keys)
-        expected_fields = _handoff_expected_fields(turn)
         anomalies = _detect_readback_anomalies(
             record,
             expected_fields,
@@ -1456,31 +1471,57 @@ def _infer_handoff_prefixes(port, s, record_id: str) -> tuple[str, ...]:
                 return found
         return ()
 
+    def _call_prefix_resolver(fn, reads, *, mode: str, source: str) -> tuple[str, ...]:
+        attempts: list[dict] = [{"mode": mode, "record_id": record_id}]
+        if source:
+            attempts = [
+                {"mode": mode, "record_id": record_id, "source": source, "page_route": route},
+                {"mode": mode, "record_id": record_id, "source": source},
+                {"mode": mode, "record_id": record_id, "page_route": route},
+                *attempts,
+            ]
+        elif route:
+            attempts = [
+                {"mode": mode, "record_id": record_id, "page_route": route},
+                *attempts,
+            ]
+        for kw in attempts:
+            try:
+                return tuple(fn(reads, **kw) or ())
+            except TypeError:
+                continue
+            except ValueError:
+                return ()
+        return ()
+
     if route and _ACTION_ROUTE_RE.search(route):
         route_found = _try_route_prefixes()
         if route_found:
             return route_found
     recent_fn = getattr(port, "recent_reads", None)
     prefixes_fn = getattr(port, "prefixes", None)
-    if callable(recent_fn) and callable(prefixes_fn):
-        reads = recent_fn() or ()
-        if reads:
-            source = _obs_read_source(s)
-            attempts = [source, ""] if source else [""]
-            for mode in modes:
-                for src in attempts:
-                    try:
-                        if src:
-                            found = tuple(prefixes_fn(reads, mode=mode, record_id=record_id, source=src) or ())
-                        else:
-                            found = tuple(prefixes_fn(reads, mode=mode, record_id=record_id) or ())
-                    except TypeError:
-                        found = tuple(prefixes_fn(reads, mode=mode, record_id=record_id) or ())
-                    except ValueError:
-                        found = ()
-                    if len(found) == 1:
-                        return found
-    return _try_route_prefixes()
+    reads = recent_fn() or () if callable(recent_fn) else ()
+    if reads and callable(prefixes_fn):
+        source = _obs_read_source(s)
+        src_attempts = [source, ""] if source else [""]
+        for mode in modes:
+            for src in src_attempts:
+                found = _call_prefix_resolver(prefixes_fn, reads, mode=mode, source=src)
+                if len(found) == 1:
+                    return found
+    route_found = _try_route_prefixes()
+    if route_found:
+        return route_found
+    handoff_fn = getattr(port, "handoff_prefixes", None)
+    if callable(handoff_fn):
+        source = _obs_read_source(s)
+        src_attempts = [source, ""] if source else [""]
+        for mode in modes:
+            for src in src_attempts:
+                found = _call_prefix_resolver(handoff_fn, reads, mode=mode, source=src)
+                if 1 <= len(found) <= 4:
+                    return found
+    return ()
 
 
 def _date_value_matches_record(record: dict, iso_value: str, *, volatile_cf, zone=None) -> bool:
@@ -1596,10 +1637,66 @@ def _sanitize_refusal_reason(raw) -> str:
 def _handoff_expected_fields(turn: dict) -> dict:
     for container_key in ("form_field_outcomes", "field_outcomes"):
         container = turn.get(container_key)
-        if isinstance(container, dict) and isinstance(container.get("applied_fields"), dict):
+        if isinstance(container, dict) and isinstance(container.get("applied_fields"), dict) and container["applied_fields"]:
             return dict(container["applied_fields"])
     applied = turn.get("applied_fields")
-    return dict(applied) if isinstance(applied, dict) else {}
+    if isinstance(applied, dict) and applied:
+        return dict(applied)
+    touched = turn.get("touched")
+    out: dict = {}
+    if isinstance(touched, (list, tuple)):
+        for item in touched:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                label, val = str(item[0] or "").strip(), item[1]
+                if not is_empty(val):
+                    out[label or f"field_{len(out) + 1}"] = val
+    return out
+
+
+def _verify_collection_save_readback(port, prefixes: tuple[str, ...], event: dict, expected_fields, *, zone=None) -> tuple[bool, list[str], str]:
+    """Read back list rows after a collection `/save` handoff and verify every expected value persisted."""
+    read_list_fn = getattr(port, "read_list", None)
+    if not callable(read_list_fn):
+        return False, [], ""
+    try:
+        params = inspect.signature(read_list_fn).parameters
+        if "context_params" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            rows = read_list_fn(prefixes, context_params=event.get("context"))
+        else:
+            rows = read_list_fn(prefixes)
+    except Exception as exc:  # noqa: BLE001 -- readback failure is recorded and surfaced honestly
+        return False, [], type(exc).__name__
+    if not isinstance(rows, list):
+        return False, [], ""
+    expected_pairs: list[tuple[str, object]] = []
+    if isinstance(expected_fields, dict):
+        for k, v in expected_fields.items():
+            if isinstance(v, (dict, list)) or is_empty(v):
+                continue
+            expected_pairs.append((str(k or ""), v))
+    if not expected_pairs:
+        return False, [], ""
+    matched_changes: list[str] = []
+    for k, val in expected_pairs:
+        found = False
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for rk, rv in row.items():
+                if not isinstance(rk, str) or rk.startswith("_") or isinstance(rv, (dict, list)) or is_empty(rv):
+                    continue
+                if same_value(rv, val, zone=zone):
+                    label = k or rk
+                    entry = f"{label}：{rv}"
+                    if entry not in matched_changes:
+                        matched_changes.append(entry)
+                    found = True
+                    break
+            if found:
+                break
+        if not found:
+            return False, [], ""
+    return True, matched_changes[:8], ""
 
 
 def _summarize_record_field_items(
@@ -1724,6 +1821,7 @@ def _poll_post_handoff_readback(ctx: dict) -> dict | None:
     )
     eff_prefixes = (event["prefix"],) if event.get("prefix") else ctx["prefixes"]
     new_id = str(event.get("record_id") or ctx["record_id"] or "")
+    event_leaf = str(event.get("path") or "").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
     record = None
     readback_error = ""
     if new_id and callable(getattr(port, "read_record", None)):
@@ -1738,6 +1836,40 @@ def _poll_post_handoff_readback(ctx: dict) -> dict | None:
                 dispatched=False,
                 side_effect_possible=False,
             )
+    if not new_id and event_leaf == "save":
+        list_verified, list_changes, list_error = _verify_collection_save_readback(
+            port, eff_prefixes, event, ctx.get("expected_fields"), zone=ctx.get("zone")
+        )
+        if list_error and not readback_error:
+            readback_error = list_error
+            ledger.append(
+                "handoff_readback_failed",
+                step=step,
+                error_type=readback_error,
+                dispatched=False,
+                side_effect_possible=False,
+            )
+        if list_verified:
+            ledger.append(
+                "handoff_post_save_readback",
+                step=step,
+                record_id="",
+                readback_verified=True,
+                changes=list_changes[:10],
+                dispatched=False,
+                side_effect_possible=False,
+            )
+            return {
+                "record_id": "",
+                "verified": True,
+                "changes": list_changes,
+                "note": (
+                    f"已看到你点击「{marked}」，应用已接受写入；同一账号列表回读已核对到保存结果："
+                    + "、".join(list_changes)
+                    + "。"
+                ),
+                "marked": marked,
+            }
     volatile_keys = ctx.get("volatile_keys") or ()
     changes = (
         _readback_changes(ctx.get("baseline"), record, zone=ctx.get("zone"), volatile_keys=volatile_keys)

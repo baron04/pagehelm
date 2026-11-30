@@ -318,6 +318,15 @@ class NativePageGuard:
         with self._condition:
             return self._actor(actor).read_count
 
+    def window_reads(self, actor: str, *, window: str) -> tuple[tuple[str, str], ...]:
+        """(path, query) of the most recent assistant-marked reads in `window` only."""
+        with self._condition:
+            state = self._actor(actor)
+            bucket = state.evidence.get(window)
+            if bucket is None:
+                return ()
+            return tuple((path, query) for _sequence, path, query in sorted(bucket.reads))
+
     def recent_reads(self, actor: str, *, window: str | None = None) -> tuple[tuple[str, str], ...]:
         """(path, query) of the most recent assistant-marked reads the page made."""
         with self._condition:
@@ -388,7 +397,8 @@ class NativePageGuard:
                 sequence = entry["seq"]
                 path = entry["path"]
                 accepted = entry["accepted"]
-                if sequence <= mark or not any(path.startswith(prefix) for prefix in prefixes):
+                matched_prefix = next((prefix for prefix in prefixes if path.startswith(prefix)), "")
+                if sequence <= mark or not matched_prefix:
                     continue
                 if not include_rejected and not accepted:
                     continue
@@ -398,12 +408,13 @@ class NativePageGuard:
                     if accepted or wanted or created:
                         if record_id not in {wanted, created}:
                             continue
-                if create_only and path.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] != "create":
+                if create_only and path.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] not in {"create", "save"}:
                     continue
                 return {
                     "seq": sequence,
                     "method": entry["method"],
                     "path": path,
+                    "prefix": matched_prefix,
                     "status": entry["status"],
                     "record_id": created or wanted or record_id,
                     "accepted": accepted,

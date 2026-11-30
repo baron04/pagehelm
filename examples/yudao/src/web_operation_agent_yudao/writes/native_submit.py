@@ -237,7 +237,9 @@ class YudaoSubmitPort:
                 if prefix in seen or not _PREFIX.fullmatch(prefix):
                     continue
                 if any(
-                    (m == "POST" and p == prefix + "create") or (m in {"PUT", "PATCH"} and p == prefix + "update")
+                    (m == "POST" and p == prefix + "create")
+                    or (m in {"PUT", "PATCH"} and p == prefix + "update")
+                    or (m in {"POST", "PUT"} and p == prefix + "save")
                     for m, p in self.catalog((prefix,))
                 ):
                     seen.add(prefix)
@@ -267,7 +269,11 @@ class YudaoSubmitPort:
             prefix = path.rpartition("/")[0] + "/"
             if prefix in seen or not _PREFIX.fullmatch(prefix):
                 continue
-            if any(m == "POST" and p == prefix + "create" for m, p in self.catalog((prefix,))):
+            if any(
+                (m == "POST" and p == prefix + "create")
+                or (m in {"POST", "PUT"} and p == prefix + "save")
+                for m, p in self.catalog((prefix,))
+            ):
                 seen.add(prefix)
                 candidates.append(prefix)
         if len(candidates) == 1:
@@ -275,6 +281,64 @@ class YudaoSubmitPort:
         if route_matched and (not candidates or route_matched[0] in candidates):
             return route_matched
         return ()
+
+    def handoff_prefixes(self, reads, *, mode: str = "any", record_id: str = "", source: str = "",
+                         page_route: str = "") -> tuple[str, ...]:
+        """Resolve writable prefixes for passive post-handoff watch without loosening `request_submit`."""
+        strict = self.prefixes(reads, mode=mode, record_id=record_id, source=source, page_route=page_route)
+        if strict:
+            return strict
+        window = self._window_name()
+        guard = getattr(self.proxy, "guard", None) if self.proxy is not None else None
+        win_reads: tuple[tuple[str, str], ...] = ()
+        if window and guard is not None and callable(getattr(guard, "window_reads", None)):
+            win_reads = guard.window_reads(self._actor(), window=window)
+            if win_reads:
+                strict_win = self.prefixes(
+                    win_reads, mode=mode, record_id=record_id, source=source, page_route=page_route
+                )
+                if strict_win:
+                    return strict_win
+        candidates: list[str] = []
+        seen: set[str] = set()
+        for read_bucket in ((win_reads, reads) if win_reads else (reads,)):
+            for path, query in reversed(read_bucket or ()):
+                prefix, _, leaf = path.rpartition("/")
+                cand = prefix + "/"
+                if cand in seen or not _PREFIX.fullmatch(cand):
+                    continue
+                is_view = self._is_business_list_read(path)
+                is_get_row = leaf.startswith("get") and (
+                    not record_id or f"id={record_id}" in query.split("&")
+                )
+                if not (is_view or is_get_row):
+                    continue
+                catalog = self.catalog((cand,))
+                if mode == "create":
+                    ok = any(
+                        (m == "POST" and p == cand + "create") or (m in {"POST", "PUT"} and p == cand + "save")
+                        for m, p in catalog
+                    )
+                elif mode == "update":
+                    ok = any(
+                        (m in {"PUT", "PATCH"} and p == cand + "update") or (m in {"POST", "PUT"} and p == cand + "save")
+                        for m, p in catalog
+                    )
+                else:
+                    ok = any(
+                        (m == "POST" and p == cand + "create")
+                        or (m in {"PUT", "PATCH"} and p == cand + "update")
+                        or (m in {"POST", "PUT"} and p == cand + "save")
+                        for m, p in catalog
+                    )
+                if ok:
+                    seen.add(cand)
+                    candidates.append(cand)
+                    if len(candidates) >= 4:
+                        break
+            if candidates:
+                break
+        return tuple(candidates)
 
     def route_prefixes(self, route: str, *, mode: str = "any") -> tuple[str, ...]:
         """Resolve an explicit page route to a documented backend prefix when unambiguous."""
@@ -290,12 +354,19 @@ class YudaoSubmitPort:
             return ()
         catalog = self.catalog((cand,))
         if mode == "create":
-            matched = ("POST", cand + "create") in catalog
-        elif mode == "update":
-            matched = any(m in {"PUT", "PATCH"} and p == cand + "update" for m, p in catalog)
-        elif mode == "any":
             matched = ("POST", cand + "create") in catalog or any(
-                m in {"PUT", "PATCH"} and p == cand + "update" for m, p in catalog
+                m in {"POST", "PUT"} and p == cand + "save" for m, p in catalog
+            )
+        elif mode == "update":
+            matched = any(
+                (m in {"PUT", "PATCH"} and p == cand + "update") or (m in {"POST", "PUT"} and p == cand + "save")
+                for m, p in catalog
+            )
+        elif mode == "any":
+            matched = (
+                ("POST", cand + "create") in catalog
+                or any(m in {"PUT", "PATCH"} and p == cand + "update" for m, p in catalog)
+                or any(m in {"POST", "PUT"} and p == cand + "save" for m, p in catalog)
             )
         else:
             matched = False
@@ -489,6 +560,40 @@ class YudaoSubmitPort:
                             return _enrich_erp_line_totals(prefix, row)
                     if isinstance(data, list) or not isinstance(data.get("total"), int) or data.get("total", 0) <= len(rows):
                         return None
+        if failure is not None:
+            raise failure
+        return None
+
+    def read_list(self, prefixes, *, context_params: dict | None = None):
+        """Read current list rows as the signed-in person for collection-save verification."""
+        paths = self._api_paths()
+        failure = None
+        for prefix in prefixes:
+            doc_lists = tuple(s for s in ("list", "page") if prefix + s in paths)
+            suffixes = doc_lists or ("list", "page")
+            for suffix in suffixes:
+                extra = self._resolve_context_params(
+                    prefix,
+                    self._required_query_params(paths, prefix + suffix, exclude=()),
+                    context_params,
+                )
+                if suffix == "page":
+                    extra.setdefault("pageNo", 1)
+                    extra.setdefault("pageSize", 200)
+                try:
+                    data = self.client.get((prefix + suffix).removeprefix("/admin-api/"), **extra)
+                except YudaoReadRefused as exc:
+                    failure = exc
+                    continue
+                rows = (
+                    data
+                    if isinstance(data, list)
+                    else data.get("list")
+                    if isinstance(data, dict)
+                    else None
+                )
+                if isinstance(rows, list):
+                    return [row for row in rows if isinstance(row, dict)]
         if failure is not None:
             raise failure
         return None

@@ -176,10 +176,13 @@ def handoff_draft(context, before, expected, submit_label, *, blocked=None):
     old = [e for e in initial if (e.attrs["form_scope"], e.attrs["form_instance"]) == (scope, instance)]
     now = [e for e in current if (e.attrs["form_scope"], e.attrs["form_instance"]) == (scope, instance)]
     def comparison_map(fields):
-        # DOM ids distinguish only untouched anonymous controls for before/after
-        # comparison. They never become a field binding or enter the Runtime command.
+        # DOM ids distinguish only untouched anonymous or composite-cell sibling controls
+        # for before/after comparison. They never become a field binding or enter Runtime.
         ids = {}
+        identity_counts = {}
         for element in fields:
+            key = field_identity(element)
+            identity_counts[key] = identity_counts.get(key, 0) + 1
             identifier = element.attrs.get("id")
             if isinstance(identifier, str) and identifier.strip():
                 group = (element.role, element.tag, identifier)
@@ -187,7 +190,7 @@ def handoff_draft(context, before, expected, submit_label, *, blocked=None):
         mapped = {}
         for element in fields:
             key = field_identity(element)
-            if not any(key[3:]):
+            if not any(key[3:]) or identity_counts[key] > 1:
                 identifier = element.attrs.get("id")
                 if (key in wanted or not isinstance(identifier, str) or not identifier.strip()
                         or ids.get((element.role, element.tag, identifier)) != 1):

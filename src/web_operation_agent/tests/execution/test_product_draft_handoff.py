@@ -331,3 +331,60 @@ class AnonymousUntouchedHandoffTests(unittest.TestCase):
                 result, _, _ = self.run_handoff(final_change=change)
                 self.assertEqual(result.state, "unverified")
                 self.assertFalse(result.marked)
+
+    def test_untouched_sibling_controls_sharing_composite_title_with_unique_dom_ids(self):
+        from web_operation_agent.tests.transport.submit_wire import SubmitWire
+
+        def with_composite_siblings(observation):
+            attrs = {"form_scope": "form:entry", "form_instance": "live", "title": "明细第1行·编号/条码"}
+            return replace(observation, elements=[*observation.elements,
+                ElementRef("e4", "textbox", "", "input", observation.epoch,
+                           {**attrs, "id": "sku-code-1", "value": "CODE-001"}),
+                ElementRef("e5", "textbox", "", "input", observation.epoch,
+                           {**attrs, "id": "sku-barcode-1", "value": "BAR-001"})])
+
+        # Case 1: untouched sibling composite controls with unique DOM ids pass handoff cleanly
+        before = with_composite_siblings(page())
+        after = with_composite_siblings(page(2, first="Synthetic"))
+        wire = SubmitWire(before)
+        before = wire.channel.wait_for_observation(timeout_s=0).observation
+        issued = wire.command("fill", {"ref": "e1", "value": "Synthetic"})
+        received = wire.result(issued, ActionReceipt(1, issued.action_id, "fill", issued.command.args,
+            True, observation=after, url_before=before.url, url_after=after.url))
+        context = NS(obs=received.observation, audit=lambda *_a, **_kw: None)
+        calls = []
+
+        def dispatch(fields, submit):
+            calls.append((fields, submit))
+            issued_h = wire.command("handoff_form", {"fields": fields, "submit": submit})
+            final = replace(context.obs, epoch=context.obs.epoch + 1,
+                elements=[replace(e, epoch=context.obs.epoch + 1) for e in context.obs.elements])
+            receipt = wire.result(issued_h, ActionReceipt(1, issued_h.action_id, "handoff_form",
+                issued_h.command.args, True, observation=final, url_before=context.obs.url, url_after=final.url))
+            context.obs = receipt.observation
+            return PageActionOutcome("completed", "acknowledged", receipt_json=json.dumps(receipt.to_json()))
+
+        context.page = NS(checkpoint=lambda: None, handoff=dispatch)
+        wanted = [(field_identity(before.elements[0]), "Synthetic")]
+        result = handoff_draft(context, before, wanted, "Save")
+        self.assertEqual((result.state, result.marked), ("completed", "Save"))
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("sku-code", json.dumps(wire.commands[-1].args))
+
+        # Case 2: fails closed if one sibling changes value, lacks id, or is in wanted
+        for bad in ("changed_value", "missing_id", "targeted_wanted"):
+            with self.subTest(bad=bad):
+                b2 = with_composite_siblings(page())
+                a2 = with_composite_siblings(page(2, first="Synthetic"))
+                if bad == "changed_value":
+                    a2.elements[-1] = replace(a2.elements[-1], attrs={**a2.elements[-1].attrs, "value": "BAR-999"})
+                elif bad == "missing_id":
+                    b2.elements[-1] = replace(b2.elements[-1], attrs={**b2.elements[-1].attrs, "id": ""})
+                    a2.elements[-1] = replace(a2.elements[-1], attrs={**a2.elements[-1].attrs, "id": ""})
+                ctx2 = NS(obs=a2, audit=lambda *_a, **_kw: None, page=NS(checkpoint=lambda: None, handoff=dispatch))
+                w2 = [(field_identity(b2.elements[0]), "Synthetic")]
+                if bad == "targeted_wanted":
+                    w2.append((field_identity(b2.elements[-1]), "BAR-001"))
+                r2 = handoff_draft(ctx2, b2, w2, "Save")
+                self.assertEqual(r2.state, "unverified")
+                self.assertFalse(r2.marked)

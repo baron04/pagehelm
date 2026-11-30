@@ -1059,20 +1059,36 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         # 3. Different entity (e.g. erp_customer_create) -> allowed
         self.assertIsNone(loop._precheck_propose(s1, None, "erp_customer_create", inputs_a, turn_t3))
 
-        # 4. Different inputs (mobile changed) -> allowed
+        # 4a. Different record name (different inputs) -> allowed
         self.assertIsNone(
-            loop._precheck_propose(s1, None, "crm_customer_create", {"name": "南星智能科技有限公司", "mobile": "13900000000"}, turn_t3)
+            loop._precheck_propose(s1, None, "crm_customer_create", {"name": "北辰智能科技有限公司", "mobile": "13900000000"}, turn_t3)
         )
+
+        # 4b. Same session + same operation/entity/name with modified mobile (field supplement) -> refused
+        same_name_blocked = loop._precheck_propose(
+            s1, None, "crm_customer_create", {"name": "南星智能科技有限公司", "mobile": "13900000000"}, turn_t3
+        )
+        self.assertIsNotNone(same_name_blocked)
+        self.assertEqual(same_name_blocked.state, "refused")
+        self.assertEqual(same_name_blocked.dispatch, "not_dispatched")
+        self.assertEqual(same_name_blocked.error_code, "duplicate_create_same_name_in_session")
+        self.assertIn("1003336", same_name_blocked.feedback)
+        self.assertFalse(loop._is_recoverable_st_failure("propose_operation", same_name_blocked))
 
         # 5. Different session_id -> allowed
         s_other = NS(obs=s1.obs, message=NS(text="这个我不清楚", session_id="sess-B"), ledger=s1.ledger, step=1)
         self.assertIsNone(loop._precheck_propose(s_other, None, "crm_customer_create", inputs_a, ModelTurnState()))
 
-        # 6. Negated repeat phrase ("不要重复创建") stays blocked; explicit repeat cue allows
+        # 6. Negated repeat phrase ("不要重复创建") stays blocked; explicit repeat cue allows both exact and modified inputs
         ctx.current_request = "不要重复创建，请只汇报结果"
         self.assertIsNotNone(loop._precheck_propose(s1, None, "crm_customer_create", inputs_a, ModelTurnState()))
         ctx.current_request = "请帮我再建一条南星智能科技有限公司"
         self.assertIsNone(loop._precheck_propose(s1, None, "crm_customer_create", inputs_a, ModelTurnState()))
+        self.assertIsNone(
+            loop._precheck_propose(
+                s1, None, "crm_customer_create", {"name": "南星智能科技有限公司", "mobile": "13900000000"}, ModelTurnState()
+            )
+        )
 
         # 7. After conversation_state.clear() (prior_turns empty), session cache is cleared -> allowed
         ctx.current_request = "这个我不清楚"

@@ -188,8 +188,37 @@ _SQL_FILTER_CLAUSE_RE = re.compile(r"\b(?:WHERE|GROUP\s+BY|HAVING|CASE)\b.*", re
 _SAFE_SQL_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _AMBIGUITY_ACTION_RE = re.compile(r"^(?:开启|关闭|启用|停用|打开|删除|移除|作废|修改|编辑|更新|查询|查看|新增|创建)$")
 _EXPLICIT_REPEAT_CREATE_RE = re.compile(
-    r"再建|再来|第二条|两条|另建|再新增|再创建|(?<!不)(?<!勿)(?<!别)(?<!要)(?<!须)(?<!用)重复"
+    r"再建|再来|第二条|两条|另建|再新增|再创建|再加一个|(?<!不)(?<!勿)(?<!别)(?<!要)(?<!须)(?<!用)重复"
 )
+
+
+def _extract_create_primary_name(operation: str, inputs: dict) -> tuple[str, str]:
+    """Return `(casefolded_name, raw_name)` from a create proposal's primary name/title field."""
+    if not isinstance(inputs, dict):
+        return "", ""
+    if operation == "create_record":
+        raw_fields = inputs.get("fields")
+        if isinstance(raw_fields, dict):
+            for key in ("name", "title"):
+                val = raw_fields.get(key)
+                if isinstance(val, str) and val.strip():
+                    raw = val.strip()
+                    return raw.casefold(), raw
+        elif isinstance(raw_fields, list):
+            for key in ("name", "title"):
+                for item in raw_fields:
+                    if isinstance(item, dict) and str(item.get("field") or "").strip() == key:
+                        val = item.get("value")
+                        if isinstance(val, str) and val.strip():
+                            raw = val.strip()
+                            return raw.casefold(), raw
+        return "", ""
+    for key in ("name", "title"):
+        val = inputs.get(key)
+        if isinstance(val, str) and val.strip():
+            raw = val.strip()
+            return raw.casefold(), raw
+    return "", ""
 
 
 def _canonical_json_value(value):
@@ -1300,7 +1329,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             return
         record_id = str((target or {}).get("record_id") or "") if isinstance(target, dict) else ""
         inferred = _infer_handoff_prefixes(self.native_submit, s, record_id)
-        if len(inferred) != 1:
+        if not inferred or len(inferred) > 4:
             return
         if not isinstance(target, dict):
             target = {}
@@ -2129,6 +2158,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             "compiled_write_fallback_to_form",
             "duplicate_sql_query",
             "duplicate_create_already_verified",
+            "duplicate_create_same_name_in_session",
         }:
             return False
         return super()._is_recoverable_st_failure(name, result)
@@ -2792,7 +2822,12 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             bucket = OrderedDict()
         bucket[sig] = record_id
         bucket.move_to_end(sig)
-        while len(bucket) > 32:
+        name_cf, name_raw = _extract_create_primary_name(operation, inputs)
+        if name_cf:
+            name_sig = ("__name__", operation, prop_entity, name_cf)
+            bucket[name_sig] = (record_id, name_raw)
+            bucket.move_to_end(name_sig)
+        while len(bucket) > 64:
             bucket.popitem(last=False)
         store[session_key] = bucket
         store.move_to_end(session_key)
@@ -2819,28 +2854,48 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         bucket = self._verified_creates_store().get(session_key)
         if not isinstance(bucket, OrderedDict):
             return None
-        sig = (operation, prop_entity, _canonical_inputs_sha256(inputs, operation=operation))
-        if sig not in bucket:
-            return None
         ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
         current_request = str(
             (ctx.current_request if ctx is not None else "")
             or getattr(getattr(s, "message", None), "text", "")
             or ""
         )
-        if _EXPLICIT_REPEAT_CREATE_RE.search(current_request):
-            return None
-        record_id = str(bucket.get(sig) or "").strip()
-        id_hint = f"（已生成记录 ID={record_id}）" if record_id else ""
-        return LoopToolResult(
-            f"完全相同的新建操作（{operation}，实体 {prop_entity or '-'}）已在本会话先前轮次执行并通过回读核验{id_hint}，"
-            "本次未重复派发；请直接基于已完成状态回复用户，切勿重复创建。"
-            "仅当用户明确要求再新建一条或改建其他模块时，才可重新提案。",
-            kind="write",
-            state="refused",
-            dispatch="not_dispatched",
-            error_code="duplicate_create_already_verified",
-        )
+        sig = (operation, prop_entity, _canonical_inputs_sha256(inputs, operation=operation))
+        if sig in bucket:
+            if _EXPLICIT_REPEAT_CREATE_RE.search(current_request):
+                return None
+            record_id = str(bucket.get(sig) or "").strip()
+            id_hint = f"（已生成记录 ID={record_id}）" if record_id else ""
+            return LoopToolResult(
+                f"完全相同的新建操作（{operation}，实体 {prop_entity or '-'}）已在本会话先前轮次执行并通过回读核验{id_hint}，"
+                "本次未重复派发；请直接基于已完成状态回复用户，切勿重复创建。"
+                "仅当用户明确要求再新建一条或改建其他模块时，才可重新提案。",
+                kind="write",
+                state="refused",
+                dispatch="not_dispatched",
+                error_code="duplicate_create_already_verified",
+            )
+        name_cf, name_raw = _extract_create_primary_name(operation, inputs)
+        if name_cf:
+            name_sig = ("__name__", operation, prop_entity, name_cf)
+            if name_sig in bucket and not _EXPLICIT_REPEAT_CREATE_RE.search(current_request):
+                entry = bucket.get(name_sig)
+                if isinstance(entry, tuple) and len(entry) >= 2:
+                    record_id, recorded_name = str(entry[0] or "").strip(), str(entry[1] or name_raw).strip()
+                else:
+                    record_id, recorded_name = str(entry or "").strip(), name_raw
+                id_desc = f"ID={record_id}" if record_id else "ID=（见前序回执）"
+                return LoopToolResult(
+                    f"本会话先前轮次已新建并核验同名记录（{operation}，实体 {prop_entity or '-'}，"
+                    f"名称「{recorded_name}」，记录 {id_desc}）。"
+                    f"若用户是在为该记录补充或修改字段，请改用对应的修改操作更新该记录（{id_desc}），切勿重复新建第二条同名记录。"
+                    "仅当用户明确要求再新建一条时才可重复创建。",
+                    kind="write",
+                    state="refused",
+                    dispatch="not_dispatched",
+                    error_code="duplicate_create_same_name_in_session",
+                )
+        return None
 
     def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
         dup_create = self._check_duplicate_verified_create(s, operation, inputs, turn=turn)

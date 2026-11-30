@@ -797,4 +797,58 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     expect(out).not.toContain('已渲染项')
     expect(selectorMap.size).toBe(4)
   })
+
+  it('syncs WangEditor v-model via setHtml with escaping on mocked Vue Editor and preserves plain contenteditable fallback', async () => {
+    document.body.innerHTML = `
+      <form class="el-form">
+        <div class="el-form-item" id="wang-item">
+          <div class="editor-shell">
+            <div contenteditable="true" id="wang-ce"><p><br></p></div>
+          </div>
+        </div>
+        <div class="el-form-item">
+          <div contenteditable="true" id="plain-ce"></div>
+        </div>
+      </form>`
+
+    const wangCe = document.getElementById('wang-ce') as HTMLElement & {__vueParentComponent?: unknown; scrollIntoView?: () => void}
+    const plainCe = document.getElementById('plain-ce') as HTMLElement & {scrollIntoView?: () => void}
+    const box = {width: 240, height: 120, left: 0, top: 0, right: 240, bottom: 120, x: 0, y: 0, toJSON: () => ({})}
+    wangCe.scrollIntoView = () => {}
+    plainCe.scrollIntoView = () => {}
+    wangCe.getBoundingClientRect = () => box as DOMRect
+    plainCe.getBoundingClientRect = () => box as DOMRect
+
+    let modelHtml = '<p><br></p>'
+    let plainText = ''
+    const mockEditor = {
+      isDestroyed: false,
+      setHtml(html: string) {
+        modelHtml = html
+        const tmp = document.createElement('div')
+        tmp.innerHTML = html
+        plainText = Array.from(tmp.querySelectorAll('p')).map(p => p.textContent || '').join('\n')
+        wangCe.innerHTML = html
+      },
+      getHtml() { return modelHtml },
+      getText() { return plainText },
+      isEmpty() { return !plainText.trim() },
+      clear() { this.setHtml('<p><br></p>') },
+    }
+    wangCe.__vueParentComponent = {
+      isMounted: true,
+      isUnmounted: false,
+      exposed: {getEditorRef: async () => mockEditor},
+      parent: null,
+    }
+
+    await inputContentEditableElement(wangCe, '第一行 <script>&"\'\n第二行 备注')
+    expect(mockEditor.isEmpty()).toBe(false)
+    expect(modelHtml).toBe('<p>第一行 &lt;script&gt;&amp;&quot;&#39;</p><p>第二行 备注</p>')
+    expect(wangCe.innerHTML).toBe('<p>第一行 &lt;script&gt;&amp;"\'</p><p>第二行 备注</p>')
+    expect(mockEditor.getText()).toBe('第一行 <script>&"\'\n第二行 备注')
+
+    await inputContentEditableElement(plainCe, 'plain rich text')
+    expect(plainCe.textContent).toBe('plain rich text')
+  })
 })

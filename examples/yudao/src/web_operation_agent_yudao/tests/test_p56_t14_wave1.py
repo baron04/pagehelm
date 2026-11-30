@@ -986,6 +986,150 @@ class P56T14Wave1Tests(unittest.TestCase):
         prod2, uid2 = _resolve_product_and_unit(c, "正则尼龙电缆拖链 4×12 mm（ID=998648）")
         self.assertEqual((prod2["id"], uid2), (998648, 5))
 
+    def test_wave2b_find_record_hub_options_no_valueerror_and_same_name_create_guard(self):
+        from collections import OrderedDict
+        from contextlib import nullcontext
+        from web_operation_agent.business.write_service import OperationOutcome
+        from web_operation_agent.business.tools.contracts import BusinessToolResult
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+        from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
+
+        # 1. Cross-module hub_options in find_record must NOT crash LoopToolResult.__post_init__
+        class _FakeProcs(YudaoLoopProcedures):
+            def __init__(self):
+                self.knowledge = SimpleNamespace(
+                    client=None,
+                    handoffs=SimpleNamespace(redact=lambda v: v),
+                    turn_targets={},
+                    resolve_entity_display_key=lambda ent: ent,
+                    page_path=lambda p: p,
+                    _names=lambda _p: {},
+                    list_api=lambda _e: "",
+                )
+                self.goal_port = SimpleNamespace(
+                    data=SimpleNamespace(
+                        _entities={
+                            "crm/customer": SimpleNamespace(label="CRM 客户"),
+                            "erp/supplier": SimpleNamespace(label="ERP 供应商"),
+                        },
+                        find=lambda *_a, **_kw: [],
+                    ),
+                    index=lambda **_kw: SimpleNamespace(
+                        entities=[
+                            SimpleNamespace(key="crm/customer", label="CRM 客户", aliases=()),
+                            SimpleNamespace(key="erp/supplier", label="ERP 供应商", aliases=()),
+                        ],
+                        pages=[
+                            SimpleNamespace(key="/crm/customer", title="客户管理", label="客户管理", breadcrumb="/crm/customer", entity="crm/customer"),
+                            SimpleNamespace(key="/erp/supplier", title="供应商信息", label="供应商信息", breadcrumb="/erp/supplier", entity="erp/supplier"),
+                        ],
+                    ),
+                    records_named=lambda name, **_kw: (
+                        ("crm/customer", (("998535", "杭州知澄锦程工业技术有限公司", "/crm/customer/detail/998535"),)),
+                        ("erp/supplier", (("998100", "杭州知澄锦程工业技术有限公司", "/erp/supplier/detail/998100"),)),
+                    ),
+                )
+                self.origin = "http://localhost:40001"
+                self.turn_context = SimpleNamespace(
+                    current_request="修改杭州知澄锦程工业技术有限公司备注",
+                    earlier_requests=(),
+                    ordinal_binding=None,
+                    prefix_limit="",
+                    actor_reads=None,
+                    turn_tables=None,
+                    explicit_sort=False,
+                )
+                self.conventions = ()
+                self._publish_step = None
+                self._check_fired = None
+                self._check_opening_drops = None
+                self._check_edit_ambiguity = None
+                self.writes_enabled = False
+                self.enable_domain_packs = True
+
+            def _bound_reads(self, *_a, **_kw):
+                return SimpleNamespace(
+                    index=lambda **_kw: self.goal_port.index(),
+                )
+
+        fp = _FakeProcs()
+        pturn: dict = {}
+        fp.turn_context.executor_turn = pturn
+        fake_s = SimpleNamespace(
+            operation=SimpleNamespace(require_live=lambda **_kw: None),
+            obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index"),
+            measure=lambda _k: nullcontext(),
+            page=SimpleNamespace(checkpoint=lambda: None),
+            progress=lambda *_a, **_kw: None,
+        )
+        res = fp._tool(fake_s, "find_record", {"name": "杭州知澄锦程工业技术有限公司"}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertEqual(res.state, "completed")
+        self.assertEqual(res.input_options, ())
+        self.assertTrue(pturn.get("pending_tool_input_options"))
+
+        # Concurrent prepare_read + commit_read path also succeeds without ValueError
+        prep = fp.prepare_read("find_record", {"name": "杭州知澄锦程工业技术有限公司"}, observation=fake_s.obs, operation=fake_s.operation)
+        self.assertTrue(prep.get("hub_options"))
+        pturn2: dict = {}
+        fp.turn_context.executor_turn = pturn2
+        res2 = fp.commit_read(
+            "find_record",
+            prep,
+            {"name": "杭州知澄锦程工业技术有限公司"},
+            SimpleNamespace(
+                operation=fake_s.operation,
+                page=SimpleNamespace(checkpoint=lambda: None),
+                progress=lambda *_a, **_kw: None,
+            ),
+        )
+        self.assertEqual(res2.state, "completed")
+        self.assertEqual(res2.input_options, ())
+        self.assertTrue(pturn2.get("pending_tool_input_options"))
+
+        # 2. Same-session same-name create guard catches cross-turn field supplement
+        ex = object.__new__(YudaoTurnExecutor)
+        ex._verified_creates = OrderedDict()
+        ex.channel = SimpleNamespace(session_id="sess-w1-004")
+        ex.conversation_state = SimpleNamespace(conversation_id="sess-w1-004", model_context=lambda: {"prior_turns": ["u1"]})
+        ex.turn_context = SimpleNamespace(current_request="手机号13720261004 不是关键决策人 直接建就行")
+        s1 = SimpleNamespace(message=SimpleNamespace(text="加个新联系人周明轩 职务采购总监", session_id="sess-w1-004"))
+        ok_res = LoopToolResult(
+            "ok",
+            kind="write",
+            state="completed",
+            dispatch="acknowledged",
+            write_outcome=OperationOutcome(
+                state="completed",
+                result=BusinessToolResult(
+                    content={"verified": True, "record_id": "1008551"},
+                    audit={"verified": True},
+                ),
+            ),
+        )
+        ex._record_verified_create(
+            s1,
+            "crm_contact_create",
+            {"name": "周明轩", "customer": "远辰益诚", "post": "采购总监"},
+            ok_res,
+            turn={},
+        )
+        s2 = SimpleNamespace(message=SimpleNamespace(text="手机号13720261004 不是关键决策人 直接建就行", session_id="sess-w1-004"))
+        refused = ex._precheck_propose(
+            s2, None, "crm_contact_create",
+            {"name": "周明轩", "customer": "远辰益诚", "mobile": "13720261004", "master": False},
+            {},
+        )
+        self.assertIsNotNone(refused)
+        self.assertEqual(refused.error_code, "duplicate_create_same_name_in_session")
+        self.assertIn("1008551", refused.feedback)
+        self.assertFalse(ex._is_recoverable_st_failure("propose_operation", refused))
+        # Different name allowed
+        self.assertIsNone(ex._check_duplicate_verified_create(s2, "crm_contact_create", {"name": "李四", "customer": "远辰益诚"}, turn={}))
+        # Explicit repeat request allowed
+        ex.turn_context = SimpleNamespace(current_request="再建一条同名联系人")
+        self.assertIsNone(ex._check_duplicate_verified_create(s2, "crm_contact_create", {"name": "周明轩", "customer": "远辰益诚", "mobile": "13720261004"}, turn={}))
+
+
 
 if __name__ == "__main__":
     unittest.main()

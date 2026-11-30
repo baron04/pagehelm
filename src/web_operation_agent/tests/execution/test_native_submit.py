@@ -1239,6 +1239,36 @@ class HandoffWaitTests(_Setup, unittest.TestCase):
         self.assertEqual(self.ex.s.events[-1][0], "native_submit_baseline")
         self.assertEqual(self.ex.s.events[-1][1]["reason"], "record_unreadable")
 
+    def test_collection_save_handoff_wait_verifies_via_read_list_and_fails_closed_when_absent(self):
+        self.ex.native_submit.route_prefixes = lambda *_a, **_kw: ()
+        self.ex.native_submit.handoff_prefixes = lambda *_a, **_kw: ("/admin-api/hrm/recruit/config/eliminate-reason/",)
+        self.ex.native_submit.read_list = lambda prefixes, context_params=None: [{"id": 1, "content": "薪资预期超出预算"}]
+        self.ex.turn["submit_targets"] = {}
+        self.ex.turn["touched"] = [("淘汰原因", "薪资预期超出预算")]
+        self.ex.turn["handoff_button"] = "保存"
+        self.ex.turn["handoff_target_key"] = "btn-save"
+        self.ex.turn["handoff_mark"] = 1
+        self.ex.native_submit.user_write_mark = lambda: 1
+        self.ex.native_submit.user_write_event = lambda prefixes, rid, mark, create=False: {
+            "method": "POST",
+            "path": "/admin-api/hrm/recruit/config/eliminate-reason/save",
+            "prefix": "/admin-api/hrm/recruit/config/eliminate-reason/",
+            "status": 200,
+            "record_id": "",
+            "accepted": True,
+        }
+        note = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "verified")
+        self.assertIn("列表回读已核对到保存结果", note)
+
+        # Fail closed when saved value is absent from read_list
+        self.ex.turn.pop("handoff_awaited", None)
+        self.ex.turn.pop("handoff_wait_outcome", None)
+        self.ex.native_submit.read_list = lambda prefixes, context_params=None: [{"id": 1, "content": "其他原因"}]
+        note_fail = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "readback_failed")
+        self.assertIn("回读记录没有成功", note_fail)
+
     def test_waiting_time_excluded_from_harness_wall_seconds_and_emits_human_wait(self):
         import tempfile
         import time as pytime

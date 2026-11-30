@@ -329,6 +329,28 @@ class _ProcedurePage:
         return self.execute("handoff_form", {"fields": fields, "submit": submit})
 
 
+def _safe_identity_error_reason(exc: BaseException) -> str:
+    """Map typed identity/permission exceptions to bounded static telemetry codes."""
+    msg = str(exc)
+    if isinstance(exc, BusinessToolAuthenticationError) or "sign-in expired" in msg:
+        return "auth_expired"
+    if isinstance(exc, BusinessToolPermissionError):
+        return "permission_denied"
+    if "operation context has expired" in msg:
+        return "operation_expired"
+    if "principal context has expired" in msg:
+        return "principal_expired"
+    if "not active yet" in msg:
+        return "principal_not_active"
+    if "lacks the required operation scope" in msg:
+        return "scope_missing"
+    if "another application" in msg:
+        return "application_mismatch"
+    if "contained by its principal" in msg:
+        return "operation_bounds"
+    return "other"
+
+
 class ModelDrivenTurnExecutor(NativeSubmitMixin):
     """The common decision strategy; adapters retain their application procedures."""
 
@@ -1653,7 +1675,12 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
     def _run_tool_safely(self, s, runner) -> LoopToolResult:
         try:
             result = runner()
-        except (PrincipalError, BusinessToolPermissionError, BusinessToolAuthenticationError):
+        except (PrincipalError, BusinessToolPermissionError, BusinessToolAuthenticationError) as exc:
+            s.ledger.append(
+                "tool_identity_error",
+                error_type=type(exc).__name__,
+                reason=_safe_identity_error_reason(exc),
+            )
             s.terminal_reason = "permission_denied"
             result = LoopToolResult("当前账号的身份或权限已失效。", state="refused",
                                     error_code="permission_denied", terminal_reason="permission_denied")

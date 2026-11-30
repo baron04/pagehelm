@@ -102,12 +102,102 @@ export async function inputTextElement(element, text, invoked = () => {}) {
   await pause(100)
 }
 
+const escapeRichTextHtml = (line) => String(line ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;')
+
+const plainTextToRichHtml = (text) => {
+  const raw = String(text ?? '')
+  if (!raw) return ''
+  return raw
+    .split(/\r?\n/)
+    .map(line => `<p>${line ? escapeRichTextHtml(line) : '<br>'}</p>`)
+    .join('')
+}
+
+const isWangEditorInstance = (candidate) => Boolean(
+  candidate &&
+  typeof candidate === 'object' &&
+  typeof candidate.setHtml === 'function' &&
+  typeof candidate.getHtml === 'function' &&
+  typeof candidate.getText === 'function' &&
+  !candidate.isDestroyed,
+)
+
+async function findWangEditorInstance(element) {
+  try {
+    const roots = []
+    const seenComps = new Set()
+    let node = element
+    for (let depth = 0; node && depth < 12; depth += 1, node = node.parentElement) {
+      const comp = node.__vueParentComponent
+      if (comp && !seenComps.has(comp)) {
+        seenComps.add(comp)
+        roots.push(comp)
+      }
+      if (node.classList?.contains('el-form-item') || node.tagName === 'FORM') break
+    }
+    const checkComp = async (comp) => {
+      if (!comp || comp.isUnmounted) return null
+      if (comp.isMounted === false) return null
+      try {
+        if (typeof comp.exposed?.getEditorRef === 'function') {
+          const refEd = await comp.exposed.getEditorRef()
+          if (isWangEditorInstance(refEd)) return refEd
+        }
+      } catch { /* Ignore transient or inaccessible component ref hooks. */ }
+      for (const bag of [comp.setupState, comp.devtoolsRawSetupState]) {
+        if (!bag || typeof bag !== 'object') continue
+        for (const val of Object.values(bag)) {
+          const unwrapped = val && typeof val === 'object' && 'value' in val ? val.value : val
+          if (isWangEditorInstance(unwrapped)) return unwrapped
+        }
+      }
+      return null
+    }
+    for (const start of roots) {
+      let cur = start
+      for (let up = 0; cur && up < 6; up += 1, cur = cur.parent) {
+        const found = await checkComp(cur)
+        if (found) return found
+      }
+    }
+  } catch { /* Fall back cleanly to standard contenteditable input. */ }
+  return null
+}
+
 /** Typing into a contenteditable rich-text editor, triggering input events on commit/replace. */
 export async function inputContentEditableElement(element, text, invoked = () => {}) {
   await clickElement(element, invoked)
   const doc = element.ownerDocument
   const win = doc.defaultView
   element.focus?.({preventScroll: true})
+  const wantedNorm = String(text || '').replace(/\s+/g, ' ').trim()
+  const editor = await findWangEditorInstance(element)
+  if (editor) {
+    notify(invoked)
+    try {
+      if (!wantedNorm) {
+        if (typeof editor.clear === 'function') editor.clear()
+        else editor.setHtml('')
+      } else {
+        editor.setHtml(plainTextToRichHtml(text))
+      }
+    } catch { /* Ignore WangEditor API failures and fall through to standard DOM path. */ }
+    await pause(80)
+    let edNorm = ''
+    try {
+      edNorm = String(editor.getText?.() || '').replace(/\s+/g, ' ').trim()
+    } catch {
+      edNorm = ''
+    }
+    const domCompact = String(element.textContent || '').replace(/\s+/g, '')
+    const wantedCompact = wantedNorm.replace(/\s+/g, '')
+    if (edNorm === wantedNorm && domCompact === wantedCompact) return
+  }
   const sel = win?.getSelection?.() || doc.getSelection?.()
   if (sel && typeof doc.createRange === 'function') {
     const range = doc.createRange()
@@ -120,7 +210,6 @@ export async function inputContentEditableElement(element, text, invoked = () =>
   notify(invoked)
   const inserted = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text)
   await pause(80)
-  const wantedNorm = String(text || '').replace(/\s+/g, ' ').trim()
   const actualNorm = String(element.textContent || '').replace(/\s+/g, ' ').trim()
   if (!inserted || actualNorm !== wantedNorm) {
     const InputCtor = win?.InputEvent ?? win?.Event ?? Event
