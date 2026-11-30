@@ -271,6 +271,8 @@ class TurnTablesTest(unittest.TestCase):
             ("查询审批通过的合同详情", "当前状态为已审批通过，审批人张三。"),
             ("统计已关闭订单和已停用账号", "共查到已关闭订单 2 条，已停用账号 1 个。"),
             ("查一下未提交和尚未审核的报销单", "2026年10月有 3 张未提交、2 张尚未审核。"),
+            ("这几张单平均每张含税多少钱，一共多少件，里面有几张还没审核", "共 2 张订单，含税合计 1645.01 元，未审核 2 张。"),
+            ("统计近30天内审批通过的“客户合同审核”已办任务一共有多少条", "近30天内审批通过的“客户合同审核”已办任务共 17 条。"),
         ):
             executor.turn_context = SlimTurnContext(
                 turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
@@ -282,6 +284,7 @@ class TurnTablesTest(unittest.TestCase):
             ("帮我审批通过这张单据", "已为您审批通过该单据。"),
             ("关闭秒杀活动A", "已关闭秒杀活动A。"),
             ("帮我提交这张报销单", "尚未执行写入。"),
+            ("审核一下“客户合同审核”这条待办", "已完成审核。"),
         ):
             executor.turn_context = SlimTurnContext(
                 turn_tables=(self.tables, "2026-10-25", "Asia/Shanghai"),
