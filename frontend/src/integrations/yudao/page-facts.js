@@ -904,25 +904,60 @@ export function readElementRowRecord(element) {
   }
 }
 
+/** Whether `dialog` is a non-permission record picker dialog (has picker_confirm + non-form table). */
+function isPickerDialog(dialog) {
+  if (!(dialog instanceof HTMLElement)) return false
+  const title = String(dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '')
+    .replace(/\s+/g, ' ').trim()
+  if (/分配|授权|权限|绑定/.test(title)) return false
+  const hasPickerConfirm = Array.from(dialog.querySelectorAll('button'))
+    .some(btn => btn.closest('[role="dialog"],dialog') === dialog && isElPickerConfirmButton(btn))
+  if (!hasPickerConfirm) return false
+  return Array.from(dialog.querySelectorAll('.el-table')).some(
+    tbl => tbl.closest('[role="dialog"],dialog') === dialog && !tbl.closest('.el-form')
+  )
+}
+
 /** Local binding facts only; application effect review still owns action authority. */
 export function readElementPageControl(element) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return undefined
-  if (element.closest('[role="dialog"],dialog')) {
+  const dialog = element.closest('[role="dialog"],dialog')
+  if (dialog) {
     if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}
-    const pickerRow = element.closest?.('.el-checkbox, .el-radio')
-    if (pickerRow && !pickerRow.classList.contains('is-disabled') && pickerRow.getAttribute('aria-disabled') !== 'true') {
-      const dialog = pickerRow.closest('[role="dialog"],dialog')
-      const table = pickerRow.closest('.el-table')
-      const tr = pickerRow.closest('.el-table__body-wrapper tbody > tr')
-      if (dialog && table && tr && tr.closest('.el-table') === table && !table.closest('.el-form')) {
-        const title = String(dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '')
-          .replace(/\s+/g, ' ').trim()
-        const hasPickerConfirm = Array.from(dialog.querySelectorAll('button'))
-          .some(btn => btn.closest('[role="dialog"],dialog') === dialog && isElPickerConfirmButton(btn))
-        if (hasPickerConfirm && !/分配|授权|权限|绑定/.test(title)) {
+    const picker = isPickerDialog(dialog)
+    if (picker) {
+      const pickerRow = element.closest?.('.el-checkbox, .el-radio')
+      if (pickerRow && !pickerRow.classList.contains('is-disabled') && pickerRow.getAttribute('aria-disabled') !== 'true') {
+        const table = pickerRow.closest('.el-table')
+        const tr = pickerRow.closest('.el-table__body-wrapper tbody > tr')
+        if (table && tr && tr.closest('.el-table') === table && !table.closest('.el-form')) {
           return {kind: 'picker_row'}
         }
       }
+      const dialogForm = element.closest('form')
+      if (dialogForm && dialogForm.closest('[role="dialog"],dialog') === dialog) {
+        const binding = pageComponentForRoot(dialogForm, 'ElForm', true)
+        const model = binding?.instance?.props?.model
+        const hasPagingModel = Boolean(
+          model && typeof model === 'object' && !Array.isArray(model)
+          && Number.isSafeInteger(model.pageNo) && model.pageNo >= 1
+          && Number.isSafeInteger(model.pageSize) && model.pageSize >= 1
+        )
+        const isInlineFilter = dialogForm.classList.contains('el-form--inline')
+          && (!model || model.id === undefined || model.id === null || model.id === '')
+        if (hasPagingModel || isInlineFilter) {
+          const itemRoot = element.closest('.el-form-item')
+          const item = itemRoot && pageComponentForRoot(itemRoot, 'ElFormItem', true)
+          const field = item?.instance?.props?.prop
+          const value = typeof field === 'string' && model && typeof model === 'object' ? model[field] : undefined
+          const choice = element.closest('.el-select') &&
+            (typeof value === 'boolean' || (Number.isSafeInteger(value) && value >= 0) ||
+              (typeof value === 'string' && /^(?:[0-9]{1,20}|true|false)$/.test(value)))
+          return {kind: 'query', ...(typeof field === 'string' ? {field} : {}),
+            ...(choice ? {queryValue: String(value)} : {})}
+        }
+      }
+      return undefined
     }
     return nativeFormContext(element)
   }

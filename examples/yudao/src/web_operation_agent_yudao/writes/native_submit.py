@@ -22,6 +22,8 @@ from ..reads.client import YudaoReadRefused
 
 _WRITE_METHODS = ("post", "put", "patch", "delete")
 _LIST_READ = re.compile(r"/(?:page|list|tree)(?:-[a-z0-9-]+)?$")
+_NON_SIMPLE_VIEW_LEAF = re.compile(r"^(?:[a-z0-9-]+-)?(?:page|list|tree)(?:-[a-z0-9-]+)?$")
+_WRITE_LEAF_RE = re.compile(r"(?:^|-)(?:create|update|save|delete)(?:-|$)")
 _PREFIX = re.compile(r"^/admin-api(?:/[A-Za-z0-9_-]+)+/$")
 _MISSING = re.compile(r"不存在|未找到|找不到")
 _DANGER = re.compile(r"删除|移除|清除|作废|关闭|撤销|取消|注销|清空|反审|退款|终止|重置密码")
@@ -113,6 +115,61 @@ class YudaoSubmitPort:
         #: other's. A callable resolves it when the guard is asked -- a shared
         #: conversation names the page the turn is running on, which can change per turn.
         self._window = window
+        self._cached_view_prefixes: dict[str, str] | None = None
+
+    def _view_read_prefixes(self) -> dict[str, str]:
+        """Map non-simple business view GET endpoints with sibling writes to their write prefix.
+
+        Never includes `/simple-list`, `/list-all-simple`, or any `simple` dropdown lookup.
+        """
+        if self._cached_view_prefixes is not None:
+            return self._cached_view_prefixes
+        docs = self._api_docs() if callable(self._api_docs) else self._api_docs
+        paths = docs.get("paths") if isinstance(docs, dict) else None
+        if not isinstance(paths, dict):
+            self._cached_view_prefixes = {}
+            return self._cached_view_prefixes
+        write_prefixes: set[str] = set()
+        for path, ops in paths.items():
+            if not isinstance(path, str) or not path.startswith("/admin-api/") or not isinstance(ops, dict):
+                continue
+            prefix, _, leaf = path.rpartition("/")
+            prefix_slash = prefix + "/"
+            if not _PREFIX.fullmatch(prefix_slash):
+                continue
+            for method in _WRITE_METHODS:
+                if method in ops and _WRITE_LEAF_RE.search(leaf.lower()):
+                    write_prefixes.add(prefix_slash)
+                    break
+        mapping: dict[str, str] = {}
+        for path, ops in paths.items():
+            if not isinstance(path, str) or not path.startswith("/admin-api/") or not isinstance(ops, dict):
+                continue
+            if "get" not in ops:
+                continue
+            prefix, _, leaf = path.rpartition("/")
+            leaf_low = leaf.lower()
+            prefix_slash = prefix + "/"
+            if "simple" in leaf_low or prefix_slash not in write_prefixes:
+                continue
+            if _NON_SIMPLE_VIEW_LEAF.fullmatch(leaf_low):
+                mapping[path] = prefix_slash
+        self._cached_view_prefixes = mapping
+        return mapping
+
+    def _is_business_list_read(self, path: str) -> bool:
+        if not isinstance(path, str) or not path.startswith("/admin-api/"):
+            return False
+        _, _, leaf = path.rpartition("/")
+        leaf_low = leaf.lower()
+        if "simple" in leaf_low:
+            return False
+        if leaf_low in {"page", "list", "tree"}:
+            return True
+        view_map = self._view_read_prefixes()
+        if view_map:
+            return path in view_map
+        return bool(_NON_SIMPLE_VIEW_LEAF.fullmatch(leaf_low))
 
     def _window_name(self) -> str:
         return str(self._window() if callable(self._window) else self._window or "")
@@ -130,8 +187,8 @@ class YudaoSubmitPort:
     def recent_reads(self) -> tuple:
         return self.proxy.guard.recent_reads(self._actor(), window=self._window_name() or None)
 
-    def prefixes(self, reads, *, mode, record_id, source=""):
-        """Resolve the write prefix from an explicit form source or unambiguous reads."""
+    def prefixes(self, reads, *, mode, record_id, source="", page_route=""):
+        """Resolve the write prefix from an explicit form source, page route, or unambiguous reads."""
         if not isinstance(source, str):
             return ()
         source_clean = source.strip()
@@ -148,11 +205,12 @@ class YudaoSubmitPort:
             elif mode == "any" and leaf.startswith("get"):
                 if not any(path == source_clean and "id=" in query for path, query in reads):
                     return ()
-            elif not _LIST_READ.search(source_clean) or not any(path == source_clean for path, _ in reads):
+            elif not self._is_business_list_read(source_clean) or not any(path == source_clean for path, _ in reads):
                 return ()
             return (prefix + "/",)
+        route_matched = self.route_prefixes(page_route, mode=mode) if page_route else ()
         if not reads:
-            return ()
+            return () if mode == "update" else route_matched
         candidates: list[str] = []
         seen: set[str] = set()
         if mode == "update":
@@ -167,11 +225,13 @@ class YudaoSubmitPort:
                     seen.add(cand)
                     candidates.append(cand)
             if len(candidates) > 1:
+                if route_matched and route_matched[0] in candidates:
+                    return route_matched
                 return ()
             return tuple(candidates) if len(candidates) == 1 else ()
         if mode == "any":
             for path, _query in reads:
-                if not _LIST_READ.search(path):
+                if not self._is_business_list_read(path):
                     continue
                 prefix = path.rpartition("/")[0] + "/"
                 if prefix in seen or not _PREFIX.fullmatch(prefix):
@@ -185,6 +245,8 @@ class YudaoSubmitPort:
             if len(candidates) == 1:
                 return tuple(candidates)
             if candidates:
+                if route_matched and route_matched[0] in candidates:
+                    return route_matched
                 return ()
             for path, query in reads:
                 prefix, _, leaf = path.rpartition("/")
@@ -196,9 +258,11 @@ class YudaoSubmitPort:
                 ):
                     seen.add(cand)
                     candidates.append(cand)
-            return tuple(candidates) if len(candidates) == 1 else ()
+            if len(candidates) == 1:
+                return tuple(candidates)
+            return route_matched if (route_matched and route_matched[0] in candidates) else ()
         for path, _query in reads:
-            if not _LIST_READ.search(path):
+            if not self._is_business_list_read(path):
                 continue
             prefix = path.rpartition("/")[0] + "/"
             if prefix in seen or not _PREFIX.fullmatch(prefix):
@@ -206,7 +270,11 @@ class YudaoSubmitPort:
             if any(m == "POST" and p == prefix + "create" for m, p in self.catalog((prefix,))):
                 seen.add(prefix)
                 candidates.append(prefix)
-        return tuple(candidates) if len(candidates) == 1 else ()
+        if len(candidates) == 1:
+            return tuple(candidates)
+        if route_matched and (not candidates or route_matched[0] in candidates):
+            return route_matched
+        return ()
 
     def route_prefixes(self, route: str, *, mode: str = "any") -> tuple[str, ...]:
         """Resolve an explicit page route to a documented backend prefix when unambiguous."""
@@ -214,7 +282,7 @@ class YudaoSubmitPort:
             return ()
         clean = route.split("?", 1)[0].split("#", 1)[0].strip().rstrip("/")
         clean = re.sub(r"/\d+$", "", clean)
-        clean = re.sub(r"/(?:create|add|new|edit|update|detail)$", "", clean)
+        clean = re.sub(r"/(?:create|add|new|edit|update|detail|list|index|my)$", "", clean)
         if not clean:
             return ()
         cand = "/admin-api/" + clean.lstrip("/") + "/"
@@ -236,7 +304,7 @@ class YudaoSubmitPort:
     def row_prefixes(self, reads, row):
         """Only the list rendered by the target row's own table can name its entity."""
         source = row.get("source")
-        if not isinstance(source, str) or not _LIST_READ.search(source):
+        if not isinstance(source, str) or not self._is_business_list_read(source):
             return ()
         prefix = source.rpartition("/")[0] + "/"
         if not _PREFIX.fullmatch(prefix) or not any(path == source for path, _ in reads):

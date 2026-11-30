@@ -843,30 +843,46 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
         self._trace_steps = turn.trace
         prompt = s.message.text
         ordinal_hint, ordinal_meta = "", None
+        collective_hint, collective_meta = "", None
         if "[程序序号绑定]" not in (found or ""):
-            from .list_order import format_delivered_list_ordinal_hint
+            from .list_order import (
+                format_delivered_list_collective_hint,
+                format_delivered_list_ordinal_hint,
+            )
 
             app_handoffs = SessionHandoffPolicy.extending(
                 self.application.ports.routes.session_handoff_query_keys
             )
-            ordinal_hint, ordinal_meta = format_delivered_list_ordinal_hint(
-                prompt,
+            latest_list = (
                 self.conversation_state.latest_delivered_list()
                 if hasattr(self.conversation_state, "latest_delivered_list")
-                else None,
+                else None
+            )
+            ordinal_hint, ordinal_meta = format_delivered_list_ordinal_hint(
+                prompt,
+                latest_list,
                 handoffs=app_handoffs,
             )
             if ordinal_meta is not None:
                 s.ledger.append("delivered_list_ordinal_hint", **ordinal_meta)
+            elif latest_list is not None:
+                collective_hint, collective_meta = format_delivered_list_collective_hint(
+                    prompt,
+                    latest_list,
+                    handoffs=app_handoffs,
+                )
+                if collective_meta is not None:
+                    s.ledger.append("delivered_list_collective_hint", **collective_meta)
         starting_page = self._page(s, turn)
         # The initial observation reaches the model in the user message rather
         # than a tool result. It is still a source the closing value check saw.
-        # Keep prior-turn ordinal anchor hints out of `turn.tool_texts` so historical
-        # list values cannot satisfy current-turn `untraced_numbers` checks.
+        # Keep prior-turn ordinal/collective anchor hints out of `turn.tool_texts`
+        # so historical list values cannot satisfy current-turn `untraced_numbers` checks.
         turn.tool_texts = [t for t in (found, starting_page) if t] if s.obs is not None else []
         self._messages.append({"role": "user", "_user_text": prompt, "_observation": True,
             "content": prompt + ("\n" + found if found else "")
             + ("\n" + ordinal_hint if ordinal_hint else "")
+            + ("\n" + collective_hint if collective_hint else "")
             + ("\n上一轮用到的 Skill（已加载）：\n" + "\n\n".join(carried) if carried else "")
             + "\n" + starting_page})
         try:

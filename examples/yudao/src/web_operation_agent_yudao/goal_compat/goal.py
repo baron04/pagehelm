@@ -17,6 +17,7 @@ left out.
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import re
@@ -1524,40 +1525,45 @@ class YudaoGoalData:
         if scenes is None:
             scenes = (_SCENES if "sceneType" in spec.params and "sceneType" not in spec.fixed_params
                       and "sceneType" not in params else (None,))
+        partition = self._partition_sweep(entity, spec, params)
+        partition_values = partition[1] if partition is not None else (None,)
         rows: dict[str, dict] = {}
         page_size = self._effective_page_size(spec)
-        for scene in scenes:
-            page = 1
-            on_page = getattr(self, "_on_page_callback", None)
-            while True:
-                if page >= 2 and callable(on_page):
-                    on_page(page)
-                query = {**params, **spec.fixed_params}
-                if scene is not None:
-                    query["sceneType"] = scene
-                data, page_size = self._get_list_page(spec, page, page_size, query)
-                if isinstance(data, list):
-                    # An unpaged list: every record at once.
-                    pending = list(reversed(data))
-                    while pending:
-                        row = pending.pop()
-                        if isinstance(row, dict):
-                            if row.get("id") is not None:
-                                rows.setdefault(str(row["id"]), row)
-                            # A tree endpoint returns its nested records under children.
-                            if spec.list_path.endswith("/tree") and isinstance(row.get("children"), list):
-                                pending.extend(reversed(row["children"]))
-                        if len(rows) > self._max_rows:
-                            raise DataRefused(f"{entity}: more than {self._max_rows} records to filter")
-                    break
-                batch = data.get("list") or []
-                for row in batch:
-                    rows.setdefault(str(row.get("id")), row)
-                if len(rows) > self._max_rows:
-                    raise DataRefused(f"{entity}: more than {self._max_rows} records to filter")
-                if len(batch) < page_size or page * page_size >= int(data.get("total") or 0):
-                    break
-                page += 1
+        for part_val in partition_values:
+            for scene in scenes:
+                page = 1
+                on_page = getattr(self, "_on_page_callback", None)
+                while True:
+                    if page >= 2 and callable(on_page):
+                        on_page(page)
+                    query = {**params, **spec.fixed_params}
+                    if partition is not None:
+                        query[partition[0]] = part_val
+                    if scene is not None:
+                        query["sceneType"] = scene
+                    data, page_size = self._get_list_page(spec, page, page_size, query)
+                    if isinstance(data, list):
+                        # An unpaged list: every record at once.
+                        pending = list(reversed(data))
+                        while pending:
+                            row = pending.pop()
+                            if isinstance(row, dict):
+                                if row.get("id") is not None:
+                                    rows.setdefault(str(row["id"]), row)
+                                # A tree endpoint returns its nested records under children.
+                                if spec.list_path.endswith("/tree") and isinstance(row.get("children"), list):
+                                    pending.extend(reversed(row["children"]))
+                            if len(rows) > self._max_rows:
+                                raise DataRefused(f"{entity}: more than {self._max_rows} records to filter")
+                        break
+                    batch = data.get("list") or []
+                    for row in batch:
+                        rows.setdefault(str(row.get("id")), row)
+                    if len(rows) > self._max_rows:
+                        raise DataRefused(f"{entity}: more than {self._max_rows} records to filter")
+                    if len(batch) < page_size or page * page_size >= int(data.get("total") or 0):
+                        break
+                    page += 1
         return list(rows.values())
 
     def _effective_page_size(self, spec: "_Entity") -> int:
@@ -1611,9 +1617,16 @@ class YudaoGoalData:
         if "sceneType" in spec.params and "sceneType" not in spec.fixed_params:
             return False
         params = self._with_parent(spec, {})
-        if any(name not in params and name not in spec.fixed_params for name in spec.required):
+        partition = self._partition_sweep(entity, spec, params)
+        if any(
+            name not in params and name not in spec.fixed_params
+            and (partition is None or name != partition[0])
+            for name in spec.required
+        ):
             return False
         query = {**params, **spec.fixed_params}
+        if partition is not None:
+            query[partition[0]] = partition[1][0]
         page_size = self._effective_page_size(spec)
         try:
             data, page_size = self._get_list_page(spec, 1, page_size, query)
@@ -1630,7 +1643,7 @@ class YudaoGoalData:
         with self._lock:
             if generation == getattr(self._client, "read_generation", 0):
                 self._small_table[(generation, entity)] = (now, is_small)
-        if is_small and isinstance(data, dict):
+        if is_small and isinstance(data, dict) and (partition is None or len(partition[1]) == 1):
             cache_key = (entity, tuple(sorted((k, str(v)) for k, v in params.items())))
             self._keep_read(cache_key, tuple(data.get("list") or ()), generation)
         return is_small
@@ -1707,6 +1720,43 @@ class YudaoGoalData:
 
     _SERIAL_CODE = re.compile(r"^[A-Za-z]{1,10}\d{6,32}$")
     _CODE_KEYS = ("no", "code", "orderNo", "sn", "bizNo", "sourceNo", "trackNo", "username")
+    #: Declarative partition enum/boolean sweeps for list endpoints whose sole non-*Id required
+    #: parameter partitions records across tabs/scopes (full-catalog OpenAPI scan).
+    _PARTITION_ENUM_PARAMS: dict[tuple[str, str], tuple[object, ...]] = {
+        ("product/spu", "tabType"): (0, 1, 2, 3, 4),
+        ("wms/inventory", "type"): ("item",),
+        ("oa/file-node", "scope"): ("my", "shared", "favorite", "recycle"),
+        ("hrm/portal/performance/assessment", "archived"): (False, True),
+        ("product/property", "status"): (0, 1),
+        ("product/property/value", "status"): (0, 1),
+    }
+
+    def _partition_sweep(self, entity: str, spec: "_Entity", params: dict) -> tuple[str, tuple[object, ...]] | None:
+        missing = [r for r in spec.required if r not in params and r not in spec.fixed_params]
+        if len(missing) != 1:
+            return None
+        key = (entity, missing[0])
+        values = self._PARTITION_ENUM_PARAMS.get(key)
+        if not values:
+            return None
+        return missing[0], values
+
+    def unsearchable_required_entities(self, entities: Iterable[str]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """Entities skipped by unscoped name search due to unresolved required context parameters."""
+        out: list[tuple[str, tuple[str, ...]]] = []
+        for entity in entities:
+            spec = self._entities.get(entity)
+            if spec is None:
+                continue
+            missing_req = [
+                r for r in spec.required
+                if r not in spec.fixed_params
+                and (entity, r) not in self._PARTITION_ENUM_PARAMS
+                and (not r.endswith("Id") or self._sole_parent(spec, r[:-2]) == "")
+            ]
+            if missing_req:
+                out.append((entity, tuple(missing_req)))
+        return tuple(out)
 
     def name_searchable(self, entity: str, text: str) -> bool:
         """Whether an unscoped lookup across every entity can check `entity` without
@@ -1725,7 +1775,11 @@ class YudaoGoalData:
         if "id" not in spec.props and (spec.has_get or full_path not in paths or not _unpaged(self._docs, spec.list_path)):
             return False
         missing_req = [r for r in spec.required if r not in spec.fixed_params]
-        if any(not r.endswith("Id") or self._sole_parent(spec, r[:-2]) == "" for r in missing_req):
+        if any(
+            (entity, r) not in self._PARTITION_ENUM_PARAMS
+            and (not r.endswith("Id") or self._sole_parent(spec, r[:-2]) == "")
+            for r in missing_req
+        ):
             return False
         if self._narrowing(entity, text) is not EVERYTHING:
             return True

@@ -54,9 +54,30 @@ _FMS_SUBJECT_CATEGORIES: dict[str, tuple[int, int, str]] = {
     "共同": (6, 1, "共同"),
 }
 _VALID_SUBJECT_CATS = {(t, c) for (t, c, _tn) in _FMS_SUBJECT_CATEGORIES.values()}
+_SELF_USER_ALIASES = frozenset({"我自己", "本人", "当前用户", "当前登录用户", "当前账号", "我本人"})
 _MEMBER_PRESERVED = (
     "mobile", "status", "email", "avatar", "name", "sex", "areaId",
     "birthday", "mark", "tagIds", "levelId", "groupId", "nickname",
+)
+_SYSTEM_USER_PRESERVED = (
+    "username", "nickname", "remark", "deptId", "postIds",
+    "email", "mobile", "sex", "avatar",
+)
+_SPU_PUT_SCALARS = (
+    "name", "keyword", "introduction", "description", "categoryId", "brandId",
+    "picUrl", "sliderPicUrls", "sort", "specType", "deliveryTypes",
+    "deliveryTemplateId", "giveIntegral", "subCommissionType",
+    "virtualSalesCount", "salesCount", "browseCount",
+)
+_SPU_PRESERVED = (
+    "name", "keyword", "introduction", "description", "categoryId", "brandId",
+    "picUrl", "sliderPicUrls", "sort", "specType", "deliveryTypes",
+    "deliveryTemplateId", "giveIntegral", "subCommissionType",
+    "virtualSalesCount", "skus", "status", "price", "marketPrice", "costPrice", "stock",
+)
+_SKU_SAVE_KEYS = (
+    "name", "price", "marketPrice", "costPrice", "barCode", "picUrl",
+    "stock", "weight", "volume", "firstBrokeragePrice", "secondBrokeragePrice", "properties",
 )
 _SCHEDULE_PRESERVED = ("type", "priority", "title", "description", "startTime", "endTime", "remind", "participantUserIds")
 _SUBJECT_PRESERVED = (
@@ -129,6 +150,9 @@ def _parse_id_hint(raw: Any) -> tuple[str, int | None]:
     txt = str(raw or "").strip()
     if not txt:
         return "", None
+    # 11-digit PRC mobile numbers are lookup strings, never bare record IDs.
+    if re.fullmatch(r"1\d{10}", txt):
+        return txt, None
     m_plain = _PLAIN_ID_RE.fullmatch(txt)
     if m_plain:
         return "", int(m_plain.group(1))
@@ -217,15 +241,91 @@ def _member_put_body(record: dict) -> dict:
     return body
 
 
+def _normalize_spu_skus(raw_skus: Any, *, fallback_name: str = "") -> list[dict[str, Any]]:
+    if not isinstance(raw_skus, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for sku in raw_skus:
+        if not isinstance(sku, dict):
+            continue
+        item: dict[str, Any] = {}
+        for k in _SKU_SAVE_KEYS:
+            if k == "properties":
+                props = sku.get("properties")
+                if isinstance(props, list):
+                    item["properties"] = [
+                        {
+                            pk: p[pk]
+                            for pk in ("propertyId", "propertyName", "valueId", "valueName")
+                            if pk in p
+                        }
+                        for p in props
+                        if isinstance(p, dict)
+                    ]
+                else:
+                    item["properties"] = []
+            elif k in sku:
+                item[k] = sku[k]
+        if not item.get("name") and fallback_name:
+            item["name"] = fallback_name
+        out.append(item)
+    return out
+
+
+def _spu_put_body(record: dict) -> dict[str, Any]:
+    body: dict[str, Any] = {"id": record["id"]}
+    for key in _SPU_PUT_SCALARS:
+        if key not in record:
+            continue
+        val = record[key]
+        if key in ("sliderPicUrls", "deliveryTypes"):
+            body[key] = list(val) if isinstance(val, list) else ([] if val is None else val)
+        else:
+            body[key] = val
+    body["skus"] = _normalize_spu_skus(record.get("skus"), fallback_name=str(record.get("name") or ""))
+    return body
+
+
+def _system_user_put_body(record: dict) -> dict[str, Any]:
+    body: dict[str, Any] = {"id": record["id"]}
+    for key in _SYSTEM_USER_PRESERVED:
+        if key not in record:
+            continue
+        val = record[key]
+        if key == "postIds":
+            body[key] = list(val) if isinstance(val, list) else ([] if val is None else val)
+        else:
+            body[key] = val
+    return body
+
+
 def _fields_equal(field: str, expected: Any, actual: Any) -> bool:
     if field in ("birthday", "startTime", "endTime", "applyTime", "voucherTime", "orderTime", "inTime"):
         if expected is None:
             return actual is None
         return _ts_matches(int(expected), actual)
-    if field in ("tagIds", "participantUserIds", "auxiliaryTypeIds", "currencyIds"):
+    if field in ("tagIds", "postIds", "participantUserIds", "auxiliaryTypeIds", "currencyIds", "deliveryTypes"):
         exp_list = sorted(expected) if isinstance(expected, list) else []
         act_list = sorted(actual) if isinstance(actual, list) else []
         return exp_list == act_list
+    if field == "sliderPicUrls":
+        exp_list = list(expected) if isinstance(expected, list) else []
+        act_list = list(actual) if isinstance(actual, list) else []
+        return exp_list == act_list
+    if field == "skus":
+        exp_skus = _normalize_spu_skus(expected)
+        act_skus = _normalize_spu_skus(actual)
+        if len(exp_skus) != len(act_skus):
+            return False
+        for e_s, a_s in zip(exp_skus, act_skus):
+            if not e_s.get("name"):
+                e_cmp = {k: v for k, v in e_s.items() if k != "name"}
+                a_cmp = {k: v for k, v in a_s.items() if k != "name"}
+                if e_cmp != a_cmp:
+                    return False
+            elif e_s != a_s:
+                return False
+        return True
     return expected == actual
 
 
@@ -269,7 +369,10 @@ class _DomainOpsHandler:
     def _resolve_member(self, target: Any) -> dict:
         name_hint, id_hint = _parse_id_hint(target)
         if id_hint is not None:
-            rec = self.client.get("member/user/get", id=id_hint)
+            try:
+                rec = self.client.get("member/user/get", id=id_hint)
+            except Exception:
+                rec = None
             if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
                 return rec
         params = {"mobile": name_hint} if re.fullmatch(r"1\d{10}", name_hint) else ({"nickname": name_hint} if name_hint else {})
@@ -306,6 +409,19 @@ class _DomainOpsHandler:
             raise BusinessToolRequestError("schedule detail is unavailable")
         return rec
 
+    def _resolve_self_user_id(self) -> int:
+        try:
+            profile = self.client.get("system/user/profile/get")
+            if isinstance(profile, dict) and type(profile.get("id")) is int:
+                return int(profile["id"])
+        except Exception:
+            pass
+        info = self.client.get("system/auth/get-permission-info") or {}
+        user = info.get("user") if isinstance(info, dict) else None
+        if isinstance(user, dict) and type(user.get("id")) is int:
+            return int(user["id"])
+        raise BusinessToolRequestError("当前登录账号信息不可读，无法绑定当前用户。")
+
     def _resolve_users(self, raw_users: Any) -> list[int]:
         if raw_users is None:
             return []
@@ -313,8 +429,276 @@ class _DomainOpsHandler:
             raise BusinessToolRequestError("参与人列表格式无效")
         if all(type(u) is int for u in raw_users):
             return list(raw_users)
-        users = _list_rows(self.client, "system/user/simple-list")
-        return [int(_pick_unique(users, u, entity="system/user", keys=("nickname", "username"))["id"]) for u in raw_users]
+        users: list[dict] | None = None
+        out: list[int] = []
+        for u in raw_users:
+            if type(u) is int:
+                out.append(u)
+                continue
+            if str(u or "").strip() in _SELF_USER_ALIASES:
+                out.append(self._resolve_self_user_id())
+                continue
+            if users is None:
+                users = _list_rows(self.client, "system/user/simple-list")
+            out.append(int(_pick_unique(users, u, entity="system/user", keys=("nickname", "username"))["id"]))
+        return out
+
+    def _resolve_system_user(self, target: Any) -> dict:
+        name_hint, id_hint = _parse_id_hint(target)
+        if id_hint is not None:
+            try:
+                rec = self.client.get("system/user/get", id=id_hint)
+            except Exception:
+                rec = None
+            if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
+                return rec
+        if name_hint in _SELF_USER_ALIASES:
+            uid = self._resolve_self_user_id()
+            rec = self.client.get("system/user/get", id=uid)
+            if isinstance(rec, dict) and str(rec.get("id")) == str(uid):
+                return rec
+        rows: list[dict] = []
+        try:
+            page_params = {"mobile": name_hint} if re.fullmatch(r"1\d{10}", name_hint) else {}
+            rows = _list_rows(self.client, "system/user/page", paged=True, **page_params)
+        except Exception:
+            rows = []
+        if not rows:
+            rows = _list_rows(self.client, "system/user/simple-list")
+        hit = _pick_unique(rows, target, entity="system/user", keys=("username", "nickname", "mobile"))
+        rec = self.client.get("system/user/get", id=hit["id"])
+        if not isinstance(rec, dict) or str(rec.get("id")) != str(hit["id"]):
+            raise BusinessToolRequestError("system user detail is unavailable")
+        return rec
+
+    def _prepare_system_user_update(self, inputs: dict) -> tuple[dict, list, list[str], dict]:
+        changes = dict(inputs.get("changes") or {})
+        if not changes:
+            raise BusinessToolRequestError("changes 不能为空")
+        if "password" in changes:
+            raise BusinessToolRequestError("system_user_update 不支持修改密码，请通过独立密码接口办理")
+        before = self._resolve_system_user(inputs["target"])
+        body = _system_user_put_body(before)
+        details: list = []
+        changed_keys: list[str] = []
+        for k, v in changes.items():
+            if k not in _SYSTEM_USER_PRESERVED:
+                raise BusinessToolRequestError(f"system_user_update 不支持修改字段 {k}")
+            if k == "sex":
+                sex_map = {"1": 1, "男": 1, "2": 2, "女": 2, "0": 0, "未知": 0}
+                new_val: Any = v if type(v) is int and v in (0, 1, 2) else sex_map.get(str(v).strip())
+                if new_val is None:
+                    raise BusinessToolRequestError(f"性别值无效: {v!r}")
+            elif k == "deptId":
+                if v in ("", None):
+                    new_val = None
+                elif type(v) is int:
+                    new_val = v
+                else:
+                    depts = _list_rows(self.client, "system/dept/simple-list")
+                    dept_token = str(v).strip().rsplit("/", 1)[-1]
+                    new_val = int(_pick_unique(depts, dept_token, entity="system/dept", keys=("name",))["id"])
+            elif k == "postIds":
+                if not isinstance(v, list):
+                    raise BusinessToolRequestError("postIds 须为数组")
+                if all(type(x) is int for x in v):
+                    new_val = list(dict.fromkeys(v))
+                else:
+                    posts = _list_rows(self.client, "system/post/simple-list")
+                    new_val = list(dict.fromkeys(
+                        int(_pick_unique(posts, x, entity="system/post", keys=("name", "code"))["id"]) for x in v
+                    ))
+            else:
+                new_val = v
+            old_val = body.get(k)
+            body[k] = new_val
+            changed_keys.append(k)
+            details.append(change_detail(k, str(old_val), str(new_val)))
+        preserved_keys = [k for k in _SYSTEM_USER_PRESERVED if k not in changed_keys and k in body]
+        preserved_snap = {k: body[k] for k in preserved_keys}
+        if preserved_keys:
+            details.append(preserved_detail("未提及字段", "、".join(preserved_keys) + "（保留原值，不修改密码）"))
+        return {
+            "entity": "system/user",
+            "method": "PUT",
+            "path": "system/user/update",
+            "readback": "get",
+            "record_id": before["id"],
+            "body": body,
+            "before_snapshot": _system_user_put_body(before),
+            "expected": {k: body[k] for k in changed_keys},
+            "preserved": preserved_snap,
+            "preserved_keys": preserved_keys,
+        }, details, [f"{before.get('nickname') or before.get('username')}（ID={before['id']}）"], dict(changes)
+
+    def _resolve_product_spu(self, target: Any) -> dict:
+        name_hint, id_hint = _parse_id_hint(target)
+        if id_hint is not None:
+            rec = self.client.get("product/spu/get-detail", id=id_hint)
+            if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
+                return rec
+        seen: set[str] = set()
+        rows: list[dict] = []
+        for tab_type in (0, 1, 2, 3, 4):
+            params: dict[str, Any] = {"tabType": tab_type}
+            if name_hint:
+                params["name"] = name_hint
+            try:
+                part = _list_rows(self.client, "product/spu/page", paged=True, **params)
+            except Exception:
+                part = []
+            for r in part:
+                rk = str(r.get("id"))
+                if rk not in seen:
+                    seen.add(rk)
+                    rows.append(r)
+        hit = _pick_unique(rows, target, entity="product/spu", keys=("name",))
+        rec = self.client.get("product/spu/get-detail", id=hit["id"])
+        if not isinstance(rec, dict) or str(rec.get("id")) != str(hit["id"]):
+            raise BusinessToolRequestError("product spu detail is unavailable")
+        return rec
+
+    def _prepare_product_spu_update(self, inputs: dict) -> tuple[dict, list, list[str], dict]:
+        changes = dict(inputs.get("changes") or {})
+        if not changes:
+            raise BusinessToolRequestError("changes 不能为空")
+        before = self._resolve_product_spu(inputs["target"])
+        body = _spu_put_body(before)
+        if not body.get("skus"):
+            raise BusinessToolRequestError("目标商品缺少 SKU 明细，拒绝提交无损更新")
+        editable = {
+            "name", "keyword", "introduction", "description", "categoryId", "brandId",
+            "picUrl", "sort", "deliveryTemplateId", "giveIntegral", "subCommissionType",
+            "virtualSalesCount",
+        }
+        details: list = []
+        changed_keys: list[str] = []
+        for k, v in changes.items():
+            if k not in editable:
+                raise BusinessToolRequestError(f"product_spu_update 仅支持顶层标量字段修改，不支持 {k}")
+            if k == "categoryId":
+                if type(v) is int:
+                    new_val: Any = v
+                else:
+                    cats = _list_rows(self.client, "product/category/list")
+                    cat_token = str(v).strip().rsplit("/", 1)[-1]
+                    new_val = int(_pick_unique(cats, cat_token, entity="product/category", keys=("name",))["id"])
+            elif k == "brandId":
+                if type(v) is int:
+                    new_val = v
+                else:
+                    try:
+                        brands = _list_rows(self.client, "product/brand/list-all-simple")
+                    except Exception:
+                        brands = _list_rows(self.client, "product/brand/page", paged=True)
+                    new_val = int(_pick_unique(brands, v, entity="product/brand", keys=("name",))["id"])
+            elif k == "deliveryTemplateId":
+                if v in ("", None):
+                    new_val = None
+                elif type(v) is int:
+                    new_val = v
+                else:
+                    tpls = _list_rows(self.client, "trade/delivery/express-template/list-all-simple")
+                    new_val = int(_pick_unique(tpls, v, entity="trade/delivery/express-template", keys=("name",))["id"])
+            elif k in ("sort", "giveIntegral", "virtualSalesCount"):
+                if isinstance(v, bool) or not re.fullmatch(r"-?\d+", str(v).strip()):
+                    raise BusinessToolRequestError(f"字段 {k} 须为整数")
+                new_val = int(str(v).strip())
+            elif k == "subCommissionType":
+                if isinstance(v, bool):
+                    new_val = v
+                else:
+                    sv = str(v).strip().lower()
+                    if sv in ("true", "1", "单独设置", "手动"):
+                        new_val = True
+                    elif sv in ("false", "0", "默认设置", "自动"):
+                        new_val = False
+                    else:
+                        raise BusinessToolRequestError(f"分销类型 subCommissionType 值无效: {v!r}")
+            else:
+                new_val = v
+            old_val = body.get(k)
+            body[k] = new_val
+            changed_keys.append(k)
+            details.append(change_detail(k, str(old_val), str(new_val)))
+        before_snap = {k: before[k] for k in _SPU_PRESERVED if k in before}
+        before_snap["skus"] = _normalize_spu_skus(before.get("skus"))
+        preserved_keys = [k for k in _SPU_PRESERVED if k not in changed_keys and k in before_snap]
+        preserved_snap = {k: before_snap[k] for k in preserved_keys}
+        details.append(
+            preserved_detail(
+                "未提及字段与子表",
+                f"保留既有 {len(body['skus'])} 条 SKU、sliderPicUrls({len(body.get('sliderPicUrls') or [])})、deliveryTypes({body.get('deliveryTypes') or []}) 及全部未改标量",
+            )
+        )
+        return {
+            "entity": "product/spu",
+            "method": "PUT",
+            "path": "product/spu/update",
+            "readback": "get_detail",
+            "record_id": before["id"],
+            "body": body,
+            "before_snapshot": before_snap,
+            "expected": {k: body[k] for k in changed_keys},
+            "preserved": preserved_snap,
+            "preserved_keys": preserved_keys,
+        }, details, [f"{before.get('name')}（ID={before['id']}）"], dict(changes)
+
+    def _prepare_coupon_send(self, inputs: dict) -> tuple[dict, list, list[str], dict]:
+        tpl_raw = inputs.get("template")
+        users_raw = inputs.get("users")
+        if not tpl_raw or not str(tpl_raw).strip():
+            raise BusinessToolRequestError("template 不能为空")
+        if not isinstance(users_raw, list) or not users_raw:
+            raise BusinessToolRequestError("users 须为非空会员用户数组")
+        _, tpl_id_hint = _parse_id_hint(tpl_raw)
+        if tpl_id_hint is not None:
+            tpl = self.client.get("promotion/coupon-template/get", id=tpl_id_hint)
+            if not isinstance(tpl, dict) or str(tpl.get("id")) != str(tpl_id_hint):
+                raise BusinessToolRequestError("优惠券模板详情不可读")
+        else:
+            tpls = _list_rows(self.client, "promotion/coupon-template/page", paged=True)
+            hit = _pick_unique(tpls, tpl_raw, entity="promotion/coupon-template", keys=("name",))
+            tpl = self.client.get("promotion/coupon-template/get", id=hit["id"])
+            if not isinstance(tpl, dict) or str(tpl.get("id")) != str(hit["id"]):
+                tpl = hit
+        if tpl.get("status") not in (None, 0):
+            raise BusinessToolRequestError(f"优惠券模板「{tpl.get('name')}」当前非开启状态（status={tpl.get('status')}），无法发放")
+        user_ids: list[int] = []
+        user_labels: list[str] = []
+        for u in users_raw:
+            m = self._resolve_member(u)
+            uid = int(m["id"])
+            if uid in user_ids:
+                raise BusinessToolRequestError(f"目标会员重复：{m.get('nickname') or m.get('mobile')}（ID={uid}）")
+            user_ids.append(uid)
+            user_labels.append(f"{m.get('nickname') or m.get('mobile') or uid}（ID={uid}）")
+        existing_coupons = _list_rows(self.client, "promotion/coupon/page", paged=True, templateId=tpl["id"])
+        before_counts = {
+            str(uid): sum(1 for c in existing_coupons if str(c.get("userId")) == str(uid))
+            for uid in user_ids
+        }
+        before_ids = sorted(
+            int(c["id"]) for c in existing_coupons
+            if c.get("id") is not None and str(c.get("userId")) in before_counts
+        )
+        body = {"templateId": int(tpl["id"]), "userIds": user_ids}
+        details = [
+            create_detail("优惠券模板", f"{tpl.get('name')}（ID={tpl['id']}）"),
+            create_detail("发放目标会员", "、".join(user_labels)),
+        ]
+        return {
+            "entity": "promotion/coupon",
+            "method": "POST",
+            "path": "promotion/coupon/send",
+            "readback": "coupon_send",
+            "record_id": None,
+            "body": body,
+            "before_snapshot": {"before_counts": before_counts, "before_ids": before_ids},
+            "expected": {"templateId": int(tpl["id"]), "userIds": user_ids},
+            "preserved": {},
+            "preserved_keys": [],
+        }, details, [f"发放优惠券「{tpl.get('name')}」→ {'、'.join(user_labels)}"], {"template": str(tpl.get("name") or tpl["id"]), "users": user_labels}
 
     def _prepare_member_update(self, inputs: dict) -> tuple[dict, list, list[str], dict]:
         changes = dict(inputs.get("changes") or {})
@@ -982,6 +1366,9 @@ class _DomainOpsHandler:
         actor = self.base._actor(context)
         builders = {
             "member_user_update": lambda: self._prepare_member_update(inputs),
+            "system_user_update": lambda: self._prepare_system_user_update(inputs),
+            "product_spu_update": lambda: self._prepare_product_spu_update(inputs),
+            "promotion_coupon_send": lambda: self._prepare_coupon_send(inputs),
             "product_comment_reply": lambda: self._prepare_comment_reply(inputs),
             "oa_supply_apply_create": lambda: self._prepare_oa_supply_apply(inputs),
             "oa_schedule_create": lambda: self._prepare_oa_schedule(inputs, is_update=False),
@@ -1038,10 +1425,30 @@ class _DomainOpsHandler:
             params: dict[str, Any] = {"id": rid}
             if args.get("account_set_id") is not None:
                 params["accountSetId"] = args["account_set_id"]
-            rec = self.client.get(args["entity"] + "/get", **params)
+            tail = "/get-detail" if args.get("readback") == "get_detail" else "/get"
+            rec = self.client.get(args["entity"] + tail, **params)
             return rec if isinstance(rec, dict) else None
 
         def pre_dispatch_reread(_actor):
+            if args.get("readback") == "coupon_send":
+                tpl_id = args["body"]["templateId"]
+                target_uids = list(args["body"]["userIds"])
+                cur_rows = _list_rows(self.client, "promotion/coupon/page", paged=True, templateId=tpl_id)
+                cur_rows = [c for c in cur_rows if c.get("templateId") in (None, tpl_id)]
+                before_counts = {
+                    str(uid): sum(1 for c in cur_rows if str(c.get("userId")) == str(uid))
+                    for uid in target_uids
+                }
+                before_ids = sorted(
+                    int(c["id"]) for c in cur_rows
+                    if type(c.get("id")) is int and str(c.get("userId")) in before_counts
+                )
+                return {
+                    "record_id": None,
+                    "preserved": {},
+                    "before_counts": before_counts,
+                    "before_ids": before_ids,
+                }
             if args.get("method") == "PUT":
                 rid = args["record_id"]
                 if args["readback"] == "digest_list":
@@ -1066,6 +1473,44 @@ class _DomainOpsHandler:
             )
 
         def verify_readback(_actor, reread_state, dispatch_result, _uncertain):
+            if args.get("readback") == "coupon_send":
+                tpl_id = args["body"]["templateId"]
+                target_uids = list(args["body"]["userIds"])
+                before_snap = args.get("before_snapshot") or {}
+                before_counts = reread_state["before_counts"] if "before_counts" in reread_state else (before_snap.get("before_counts") or {})
+                before_ids = set(reread_state["before_ids"] if "before_ids" in reread_state else (before_snap.get("before_ids") or ()))
+                after_rows = _list_rows(self.client, "promotion/coupon/page", paged=True, templateId=tpl_id)
+                after_rows = [c for c in after_rows if c.get("templateId") in (None, tpl_id)]
+                missing_uids: list[int] = []
+                new_ids: list[int] = []
+                for uid in target_uids:
+                    user_rows = [c for c in after_rows if str(c.get("userId")) == str(uid)]
+                    if len(user_rows) <= int(before_counts.get(str(uid), 0)):
+                        missing_uids.append(uid)
+                    for c in user_rows:
+                        cid = c.get("id")
+                        if type(cid) is int and cid not in before_ids:
+                            new_ids.append(cid)
+                if missing_uids:
+                    raise BusinessMutationIndeterminate(
+                        f"coupon send readback count did not increase for users {missing_uids}",
+                        phase="postcondition",
+                        reconciliation={"entity": args["entity"], "templateId": tpl_id, "missing_user_ids": missing_uids},
+                    )
+                new_ids.sort()
+                primary_id = str(new_ids[-1]) if new_ids else f"template:{tpl_id}"
+                effects = [{"effect": "record", "verified": True, "id": primary_id, "coupon_ids": new_ids}]
+                return BusinessToolResult(
+                    {
+                        "verified": True,
+                        "record_id": primary_id,
+                        "coupon_ids": new_ids,
+                        "entity": args["entity"],
+                        "reference": f"优惠券发放（templateId={tpl_id}，新增 {len(new_ids) or len(target_uids)} 张）",
+                        "effects": effects,
+                    },
+                    {"verified": True, "operation": self.operation, "effects": effects},
+                )
             record_id = reread_state["record_id"] if reread_state["record_id"] is not None else dispatch_result
             if args["readback"] == "digest_list":
                 rows = _list_rows(self.client, "fms/config/digest/list", accountSetId=args["account_set_id"])
@@ -1146,6 +1591,9 @@ class _DomainOpsHandler:
 
 _OP_ENTITIES = {
     "member_user_update": "member/user",
+    "system_user_update": "system/user",
+    "product_spu_update": "product/spu",
+    "promotion_coupon_send": "promotion/coupon",
     "product_comment_reply": "product/comment",
     "oa_supply_apply_create": "oa/supply-apply",
     "oa_schedule_create": "oa/schedule",
@@ -1162,6 +1610,9 @@ _OP_ENTITIES = {
 DOMAIN_OP_NAMES = tuple(_OP_ENTITIES)
 _OP_DESCRIPTIONS = {
     "member_user_update": "全量合并更新商城会员档案（保留未提及标签/分组/等级/状态等字段）",
+    "system_user_update": "去密码全量合并更新系统用户档案（保留既有 postIds/部门/邮箱/手机等未提及字段，不改密码）",
+    "product_spu_update": "全量合并更新商城商品 SPU 顶层标量字段（完整保留既有 skus/sliderPicUrls/deliveryTypes）",
+    "promotion_coupon_send": "按优惠券模板向指定商城会员发放优惠券（发后回读核验领券记录）",
     "product_comment_reply": "回复商城商品评价",
     "oa_supply_apply_create": "提交 OA 办公用品领用/借用申请（含申请明细）",
     "oa_schedule_create": "新建 OA 日程安排",
@@ -1214,6 +1665,41 @@ def domain_op_tools(client, goal_data, handler_factory, *, dictionary_rows=None)
                 },
             },
         }, ("target", "changes")), ("target",), ("changes.mark", "changes.nickname", "changes.email"), ("member/user", "member/tag", "member/level", "member/group")),
+        ("system_user_update", object_schema({
+            "target": text(300, description="系统用户确切账号(username)、昵称、手机号或 ID 引用。"),
+            "changes": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "username": text(64), "nickname": text(64), "remark": text(500),
+                    "deptId": str_or_int,
+                    "postIds": {"type": "array", "items": str_or_int},
+                    "email": text(100), "mobile": text(30),
+                    "sex": str_or_int, "avatar": text(500),
+                },
+            },
+        }, ("target", "changes")), ("target",), ("changes.nickname", "changes.remark", "changes.email", "changes.mobile"), ("system/user", "system/dept", "system/post")),
+        ("product_spu_update", object_schema({
+            "target": text(300, description="商品 SPU 确切名称或 ID 引用。"),
+            "changes": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "name": text(255), "keyword": text(255),
+                    "introduction": text(500), "description": text(5000),
+                    "categoryId": str_or_int, "brandId": str_or_int,
+                    "picUrl": text(500), "sort": {"type": "integer"},
+                    "deliveryTemplateId": str_or_int,
+                    "giveIntegral": {"type": "integer", "minimum": 0},
+                    "subCommissionType": {"anyOf": [{"type": "boolean"}, {"type": "string"}]},
+                    "virtualSalesCount": {"type": "integer", "minimum": 0},
+                },
+            },
+        }, ("target", "changes")), ("target",), ("changes.name", "changes.keyword", "changes.introduction", "changes.description"), ("product/spu", "product/category", "product/brand", "trade/delivery/express-template")),
+        ("promotion_coupon_send", object_schema({
+            "template": text(300, description="优惠券模板确切名称或 ID 引用。"),
+            "users": {"type": "array", "minItems": 1, "items": text(300, description="商城会员确切昵称、手机号或 ID 引用。")},
+        }, ("template", "users")), ("template", "users"), (), ("promotion/coupon", "promotion/coupon-template", "member/user")),
         ("product_comment_reply", object_schema({
             "target": text(300, description="商品评价 ID 引用或确切评价内容/昵称。"),
             "replyContent": text(2000, description="商家回复正文。"),
@@ -1306,6 +1792,10 @@ def domain_op_tools(client, goal_data, handler_factory, *, dictionary_rows=None)
         pres_fields: tuple[str, ...] = ()
         if op == "member_user_update":
             pres_fields = _MEMBER_PRESERVED
+        elif op == "system_user_update":
+            pres_fields = _SYSTEM_USER_PRESERVED
+        elif op == "product_spu_update":
+            pres_fields = _SPU_PRESERVED
         elif op == "oa_schedule_update":
             pres_fields = _SCHEDULE_PRESERVED
         elif op == "fms_subject_update":

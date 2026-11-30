@@ -380,8 +380,14 @@ class NativeSubmitMixin:
             form = baselines[key]
             port = self.native_submit
             record = None
-            prefixes = port.prefixes(port.recent_reads(), mode=form.mode,
-                                     record_id=form.record_id, source=raw.get("source", ""))
+            page_route = str(getattr(getattr(s, "obs", None), "page_route", "") or "")
+            try:
+                prefixes = port.prefixes(port.recent_reads(), mode=form.mode,
+                                         record_id=form.record_id, source=raw.get("source", ""),
+                                         page_route=page_route)
+            except TypeError:
+                prefixes = port.prefixes(port.recent_reads(), mode=form.mode,
+                                         record_id=form.record_id, source=raw.get("source", ""))
             if form.mode == "update":
                 if not prefixes:
                     raise ContractRefused("entity_unknown")

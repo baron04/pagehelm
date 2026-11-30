@@ -1,13 +1,14 @@
 ---
 name: product-brand-maintenance
 description: >-
-  维护商城商品品牌（创建或修改品牌），流转优惠券模板启停与关闭秒杀活动，或商家回复商城商品评价
+  维护商城商品品牌（创建或修改品牌）、无损修改商城商品 SPU 顶层标量（product_spu_update，保留 skus/轮播图/配送方式）、
+  流转优惠券模板启停、向指定会员发放优惠券（promotion_coupon_send）、关闭秒杀活动或商家回复商品评价
   （product_comment_reply）。不上传图片、不删除活动；与商城分类、ERP 产品区分。
 ---
 
-# 维护商城品牌、评价回复与营销活动状态
+# 维护商城品牌、商品 SPU、评价回复与营销优惠券
 
-**适用目标**：建立或修改商城商品品牌档案（`product_brand_create`/`product_brand_update`），开启或关闭既有优惠券模板（`promotion_coupon_template_status`），关闭进行中的秒杀活动（`promotion_seckill_activity_close`），以及为商城商品评价发送商家回复（`product_comment_reply`）。
+**适用目标**：建立或修改商城商品品牌档案（`product_brand_create`/`product_brand_update`），无损修改既有商城商品 SPU 顶层标量字段（`product_spu_update`，自动保全既有 `skus`/`sliderPicUrls`/`deliveryTypes`），开启或关闭既有优惠券模板（`promotion_coupon_template_status`），按模板向指定商城会员发放优惠券（`promotion_coupon_send`），关闭进行中的秒杀活动（`promotion_seckill_activity_close`），以及为商城商品评价发送商家回复（`product_comment_reply`）。
 
 **相邻目标**：容易混淆的目标是创建商城分类（见 `product-category-creation`）；ERP 产品维护（进销存物料档案，区分见 references/mall-erp-identity.md）；修改优惠券面额/门槛或删除活动（本包只流转启停/关闭状态，删除未关闭秒杀活动会被后端拒绝）。
 

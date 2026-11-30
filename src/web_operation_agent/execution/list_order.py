@@ -43,7 +43,7 @@ _SORT_PARAM_PREFIXES: tuple[str, ...] = (
 )
 
 #: Unit nouns commonly used for items in a delivered list.
-_ITEM_UNIT = r"(?:个|条|位|台|辆|单|笔|份|家|张|件|行|项|名|人|款|批|套|组)"
+_ITEM_UNIT = r"(?:个|条|位|台|辆|单|笔|份|家|张|件|行|项|名|人|组)"
 
 #: Explicit user requests to sort, rank by metric, or pick newest/extremum rows.
 _EXPLICIT_SORT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -86,8 +86,12 @@ _FIRST_ORDINAL_RE = re.compile(
 #: Nouns immediately following "第 N" that are NOT list-item ordinal references.
 _NON_LIST_ORDINAL_FOLLOW = re.compile(
     r"^\s*(?:季度?|季|周|星期|天|日|月|年|小时|分钟|秒|页|步|阶段|期|轮|级|层|次|遍|回|天内|版|节|章|题"
-    r"|车间|部门|分部|事业部|工厂|仓库|分厂|分店|门店|医院|中学|小学|大学|楼|栋|号楼)"
+    r"|号|卷|册|款|档|套|批|类|车间|部门|分部|事业部|工厂|仓库|分厂|分店|门店|医院|中学|小学|大学|楼|栋|号楼)"
 )
+
+#: Preceding cues indicating "第 N" is part of a document/voucher serial (e.g. "记字第2号").
+_DOC_SERIAL_PRECEDING_RE = re.compile(r"(?:字|编号|流水)\s*$")
+_DOC_NOUN_PRECEDING_RE = re.compile(r"(?:凭证|单据|发票|合同|文件|通知|公告|卷|册)\s*$")
 
 #: Preceding cues indicating "第 N" expresses a metric ranking rather than an ordinal in the prior list.
 _RANKING_PRECEDING_RE = re.compile(
@@ -709,18 +713,22 @@ def parse_ordinal_reference(prompt: object) -> OrdinalReference | None:
             continue
         unit = m_fwd.group(2) or ""
         before = text[max(0, m_fwd.start() - 16) : m_fwd.start()]
-        # If no item unit ("第 2" vs "第 2 个"), require stronger disambiguation and avoid "排第 2".
+        # If no item unit ("第 2" vs "第 2 个"), require stronger disambiguation and avoid "排第 2" / "记字第2号".
+        if _DOC_SERIAL_PRECEDING_RE.search(before):
+            continue
+        if not unit and _DOC_NOUN_PRECEDING_RE.search(before):
+            continue
         if not unit and _RANKING_PRECEDING_RE.search(before):
             continue
         if _RANKING_PRECEDING_RE.search(before) or _RANKING_METRIC_CONTEXT_RE.search(before):
             continue
         # Require an item unit or clear action/reference context when unit is omitted.
-        if not unit and not re.search(r"^[的在把给看查改删停关开]?", after):
+        if not unit and not re.search(r"^(?:$|[\s，。；！？?,.;:：的在把给看查改删停关开])", after):
             continue
         if not unit:
-            # Bare "第2" without unit can be ambiguous (e.g. "排名第2"); only accept when
-            # accompanied by no time/ranking noun and explicitly looks like list selection.
-            if not re.search(r"(?:那|这|上面|列表|刚才|上面第|^)\s*$|^(?:把|将|给|查看|打开|修改|改为|改成|删除|停用|启用)", before):
+            # Bare "第2" without unit can be ambiguous (e.g. "排名第2", "把...记字第2号");
+            # require the demonstratives or action verb to sit immediately before "第N".
+            if not re.search(r"(?:^|[\s，。；！？])(?:那|这|上面|列表|刚才|上面第|把|将|给|查看|打开|修改|改为|改成|删除|停用|启用)\s*$", before) and before.strip():
                 continue
         num = parse_cn_or_int(m_fwd.group(1))
         if num is not None:
@@ -1686,6 +1694,70 @@ def format_delivered_list_ordinal_hint(
     return hint, meta
 
 
+_COLLECTIVE_ANAPHORA_RE = re.compile(
+    r"(?:这些|上述|以上|刚才那批|刚才这些|上面这些|上轮这些|这批|那批|这几个|这几条|这几家|这几位|这几笔|这几单|它们)"
+)
+
+
+def format_delivered_list_collective_hint(
+    prompt: object,
+    raw_delivered_list: dict | None,
+    *,
+    handoffs: SessionHandoffPolicy = BASELINE_SESSION_HANDOFFS,
+) -> tuple[str, dict | None]:
+    """Build a concise read-only reference of the prior delivered set when follow-up uses collective anaphora.
+
+    Never rewrites SQL or binds single-record writes; stays out of `turn.tool_texts`.
+    """
+    if not isinstance(prompt, str) or not isinstance(raw_delivered_list, dict):
+        return "", None
+    match = _COLLECTIVE_ANAPHORA_RE.search(prompt)
+    if match is None:
+        return "", None
+    if parse_ordinal_reference(prompt) is not None:
+        return "", None
+    try:
+        delivered = DeliveredList.from_dict(raw_delivered_list)
+    except ValueError:
+        return "", None
+    if len(delivered.items) < 2:
+        return "", None
+    record_ids = [
+        _sanitize_untrusted_hint_value(it.record_id, handoffs=handoffs, limit=80)
+        for it in delivered.items
+        if str(it.record_id or "").strip()
+    ]
+    if len(record_ids) < 2:
+        return "", None
+    safe_source = _sanitize_untrusted_hint_value(delivered.source_path, handoffs=handoffs, limit=200)
+    safe_entity = _sanitize_untrusted_hint_value(delivered.entity, handoffs=handoffs, limit=120)
+    safe_phrase = _sanitize_untrusted_hint_value(match.group(0), handoffs=handoffs, limit=40)
+    data_lines: list[str] = []
+    if safe_entity:
+        data_lines.append(f"实体: {safe_entity}")
+    if safe_source:
+        data_lines.append(f"来源: {safe_source}")
+    data_lines.append(f"上轮交付记录数: {len(delivered.items)}（total_rows={delivered.total_rows}）")
+    ids_preview = ", ".join(record_ids[:50]) + (f"…（仅展示前 50 / {len(record_ids)} 条）" if len(record_ids) > 50 else "")
+    data_lines.append(f"记录 ID 集合（共 {len(record_ids)} 条）: {ids_preview}")
+    data_block = redact_sensitive_assignments(handoffs.redact("\n".join(data_lines)))
+    hint = (
+        f"[上轮已交付集合参考] 本轮出现集体指代「{safe_phrase}」，供核对范围使用（本参考不替代实时读取，不自动改写 SQL）。\n"
+        f"{_BEGIN_UNTRUSTED}\n"
+        f"{data_block}\n"
+        f"{_END_UNTRUSTED}\n"
+        "若本轮仅针对上轮交付的这批记录做进一步汇总或明细统计，请严格按上述记录集合（或与上轮完全一致的筛选条件）核对，避免无意扩大范围。"
+    )
+    meta = {
+        "phrase": safe_phrase,
+        "entity": safe_entity,
+        "source_path": safe_source,
+        "list_size": len(delivered.items),
+        "id_count": len(record_ids),
+    }
+    return hint, meta
+
+
 __all__ = [
     "DeliveredList",
     "DeliveredListItem",
@@ -1700,6 +1772,7 @@ __all__ = [
     "extract_delivered_list_from_text",
     "extract_prefix_limit",
     "extract_row_identity",
+    "format_delivered_list_collective_hint",
     "format_delivered_list_ordinal_hint",
     "has_explicit_sort_request",
     "is_sort_query_param",

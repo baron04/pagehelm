@@ -2202,10 +2202,20 @@ def _infer_f2_reference(
     mod_prefix = mod + "/"
     schema_hits: set[str] = set()
 
-    # Tier 1: exact sub_prefix/mod/entity sibling match
-    for cand in (f"{sub_prefix}/{kebab}", f"{mod}/{kebab}", f"{entity}-{kebab}"):
+    # Tier 1: exact sub_prefix/mod/entity/master-data sibling match
+    for cand in (
+        f"{sub_prefix}/{kebab}",
+        f"{mod}/{kebab}",
+        f"{mod}/md/{kebab}",
+        f"{mod}/md-{kebab}",
+        f"{entity}-{kebab}",
+    ):
         if cand in listable_entities and cand != entity:
             schema_hits.add(cand)
+    if not schema_hits and kebab == "product":
+        md_item = f"{mod}/md/item"
+        if md_item in listable_entities and md_item != entity:
+            schema_hits.add(md_item)
 
     # Tier 2: child-to-parent prefix & detail/activity sibling match
     if not schema_hits:
@@ -2222,13 +2232,23 @@ def _infer_f2_reference(
                 schema_hits.add(sib)
 
     def _tier_suffix(prefix: str, kb: str) -> set[str]:
+        slash_hits = {
+            cand
+            for cand in listable_entities
+            if cand != entity
+            and cand.startswith(prefix)
+            and cand.count("/") <= 2
+            and cand.endswith("/" + kb)
+        }
+        if slash_hits:
+            return slash_hits
         return {
             cand
             for cand in listable_entities
             if cand != entity
             and cand.startswith(prefix)
             and cand.count("/") <= 2
-            and (cand.endswith("/" + kb) or cand.endswith("-" + kb))
+            and cand.endswith("-" + kb)
         }
 
     def _tier3_mod_suffix(kb: str) -> set[str]:
@@ -3103,6 +3123,7 @@ def _compile_yudao_write_catalog_locked(
 
     creates: dict[str, CompiledCreateSpec] = {}
     java_create_required: dict[str, frozenset[str]] = {}
+    update_get_props: dict[str, frozenset[str]] = {}
     excluded_create_reasons: dict[str, str] = {}
     updates: dict[str, ConventionUpdateSpec] = {}
     aggregates: dict[str, CompiledAggregateUpdateSpec] = {}
@@ -3673,6 +3694,8 @@ def _compile_yudao_write_catalog_locked(
                     side_effects=update_companions,
                     validation_rules=val_rules,
                 )
+                if f"/admin-api/{entity}/get" in paths:
+                    update_get_props[entity] = frozenset(resp_props.keys())
         else:
             # Category 3: 1-2 level Aggregate Root update spec
             get_ep = ctrl_endpoints.get(f"Get:{get_path}")
@@ -3935,6 +3958,22 @@ def _compile_yudao_write_catalog_locked(
         raw_defaults = form_defaults.get(entity, ())
         spec_by_name = {f.name: f for f in field_specs}
         filtered_defaults = _filter_create_defaults(raw_defaults, spec_by_name, java_fields=java_fields)
+        defaulted_names = {d.field for d in filtered_defaults}
+        extra_attach_defaults: list[CompiledFieldDefault] = []
+        for f_sp in field_specs:
+            if (
+                f_sp.kind == "string_array"
+                and f_sp.name in {"fileUrls", "picUrls", "resumeUrls", "sliderPicUrls"}
+                and f_sp.name not in defaulted_names
+                and not (f_sp.min_length is not None and f_sp.min_length >= 1)
+            ):
+                jf_att = java_fields.get(f_sp.name)
+                if not (jf_att is not None and jf_att.non_empty):
+                    extra_attach_defaults.append(
+                        CompiledFieldDefault(field=f_sp.name, value=[], display="[]", kind="static")
+                    )
+        if extra_attach_defaults:
+            filtered_defaults = filtered_defaults + tuple(extra_attach_defaults)
         computed = frozenset(k for k in req_props if k != "id" and k not in col_names and k not in dropped_optional_cols and k not in resp_props)
         if child_specs:
             computed = computed | _agg_server_computed_fields(entity)
@@ -3984,6 +4023,7 @@ def _compile_yudao_write_catalog_locked(
         "nonnull_refusals": nonnull_refusals,
         "vue_form_required": vue_form_required,
         "java_create_required": java_create_required,
+        "update_get_props": update_get_props,
         "standalone_view_entities": standalone_view_entities,
     }
     with _COMPILED_ALL_LOCK:

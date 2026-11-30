@@ -628,6 +628,69 @@ class OrdinalBindingAndDeliveryOrderTests(unittest.TestCase):
         finally:
             tables.close()
 
+    def test_d2_document_serial_ordinals_excluded_while_real_list_ordinals_preserved(self):
+        from web_operation_agent.execution.list_order import parse_ordinal_reference
+
+        # Document / voucher serials and non-list nouns must NOT trigger ordinal resolution
+        for non_ordinal in (
+            "把2026年9月16日记字第2号凭证的摘要改成补记十月交通补贴",
+            "查看收字第1号记账凭证",
+            "修改第3卷档案备注",
+            "第2批物料入库情况",
+            "打开第5款合同条款",
+        ):
+            self.assertIsNone(parse_ordinal_reference(non_ordinal), f"should not match: {non_ordinal}")
+
+        # Genuine list-item ordinals remain intact
+        for real_prompt, exp_pos in (
+            ("打开第2个的商机详情", 2),
+            ("打开第3条的售后详情看看", 3),
+            ("第2条合同的未回款金额和结束时间是多少", 2),
+            ("第2张凭证的借贷金额、制单人和分录是什么", 2),
+        ):
+            ref = parse_ordinal_reference(real_prompt)
+            self.assertIsNotNone(ref, f"should match: {real_prompt}")
+            self.assertEqual(ref.position, exp_pos)
+
+    def test_d8_delivered_list_collective_hint_read_only_scope_reference(self):
+        from web_operation_agent.execution.list_order import (
+            DeliveredList,
+            DeliveredListItem,
+            format_delivered_list_collective_hint,
+        )
+
+        dl = DeliveredList(
+            entity="catalog/item",
+            source_path="/api/items/page",
+            label="项目清单",
+            ordered_by_user=False,
+            total_rows=3,
+            items=(
+                DeliveredListItem(position=1, record_id="101", display="项目A"),
+                DeliveredListItem(position=2, record_id="102", display="项目B"),
+                DeliveredListItem(position=3, record_id="103", display="项目C"),
+            ),
+        ).to_dict()
+
+        hint, meta = format_delivered_list_collective_hint("这些项目别的仓库加起来还有多少能调？", dl)
+        self.assertIn("[上轮已交付集合参考]", hint)
+        self.assertIn("101, 102, 103", hint)
+        self.assertEqual(meta["phrase"], "这些")
+        self.assertEqual(meta["id_count"], 3)
+
+        # Must NOT fire on non-collective utterances, explicit ordinals, or single-item lists
+        self.assertEqual(format_delivered_list_collective_hint("这个我不清楚", dl), ("", None))
+        self.assertEqual(format_delivered_list_collective_hint("打开第2个项目详情", dl), ("", None))
+        single_dl = DeliveredList(
+            entity="catalog/item",
+            source_path="/api/items/page",
+            label="单条",
+            ordered_by_user=False,
+            total_rows=1,
+            items=(DeliveredListItem(position=1, record_id="101", display="项目A"),),
+        ).to_dict()
+        self.assertEqual(format_delivered_list_collective_hint("这些项目还有多少", single_dl), ("", None))
+
 
 if __name__ == "__main__":
     unittest.main()

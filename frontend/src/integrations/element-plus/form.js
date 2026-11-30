@@ -401,7 +401,7 @@ export function readElFormFacets(doc, visibleFn = isElVisible) {
     const label = item.querySelector('.el-form-item__label')?.textContent?.trim()
     if (!label) continue
     const filled = item.querySelector(
-      '.el-select__selected-item:not(.is-hidden), .el-radio.is-checked, .el-checkbox.is-checked')
+      '.el-select__selected-item:not(.is-hidden), .el-radio.is-checked, .el-radio-button.is-active, .el-checkbox.is-checked, .el-checkbox-button.is-checked, .el-switch.is-checked')
       || Array.from(item.querySelectorAll('input:not([type="hidden"]), textarea'))
         .filter(visibleFn).some(input => input.value !== '')
     if (filled && facts.length < 16) facts.push({kind: 'filter', name: label})
@@ -501,7 +501,7 @@ function shownInFormItem(root) {
       if (text) parts.push(text)
     }
   }
-  for (const node of root.querySelectorAll('.el-radio.is-checked,.el-checkbox.is-checked,.el-tag')) {
+  for (const node of root.querySelectorAll('.el-radio.is-checked,.el-radio-button.is-active,.el-checkbox.is-checked,.el-checkbox-button.is-checked,.el-tag')) {
     if (node.closest('.el-select')) continue
     const text = (node.textContent || '').replace(/\s+/g, ' ').trim()
     if (text) parts.push(text)
@@ -519,7 +519,7 @@ function shownInFormItem(root) {
     if (text) parts.push(text)
   }
   for (const node of root.querySelectorAll('input:not([type="hidden"]):not([type="password"]),textarea')) {
-    if (node.closest('.el-select,.el-switch')) continue
+    if (node.closest('.el-select,.el-switch,.el-radio,.el-radio-button,.el-checkbox,.el-checkbox-button')) continue
     const text = String(node.value || '').trim()
     if (text) parts.push(text)
   }

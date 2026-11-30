@@ -8,14 +8,16 @@ import {
   readElConfirmBox,
 } from '../element-plus/form.js'
 
-const FORM_SOURCE = /^\/admin-api\/(?:[A-Za-z0-9_-]+\/)+(?:get|page|list)(?:-[a-z0-9-]+)?$/
-const ROW_SOURCE = /^\/admin-api\/(?:[A-Za-z0-9_-]+\/)+(?:page|list)(?:-[a-z0-9-]+)?$/
+const FORM_SOURCE = /^\/admin-api\/(?:[A-Za-z0-9_-]+\/)+(?:get|(?:[a-z0-9-]+-)?(?:page|list))(?:-[a-z0-9-]+)?$/
+const ROW_SOURCE = /^\/admin-api\/(?:[A-Za-z0-9_-]+\/)+(?:[a-z0-9-]+-)?(?:page|list)(?:-[a-z0-9-]+)?$/
 
 /** Whether this application produced `source` from one of its own admin-api reads:
- * a form's single record or page list, a row only ever a list. */
+ * a form's single record or page list, a row only ever a list (never simple dropdowns). */
 export function acceptReadSource(source, kind) {
-  return typeof source === 'string' &&
-    (kind === 'row' ? ROW_SOURCE : FORM_SOURCE).test(source)
+  if (typeof source !== 'string') return false
+  const leaf = source.slice(source.lastIndexOf('/') + 1).toLowerCase()
+  if (leaf.includes('simple')) return false
+  return (kind === 'row' ? ROW_SOURCE : FORM_SOURCE).test(source)
 }
 
 export {readElConfirmBox as readConfirmBox, pressElConfirmButton as pressConfirmButton}

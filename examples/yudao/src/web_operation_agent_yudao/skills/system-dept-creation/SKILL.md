@@ -1,13 +1,13 @@
 ---
 name: system-dept-creation
 description: >-
-  创建或修改系统部门：名称、确切父部门、负责人、排序、开启状态及联系电话邮箱；
-  不分配用户、岗位或角色权限。与系统岗位、角色区分。
+  创建或修改系统部门（名称、父部门、负责人、排序、状态、电话邮箱），以及去密码全量合并修改系统用户档案
+  （system_user_update，保留既有 postIds 等字段、不修改密码）。不新建用户、不分配角色权限。
 ---
 
-# 创建或修改系统部门
+# 创建或修改系统部门及系统用户档案
 
-**适用目标**：在组织结构中建立新的系统部门记录（`system_dept_create`），修改既有系统部门的名称、上级部门、负责人、排序、状态、电话与邮箱（`system_dept_update`）。
+**适用目标**：在组织结构中建立新的系统部门记录（`system_dept_create`），修改既有系统部门的名称、上级部门、负责人、排序、状态、电话与邮箱（`system_dept_update`），以及去密码全量合并修改既有系统用户的基本档案、部门与岗位列表（`system_user_update`，保留既有 `postIds` 等未提及字段、不修改密码）。
 
 **相邻目标**：容易混淆的目标是创建或修改系统岗位（见 `system-post-creation`）；角色与权限管理（本动作不变更权限）；CRM 联系人职位（资料文本）。通用扁平记录增改与启停见 `convention-record-mutation`。区分与引用核对分别见 references/org-records-identity.md 与 references/disambiguation.md。
 

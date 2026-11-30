@@ -407,6 +407,7 @@ class TurnTables:
         self.table_siblings: dict[str, dict[str, tuple[str, ...]]] = {}
         self.decoded_ascii_labels: set[str] = set()
         self.precomputed_column_sums: set[str] = set()
+        self.epoch_ms_columns: dict[str, frozenset[str]] = {}
 
     def close(self) -> None:
         self.connection.close()
@@ -419,6 +420,7 @@ class TurnTables:
         self.table_siblings.clear()
         self.decoded_ascii_labels.clear()
         self.precomputed_column_sums.clear()
+        self.epoch_ms_columns.clear()
 
     def issue_receipt(self) -> str:
         reference = f"ev_{self.prefix}_{len(self.receipts) + 1}"
@@ -562,6 +564,23 @@ class TurnTables:
             )
         self.tables[name] = info
         self.table_rows[name] = [dict(row) for row in rows]
+        epoch_cols: set[str] = set()
+        for col in raw_columns:
+            col_low = col.casefold()
+            non_null = [
+                row.get(col) for row in rows[:50]
+                if isinstance(row, dict) and row.get(col) is not None
+            ]
+            if not non_null:
+                continue
+            ms_hits = sum(
+                1 for v in non_null
+                if isinstance(v, int) and not isinstance(v, bool) and 1_000_000_000_000 <= v <= 9_999_999_999_999
+            )
+            if ms_hits > 0 and ms_hits * 2 >= len(non_null):
+                epoch_cols.add(col_low)
+        if epoch_cols:
+            self.epoch_ms_columns[name] = frozenset(epoch_cols)
         if isinstance(unit_meta, dict):
             self.table_units[name] = {
                 str(k): tuple(str(x) for x in (v or ()) if x)
@@ -649,9 +668,87 @@ class TurnTables:
             return {"title": title, "columns": cols, "rows": rows, "total_rows": total_rows}
         raise TurnReadError("table_not_found", f"本轮不存在表格或查询结果引用：{key}。")
 
+    def _check_epoch_ms_string_comparison(self, statement: str) -> None:
+        if not self.epoch_ms_columns:
+            return
+        # Map referenced table names and SQL aliases in FROM/JOIN clauses to their loaded table names.
+        alias_to_table: dict[str, str] = {}
+        referenced_tables: set[str] = set()
+        for m in re.finditer(
+            r"\b(?:FROM|JOIN)\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?"
+            r"(?:\s+(?:AS\s+)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?)?",
+            statement,
+            re.IGNORECASE,
+        ):
+            tname = m.group(1)
+            if tname not in self.tables and tname not in self.epoch_ms_columns:
+                continue
+            referenced_tables.add(tname)
+            alias_to_table[tname.casefold()] = tname
+            alias = m.group(2)
+            if alias and alias.upper() not in {
+                "WHERE", "ON", "USING", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS",
+                "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "SET",
+            }:
+                alias_to_table[alias.casefold()] = tname
+        if not referenced_tables:
+            referenced_tables = set(self.epoch_ms_columns.keys())
+            for t in referenced_tables:
+                alias_to_table[t.casefold()] = t
+
+        # Collect epoch-ms columns belonging only to tables referenced by this query.
+        scoped_epoch_cols: set[str] = set()
+        for t in referenced_tables:
+            scoped_epoch_cols.update(self.epoch_ms_columns.get(t, ()))
+        if not scoped_epoch_cols:
+            return
+
+        iso_lit = r"'\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?'"
+
+        def _is_epoch_for_alias(alias: str | None, col: str) -> bool:
+            col_low = col.casefold()
+            if alias:
+                tbl = alias_to_table.get(alias.casefold())
+                if tbl is not None:
+                    return col_low in {c.casefold() for c in self.epoch_ms_columns.get(tbl, ())}
+                return False
+            # Unqualified column: flag only if every referenced table exposing this column
+            # has it as epoch-ms and no referenced table has it as a non-epoch column.
+            owners = [
+                t for t in referenced_tables
+                if t in self.tables and col_low in {str(c).casefold() for c in (self.tables[t].get("columns") or ())}
+            ]
+            if owners:
+                return all(col_low in {c.casefold() for c in self.epoch_ms_columns.get(t, ())} for t in owners)
+            return any(col_low in {c.casefold() for c in self.epoch_ms_columns.get(t, ())} for t in referenced_tables)
+
+        for col in sorted(scoped_epoch_cols):
+            # Detect bare column (or alias.column), including inside parentheses like (endTime < '...'),
+            # directly compared against an ISO date string literal.
+            pat_fwd = re.compile(
+                rf"(?<![A-Za-z0-9_/])(?:(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\.)?\"?{re.escape(col)}\"?\s*"
+                rf"(?:<=|>=|<>|!=|<|>|=|\bBETWEEN\b)\s*{iso_lit}",
+                re.IGNORECASE,
+            )
+            pat_rev = re.compile(
+                rf"{iso_lit}\s*(?:<=|>=|<>|!=|<|>|=)\s*"
+                rf"(?:(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\.)?\"?{re.escape(col)}\"?(?![A-Za-z0-9_/])",
+                re.IGNORECASE,
+            )
+            for pat in (pat_fwd, pat_rev):
+                for match in pat.finditer(statement):
+                    if _is_epoch_for_alias(match.group("alias"), col):
+                        raise TurnReadError(
+                            "sql_type_mismatch",
+                            f"列 `{col}` 存储的是 13 位毫秒级整型时间戳，在 SQLite 中不能直接与日期字符串比较"
+                            "（整数恒小于字符串，会导致结果恒真或全空）。请改为毫秒整型边界比较，"
+                            f"或使用 `datetime({col}/1000, 'unixepoch', '+8 hours')` 转换后再比较。",
+                        )
+
     def query(self, statement: str, *, preserve_default_order: bool = False) -> dict:
         if not isinstance(statement, str) or not re.match(r"\s*(?:SELECT|WITH)\b", statement, re.IGNORECASE):
             raise TurnReadError("sql_refused", "只接受一条 SQLite SELECT 或 WITH 查询。")
+        self._check_epoch_ms_string_comparison(statement)
         order_enforced = False
         default_order_applied = False
         original_order = ""

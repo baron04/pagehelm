@@ -29,9 +29,17 @@ export function radioChoices(group: HTMLElement): HTMLElement[] {
 }
 
 export function radioLabel(element: HTMLElement): string | null {
-  const text = element instanceof HTMLInputElement
-    ? element.labels?.length === 1 ? element.labels[0]!.textContent : null
-    : element.getAttribute('aria-label') || element.textContent
+  let text: string | null = null
+  if (element instanceof HTMLInputElement) {
+    if (element.labels?.length === 1) {
+      text = element.labels[0]!.textContent
+    } else {
+      const closestLabel = element.closest('label')
+      text = closestLabel ? closestLabel.textContent : null
+    }
+  } else {
+    text = element.getAttribute('aria-label') || element.textContent
+  }
   const label = (text || '').replace(/\s+/g, ' ').trim()
   return label || null
 }

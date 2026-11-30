@@ -199,11 +199,22 @@ def handoff_draft(context, before, expected, submit_label, *, blocked=None):
         return mapped
 
     old_map, now_map = comparison_map(old), comparison_map(now)
-    if (old_map is None or now_map is None
-            or old_map.keys() != now_map.keys() or not wanted.keys() <= now_map.keys()
-            or any(not value_matches(now_map[key], value) for key, value in wanted.items())
+    if old_map is None or now_map is None or not wanted.keys() <= now_map.keys():
+        return refused()
+    # Requested radio/combobox/switch controls may toggle conditional v-if form sections
+    # (e.g., hiding a member-picker when visibility changes from private to public).
+    # Only tolerate untouched key additions/removals when a requested choice/toggle changed;
+    # every untouched field that stays mounted must still keep its exact original value.
+    has_conditional_toggle = any(
+        now_map[key].role in {"radiogroup", "combobox", "switch"}
+        and (key not in old_map or field_value(now_map[key]) != field_value(old_map[key]))
+        for key in wanted
+    )
+    if not has_conditional_toggle and old_map.keys() != now_map.keys():
+        return refused()
+    if (any(not value_matches(now_map[key], value) for key, value in wanted.items())
             or any(field_value(now_map[key]) != field_value(element)
-                   for key, element in old_map.items() if key not in wanted)):
+                   for key, element in old_map.items() if key not in wanted and key in now_map)):
         return refused()
     plain_submit = "".join((submit_label or "").split())
     buttons = [e for e in after.elements if e.role == "button" and "".join((e.name or "").split()) == plain_submit

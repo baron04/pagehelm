@@ -402,7 +402,7 @@ class ScopedModuleContextTests(unittest.TestCase):
                 native_writes=True,
             )
             op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 53)
+            self.assertEqual(len(op_names), 56)
             self.assertNotIn("create_record", op_names)
             self.assertEqual(resolve_write_route_capability(app.goal_port), YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY)
 
@@ -649,7 +649,7 @@ class ScopedModuleContextTests(unittest.TestCase):
                 native_writes=True,
             )
             op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 55)  # 53 curated Skill ops + toggle_record_status + assign_record_relations
+            self.assertEqual(len(op_names), 58)  # 56 curated Skill ops + toggle_record_status + assign_record_relations
             self.assertNotIn("create_record", op_names)
             self.assertNotIn("update_record", op_names)
             self.assertIn("toggle_record_status", op_names)

@@ -382,7 +382,19 @@ class YudaoLoopProcedures(YudaoProceduresBase):
             return "\n应用实时权限：当前账号有此客户记录本身的编辑资格；不代表可编辑其联系人。页面动作仍须单独审核，写入仍须新的批准。"
         return "\n应用实时权限：当前账号没有此客户记录本身的编辑权限；不代表其联系人不能修改。这是客户记录的权限限制，不是记录不存在。无需为编辑客户而滚动或更换入口重试。"
 
-    def _detail_handoff_target(self, s, request: str) -> bool:
+    @staticmethod
+    def _request_names_conflicting_identifier(request: str, identifier: str, values: tuple[str, ...]) -> bool:
+        """Return True if `request` explicitly names a different serial/record ID than the target row."""
+        allowed = {identifier, *(v for v in values if v)}
+        for m in re.finditer(r"(?:编号|ID)\s*[=:：#]?\s*([0-9]+)(?![0-9])", request, re.I):
+            if m.group(1) not in allowed:
+                return True
+        for m in re.finditer(r"(?<![A-Za-z0-9_-])([A-Za-z]{2,10}-?\d{5,32})(?![A-Za-z0-9_-])", request):
+            if m.group(1) not in allowed:
+                return True
+        return False
+
+    def _detail_handoff_target(self, s, request: str, *, earlier_requests: tuple[str, ...] = ()) -> bool:
         """Bind a detail button to the actor-read record the person actually named."""
         observation = s.obs
         path = urlsplit(observation.url).path
@@ -416,13 +428,25 @@ class YudaoLoopProcedures(YudaoProceduresBase):
             display = data._display(entity, record).strip()
             if not display:
                 return False
-            if re.search(r"(?:编号|ID)\s*[=:：#]?\s*" + re.escape(identifier) + r"(?![0-9])",
-                         request, re.I):
-                return True
-            if display.isdecimal() or display not in request:
-                return False
-            named = [ref for ref in bound.find(entity, display, limit=2) if ref.name == display]
-            return len(named) == 1 and named[0].id == identifier
+            rec_no = str(record.get("no") or "").strip()
+            candidate_texts = [request]
+            if earlier_requests and not self._request_names_conflicting_identifier(
+                request, identifier, (display, rec_no)
+            ):
+                candidate_texts.extend(reversed(earlier_requests))
+            for req_text in candidate_texts:
+                if re.search(r"(?:编号|ID)\s*[=:：#]?\s*" + re.escape(identifier) + r"(?![0-9])",
+                             req_text, re.I):
+                    return True
+                if rec_no and re.search(
+                    r"(?<![A-Za-z0-9_-])" + re.escape(rec_no) + r"(?![A-Za-z0-9_-])", req_text
+                ):
+                    return True
+                if not display.isdecimal() and display in req_text:
+                    named = [ref for ref in bound.find(entity, display, limit=2) if ref.name == display]
+                    if len(named) == 1 and named[0].id == identifier:
+                        return True
+            return False
         except DataRefused as exc:
             if exc.permission_denied or exc.read_failed:
                 raise
@@ -430,7 +454,7 @@ class YudaoLoopProcedures(YudaoProceduresBase):
         except ValueError:
             return False
 
-    def _list_handoff_target(self, s, element, request: str) -> bool:
+    def _list_handoff_target(self, s, element, request: str, *, earlier_requests: tuple[str, ...] = ()) -> bool:
         """Bind the clicked row to the exact applied page GET and a fresh same-actor query."""
         obs, read = s.obs, s.obs.page_read
         recent = getattr(self, "page_reads", None)
@@ -496,11 +520,20 @@ class YudaoLoopProcedures(YudaoProceduresBase):
         prefix = path.rpartition("/")[0]
         if identifier in getattr(self.knowledge, "turn_targets", {}).get(prefix, set()):
             return True
-        if re.search(r"(?:编号|ID)\s*[=:：#]?\s*" + re.escape(identifier) + r"(?![0-9])", request, re.I):
-            return True
-        return any(isinstance(value := record.get(field), str) and value.strip() and (
-            bool(re.search(r"(?<![A-Za-z0-9_-])" + re.escape(value) + r"(?![A-Za-z0-9_-])", request))
-            if field == "no" else value in request) for field in ("name", "no"))
+        row_values = tuple(
+            str(record.get(f) or "").strip() for f in ("name", "no") if isinstance(record.get(f), str) and record.get(f).strip()
+        )
+        candidate_texts = [request]
+        if earlier_requests and not self._request_names_conflicting_identifier(request, identifier, row_values):
+            candidate_texts.extend(reversed(earlier_requests))
+        for req_text in candidate_texts:
+            if re.search(r"(?:编号|ID)\s*[=:：#]?\s*" + re.escape(identifier) + r"(?![0-9])", req_text, re.I):
+                return True
+            if any(isinstance(value := record.get(field), str) and value.strip() and (
+                bool(re.search(r"(?<![A-Za-z0-9_-])" + re.escape(value) + r"(?![A-Za-z0-9_-])", req_text))
+                if field == "no" else value in req_text) for field in ("name", "no")):
+                return True
+        return False
 
     def _user_status_target(self, s, element, request: str) -> bool:
         obs = s.obs
@@ -3059,10 +3092,45 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             ordinal_binding=getattr(ctx, "ordinal_binding", None) if ctx is not None else None,
             unique_identifiers=unique_idents,
         )
-        if hit is None:
-            return None
-        stem, matches = hit
-        return self._ambiguous_target_result(stem, entity, matches, kind="page")
+        if hit is not None:
+            stem, matches = hit
+            return self._ambiguous_target_result(stem, entity, matches, kind="page")
+        # D1: When editing a `promotion/*` wrapper entity whose target matches a real `product/spu`
+        # primary record and the user request never mentioned a promotional activity, prompt to verify
+        # entity type rather than silently mutating the wrapper.
+        if entity.startswith("promotion/") and entity != "promotion/coupon-template" and target_name:
+            combined_req = " ".join((*earlier_requests, current_request))
+            if not re.search(r"秒杀|活动|限时|拼团|砍价|满减|促销|积分商城|优惠|轮播|banner|文章", combined_req, re.I):
+                spu_id = baseline.get("spuId")
+                spu_hits: list[tuple[str, str]] = []
+                try:
+                    if isinstance(spu_id, int) and spu_id > 0:
+                        spu_row = self.knowledge.client.get("product/spu/get-detail", id=spu_id)
+                        if isinstance(spu_row, dict) and spu_row.get("name"):
+                            spu_name = str(spu_row["name"]).strip()
+                            if spu_name and (spu_name in combined_req or spu_name in target_name):
+                                spu_hits.append((str(spu_row.get("id") or spu_id), spu_name))
+                    if not spu_hits and self.goal_port is not None:
+                        stem = re.sub(r"(?:限时|秒杀|拼团|砍价|满减|促销|特惠|优惠|活动).*$", "", target_name).strip()
+                        probe = stem if len(stem) >= 3 else target_name
+                        found = self.goal_port.records_named(probe, context=s.operation, entities=("product/spu",))
+                        for _ent, recs in found:
+                            for rid, disp, _addr in recs[:3]:
+                                if disp and (disp in combined_req or disp in target_name):
+                                    spu_hits.append((str(rid), str(disp)))
+                except (DataRefused, KeyError, ValueError, TypeError, AttributeError):
+                    spu_hits = []
+                if spu_hits:
+                    spu_desc = "、".join(f"商城商品 SPU「{disp}」（ID={rid}）" for rid, disp in spu_hits[:3])
+                    return LoopToolResult(
+                        f"暂未标出提交按钮：当前编辑的是营销活动「{entity}」（{target_name}），"
+                        f"但系统中存在同名主实体 {spu_desc}，且用户原话未指向营销活动。"
+                        "请先核实目标究竟是商城商品 SPU 还是该营销活动；若应修改商城商品请改为操作 `product/spu`（或向用户确认对象类别）。",
+                        kind="page",
+                        state="refused",
+                        error_code="ambiguous_target",
+                    )
+        return None
 
     def _check_same_module_target_ambiguity(
         self,

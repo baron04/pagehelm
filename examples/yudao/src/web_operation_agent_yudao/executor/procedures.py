@@ -1290,12 +1290,23 @@ class YudaoProceduresBase:
                             policy_turn["handoff_facts"] = handoff_facts
                     return result
             request = ctx.current_request
+            earlier_reqs = tuple(getattr(ctx, "earlier_requests", None) or ())
             needs_target = _record_handoff_control(element)
-            detail_target = (self._detail_handoff_target(s, request)
-                             if needs_target and s.obs.record_route == urlsplit(s.obs.url).path else False)
+            if needs_target and s.obs.record_route == urlsplit(s.obs.url).path:
+                try:
+                    detail_target = self._detail_handoff_target(s, request, earlier_requests=earlier_reqs)
+                except TypeError:
+                    detail_target = self._detail_handoff_target(s, request)
+            else:
+                detail_target = False
             status_target = element.role == "switch" and self._user_status_target(s, element, request)
-            list_target = (self._list_handoff_target(s, element, request)
-                           if needs_target and not detail_target and not status_target else False)
+            if needs_target and not detail_target and not status_target:
+                try:
+                    list_target = self._list_handoff_target(s, element, request, earlier_requests=earlier_reqs)
+                except TypeError:
+                    list_target = self._list_handoff_target(s, element, request)
+            else:
+                list_target = False
             if not _business_handoff_ready(s.obs, element, request, detail_target=detail_target,
                                            status_target=status_target, list_target=list_target):
                 return LoopToolResult("未标出：业务按钮须在已核对用户目标的记录详情页，或先把列表筛选到已核验的唯一一行。"
@@ -1991,9 +2002,22 @@ class YudaoProceduresBase:
                 global_fallback_kind = ""
         else:
             global_fallback_kind = ""
+        skipped_req_note = ""
+        if not hits:
+            skipped_fn = getattr(getattr(self.goal_port, "data", None), "unsearchable_required_entities", None)
+            if callable(skipped_fn):
+                shown_ents = among or tuple(dict.fromkeys(p.entity for p in index.pages if p.entity))
+                skipped = skipped_fn(shown_ents)
+                if skipped:
+                    skipped_summary = "、".join(
+                        f"{ent}（缺必填参数 {', '.join(reqs)}）"
+                        for ent, reqs in skipped[:6]
+                    )
+                    extra = f"等共 {len(skipped)} 个模块" if len(skipped) > 6 else ""
+                    skipped_req_note = f"\n未纳入全局名称查找的带必填上下文模块：{skipped_summary}{extra}。"
         if not hits and among:
             if scope_notes:
-                return redacted("；".join(scope_notes) + "。不能凭负责范围列表的空结果判断详情权限或记录状态。",
+                return redacted("；".join(scope_notes) + "。不能凭负责范围列表的空结果判断详情权限或记录状态。" + skipped_req_note,
                                 self.knowledge.handoffs)
             where = "、".join(labels.get(e, e) for e in among)
             parts = "”“".join(_name_parts(name))
@@ -2010,10 +2034,12 @@ class YudaoProceduresBase:
             else:
                 told.append("以上只核对了名称，不证明原生ID或业务编号不存在；编号需用已发布接口的对应参数读取。"
                             "这些已查模块及全局索引模块均没有该名称（cannot），不要再缩短名称或换 kind 重查。")
+            if skipped_req_note:
+                told.append(skipped_req_note.strip())
             return redacted("\n".join(told), self.knowledge.handoffs)
         if not hits:
             if scope_notes:
-                return redacted("；".join(scope_notes) + "。记录的详情状态尚未全部核实。",
+                return redacted("；".join(scope_notes) + "。记录的详情状态尚未全部核实。" + skipped_req_note,
                                 self.knowledge.handoffs)
             if _new_form_draft_request(ctx.current_request):
                 return ("这是已有记录的查找结果；用户本轮要先填新资料，不应因为查不到旧记录而拒绝。"
@@ -2021,7 +2047,8 @@ class YudaoProceduresBase:
             return redacted(f"索引已涵盖的模块里，没有名称是（或以它开头的）“{name}”的记录。"
                     "这不是全部应用模块的不存在证明，也未核对原生ID或业务编号；不要缩短名称反复做全局查找。"
                     "下面只是按文字检索的接口候选，不是记录事实。用户给的是确切名称时，选最贴合对象的模块按名称查一次，"
-                    "该模块成功完整读取且无匹配后，立即 cannot 并说明查过的范围，不要再换关键词重查、读无条件列表或打开列表来确认。不存在的记录无需打开页面；不要穷举其它模块或点击不同名称的记录。\n"
+                    "该模块成功完整读取且无匹配后，立即 cannot 并说明查过的范围，不要再换关键词重查、读无条件列表或打开列表来确认。不存在的记录无需打开页面；不要穷举其它模块或点击不同名称的记录。"
+                    + skipped_req_note + "\n"
                     + self.knowledge.search_api(name), self.knowledge.handoffs)
         from .page_module_context import prioritize_find_record_hits
 

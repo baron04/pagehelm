@@ -292,12 +292,16 @@ _DEDICATED_UPDATES.update({
     "fms/config/digest": "fms_digest_update",
     "fms/config/subject": "fms_subject_update",
 })
-_CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES = frozenset({
-    "member/user",
-    "oa/schedule",
-    "fms/config/digest",
-    "fms/config/subject",
-})
+_CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES = {
+    "member/user": "member_user_update",
+    "oa/schedule": "oa_schedule_update",
+    "fms/config/digest": "fms_digest_update",
+    "fms/config/subject": "fms_subject_update",
+    "system/user": "system_user_update",
+    "product/spu": "product_spu_update",
+}
+_SELF_USER_ALIASES = frozenset({"我自己", "本人", "当前用户", "当前登录用户", "当前账号", "我本人"})
+_SAFE_BOUND_ID_ARRAY_ENTITIES = frozenset({"system/user", "system/dept", "hrm/employee"})
 _DEDICATED_STATUSES = {
     "promotion/coupon-template": "promotion_coupon_template_status",
     "promotion/seckill-activity": "promotion_seckill_activity_close",
@@ -515,8 +519,8 @@ class YudaoConventionWritePort:
         if kind == "create":
             return _DEDICATED_CREATES.get(clean)
         if kind == "update":
-            if clean == "member/user" and get_compiled_writes_mode() == "clean_flat":
-                return "member_user_update"
+            if get_compiled_writes_mode() == "clean_flat" and clean in _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES:
+                return _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES[clean]
             return _DEDICATED_UPDATES.get(clean)
         if kind == "status":
             return _DEDICATED_STATUSES.get(clean)
@@ -1611,14 +1615,22 @@ class YudaoConventionWritePort:
                 )
 
         if ref_entity == "system/user" and hint_id is None:
-            info = self.client.get("system/auth/get-permission-info") or {}
-            user = info.get("user") if isinstance(info, dict) else None
+            user = None
+            try:
+                profile = self.client.get("system/user/profile/get")
+                if isinstance(profile, dict) and profile.get("id") is not None:
+                    user = profile
+            except Exception:
+                user = None
+            if not isinstance(user, dict) or user.get("id") is None:
+                info = self.client.get("system/auth/get-permission-info") or {}
+                cand_user = info.get("user") if isinstance(info, dict) else None
+                if isinstance(cand_user, dict) and cand_user.get("id") is not None:
+                    user = cand_user
             if isinstance(user, dict) and user.get("id") is not None:
                 actor_names = {
                     tok for tok in (
-                        "当前账号",
-                        "当前用户",
-                        "本人",
+                        *_SELF_USER_ALIASES,
                         str(user.get("nickname") or "").strip(),
                         str(user.get("username") or "").strip(),
                     )
@@ -1645,7 +1657,7 @@ class YudaoConventionWritePort:
                             "name": lbl,
                         }
                     return actor_uid, actor_lbl, {"kind": "self_actor", "id": actor_uid}
-            if name in {"当前账号", "当前用户", "本人"}:
+            if name in _SELF_USER_ALIASES:
                 raise BusinessToolRequestError("当前登录账号信息不可读，无法绑定当前用户。")
 
         if name.isdigit() and hint_id is None:
@@ -3211,6 +3223,33 @@ def _prune_catalog_for_mode(catalog: dict, mode: str) -> dict:
                 spec = replace(spec, fields=updated_fields)
             clean_creates[ent] = spec
 
+        update_get_props = catalog.get("update_get_props") or {}
+
+        def _has_unsafe_scalar_array_update(ent: str, spec: ConventionUpdateSpec) -> bool:
+            arr_fields = [f for f in spec.fields if f.kind in {"string_array", "id_array"}]
+            if not arr_fields:
+                return False
+            # Hard fail-closed lossless gate for clean_flat Update: every scalar array field
+            # must be returned verbatim (or via verified 1:N projection) by standard GET */get
+            # so pre-submit reread 100% preserves untouched array contents.
+            get_props = update_get_props.get(ent)
+            if not get_props:
+                return True
+            for f in arr_fields:
+                in_get = f.name in get_props or (
+                    bool(f.readback_projection) and f.readback_projection[0] in get_props
+                )
+                if not in_get:
+                    return True
+            for f in arr_fields:
+                if f.kind == "id_array" and re.search(r"(?:User|Dept|Employee)Ids$", f.name):
+                    if f.reference_entity not in _SAFE_BOUND_ID_ARRAY_ENTITIES:
+                        return True
+                elif f.kind == "id_array" and f.name.endswith("Ids"):
+                    if not f.reference_entity and not f.enum_type:
+                        return True
+            return False
+
         clean_updates: dict[str, ConventionUpdateSpec] = {}
         for ent, spec in (catalog.get("updates") or {}).items():
             if (
@@ -3220,6 +3259,7 @@ def _prune_catalog_for_mode(catalog: dict, mode: str) -> dict:
                 or ent in aggregates_raw
                 or getattr(spec, "side_effects", ())
                 or _has_unbound_required_fk_update(spec)
+                or _has_unsafe_scalar_array_update(ent, spec)
             ):
                 continue
             hidden = hidden_req_fields_by_ent.get(ent)

@@ -18,6 +18,17 @@ from pathlib import Path
 _DICT_CONST = re.compile(r"^\s*([A-Z0-9_]+)\s*=\s*'([a-z0-9_]+)'", re.M)
 _COLUMN = re.compile(r"<el-table-column\b[^>]*?\bprop=\"([A-Za-z0-9_.]+)\"", re.S)
 _DICT_TAG = re.compile(r"<dict-tag\b[^>]*?:type=\"DICT_TYPE\.([A-Z0-9_]+)\"[^>]*?:value=\"(?:scope\.)?row\.([A-Za-z0-9_]+)\"", re.S)
+_ANY_DICT_TAG = re.compile(r"<(?:dict-tag|DictTag)\b([^>]+?)/?>", re.S)
+_DICT_TAG_TYPE_ATTR = re.compile(r':type="DICT_TYPE\.([A-Z0-9_]+)"')
+_DICT_TAG_ROW_VALUE_ATTR = re.compile(r':value="(?:scope\.)?row\.([A-Za-z0-9_]+)"')
+_DICT_TAG_OBJ_VALUE_ATTR = re.compile(
+    r':value="(?:scope\.)?(?:row|detail|detailData|detailInfo|formData|data|record|info|item|[a-z][A-Za-z0-9]*Data)\.([A-Za-z0-9_]+)"'
+)
+_FORM_ITEM_BLOCK = re.compile(r'<el-form-item\b([^>]*?)>(.*?)</el-form-item>', re.S)
+_FORM_ITEM_PROP = re.compile(r'(?<![:\w-])prop="([A-Za-z][A-Za-z0-9_]*)"')
+_FORM_DICT_OPT = re.compile(r'get(?:Int|Str|Bool)?DictOptions\(\s*DICT_TYPE\.([A-Z0-9_]+)\s*\)')
+_SIBLING_DETAIL_OR_FORM = re.compile(r"(?:Form|Detail)$")
+_SIBLING_SUBTABLE_EXCLUDE = re.compile(r"(?:List|Table|Tab|Item|Line|Comment|Log|Record)(?:Form|Detail)?$")
 _ROUTE_PATH = re.compile(r"path:\s*'([^']+)'")
 _ACTIVE_MENU = re.compile(r"activeMenu:\s*'([^']+)'")
 #: A loader that populates the page's main list. Several modules name it for the
@@ -223,7 +234,7 @@ class UiSource:
             labels = _literal_column_labels(text)
             units = _shown_units(text)
             derived = _derived_columns(text)
-            dicts = {row: consts[name] for name, row in _DICT_TAG.findall(text) if name in consts}
+            dicts = _extract_dict_tag_bindings(text, consts)
             endpoint, fixed_params = _list_endpoint(src, text)
             query_choices, query_dicts = _query_choices(text, dictionary)
             if not endpoint:
@@ -241,8 +252,10 @@ class UiSource:
                             labels = _literal_column_labels(child_text)
                             units = _shown_units(child_text)
                             derived = _derived_columns(child_text)
-                            dicts = {row: consts[name] for name, row in _DICT_TAG.findall(child_text)
-                                     if name in consts} or dicts
+                            dicts = _extract_dict_tag_bindings(child_text, consts) or dicts
+            has_core = bool(columns or dicts or endpoint)
+            if has_core:
+                dicts = _merge_sibling_entity_dicts(path, dicts, consts, views_root)
             vocab = _extract_page_vocab(src, path, consts, known_dict_values, cache=vocab_cache)
             view = ListView(
                 columns=columns,
@@ -260,7 +273,6 @@ class UiSource:
                 page_dicts=vocab.page_dicts,
                 tab_labels=vocab.tab_labels,
             )
-            has_core = bool(columns or dicts or endpoint)
             return view, has_core
 
         for path in sorted((src / "views").rglob("*.vue")):
@@ -339,13 +351,78 @@ def _query_choices(text: str, dictionary: str):
     return tuple(choices.items()), tuple(dicts.items())
 
 
+def _extract_dict_tag_bindings(text: str, consts: dict[str, str], *, allow_object_value: bool = False) -> dict[str, str]:
+    """Extract unambiguous field -> dict_type bindings from `<dict-tag>` / `<DictTag>` in any attr order."""
+    found: dict[str, set[str]] = {}
+    val_re = _DICT_TAG_OBJ_VALUE_ATTR if allow_object_value else _DICT_TAG_ROW_VALUE_ATTR
+    for m in _ANY_DICT_TAG.finditer(text):
+        attrs = m.group(1)
+        tm = _DICT_TAG_TYPE_ATTR.search(attrs)
+        vm = val_re.search(attrs)
+        if not tm or not vm:
+            continue
+        dt = consts.get(tm.group(1), "")
+        if dt:
+            found.setdefault(vm.group(1), set()).add(dt)
+    return {field: next(iter(dts)) for field, dts in found.items() if len(dts) == 1}
+
+
+def _extract_form_item_dicts(text: str, consts: dict[str, str]) -> dict[str, str]:
+    """Extract unambiguous `<el-form-item prop="field">` -> `get*DictOptions(DICT_TYPE.X)` bindings."""
+    found: dict[str, set[str]] = {}
+    for attrs, body in _FORM_ITEM_BLOCK.findall(text):
+        pm = _FORM_ITEM_PROP.search(attrs)
+        if not pm:
+            continue
+        dts = {consts[c] for c in _FORM_DICT_OPT.findall(body) if c in consts}
+        if len(dts) == 1:
+            found.setdefault(pm.group(1), set()).update(dts)
+    return {field: next(iter(dts)) for field, dts in found.items() if len(dts) == 1}
+
+
+def _merge_sibling_entity_dicts(path: Path, base_dicts: dict[str, str], consts: dict[str, str], views_root: Path) -> dict[str, str]:
+    """Fill missing field dicts from same-directory Form/Detail views without touching unrelated sub-tables."""
+    siblings: list[Path] = []
+    for cand in sorted(path.parent.glob("*.vue")):
+        if cand == path:
+            continue
+        stem = cand.stem
+        if _SIBLING_DETAIL_OR_FORM.search(stem) and not _SIBLING_SUBTABLE_EXCLUDE.search(stem):
+            siblings.append(cand)
+    detail_idx = path.parent / "detail" / "index.vue"
+    if detail_idx.is_file():
+        siblings.append(detail_idx)
+    collected: dict[str, set[str]] = {}
+    for sib in siblings:
+        try:
+            resolved = sib.resolve()
+            if not resolved.is_relative_to(views_root):
+                continue
+            stxt = resolved.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for field, dt in _extract_dict_tag_bindings(stxt, consts, allow_object_value=True).items():
+            collected.setdefault(field, set()).add(dt)
+        for field, dt in _extract_form_item_dicts(stxt, consts).items():
+            collected.setdefault(field, set()).add(dt)
+    merged = dict(base_dicts)
+    for field, dts in collected.items():
+        if field not in merged and len(dts) == 1:
+            merged[field] = next(iter(dts))
+    return merged
+
+
 def _row_dictionaries(page: str, consts: dict) -> dict:
     found: dict[str, set[str]] = {}
     for attrs, body in _TABLE_COLUMN.findall(page):
         if _COLUMN_LABEL.search(attrs) is None:
             continue
-        for name, row in _DICT_TAG.findall(body or ""):
-            found.setdefault(row, set()).add(consts.get(name, ""))
+        for m in _ANY_DICT_TAG.finditer(body or ""):
+            t_attrs = m.group(1)
+            tm = _DICT_TAG_TYPE_ATTR.search(t_attrs)
+            vm = _DICT_TAG_ROW_VALUE_ATTR.search(t_attrs)
+            if tm and vm:
+                found.setdefault(vm.group(1), set()).add(consts.get(tm.group(1), ""))
     return {key: next(iter(names)) if len(names) == 1 else ""
             for key, names in found.items()}
 

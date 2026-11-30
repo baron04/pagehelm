@@ -37,14 +37,16 @@ GOAL_PACKAGES = {
     "erp-customer-maintenance": ("erp_customer_create", "erp_customer_update"),
     "erp-product-maintenance": ("erp_product_create", "erp_product_update", "erp_product_unit_create", "erp_product_unit_update"),
     "system-post-creation": ("system_post_create", "system_post_update"),
-    "system-dept-creation": ("system_dept_create", "system_dept_update"),
+    "system-dept-creation": ("system_dept_create", "system_dept_update", "system_user_update"),
     "convention-record-mutation": ("create_record", "update_record", "toggle_record_status", "assign_record_relations"),
     "system-notice-maintenance": ("system_notice_create", "system_notice_update"),
     "member-tag-creation": ("member_tag_create", "member_group_create", "member_user_update"),
     "product-brand-maintenance": (
         "product_brand_create",
         "product_brand_update",
+        "product_spu_update",
         "promotion_coupon_template_status",
+        "promotion_coupon_send",
         "promotion_seckill_activity_close",
         "product_comment_reply",
     ),
@@ -78,7 +80,7 @@ class SkillGoalCoverage(unittest.TestCase):
             for operation in skill.write_operations:
                 self.assertNotIn(operation, covered, "operation is mapped by two goals")
                 covered[operation] = skill.name
-        self.assertEqual(len(covered), 57)
+        self.assertEqual(len(covered), 60)
         self.assertEqual(set(covered), set(RECORD_OPERATIONS) | set(DOMAIN_OP_NAMES) | {
             "crm_customer_put_pool", "crm_customer_receive", "crm_customer_lock",
             "crm_customer_deal_status", "crm_follow_up_create",

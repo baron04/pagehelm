@@ -516,6 +516,8 @@ class ActorKnowledge:
                     stemmed = self._stem(part)
                     if stemmed and stemmed != part:
                         tag_phrases.append(stemmed)
+                if rel == "system/user/profile/get":
+                    tag_phrases.extend(("当前用户", "当前登录用户", "个人信息", "本人", "我自己", "个人中心"))
                 seen_tags = tuple(dict.fromkeys(p.lower() for p in tag_phrases if len(p) >= 2))
 
                 titles = list(ui_titles.get(path, ()))
