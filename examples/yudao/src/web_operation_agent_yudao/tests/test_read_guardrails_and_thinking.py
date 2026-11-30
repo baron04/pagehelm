@@ -219,6 +219,26 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         tables_cnt.add(path="hrm/post/page", params={}, rows=[{"id": 1}, {"id": 2}], total=2, complete=True)
         self.assertEqual(loop_cnt._finish_feedback(s_cnt, {"read_tables_used": True}, {"status": "done", "answer": "共有 2 条。"}), "")
 
+        # 4. Single-record detail read preserves list[dict] arrays (e.g. products/receivers) and emits nested SQL hints, while filtering secrets
+        detail = {
+            "id": 11,
+            "name": "活动A",
+            "password": "secret-val",
+            "products": [
+                {"skuId": 101, "seckillPrice": 199900, "stock": 8, "apiKey": "leaked-key"},
+                {"skuId": 102, "seckillPrice": 299900, "stock": 5},
+            ],
+        }
+        docs_det = {"paths": {"/admin-api/promotion/seckill-activity/get": {"get": {"parameters": [], "responses": {}}}}}
+        know_det = _make_knowledge(docs_det, lambda *_a, **_kw: (detail, None, None, True, 1))
+        del know_det._row
+        _loop_d, _pd, _sd, tables_det, _cd, _ed = _make_loop("查看秒杀活动详情", know=know_det, page_route="/mall/promotion/seckill")
+        txt_det = know_det.call_api("/admin-api/promotion/seckill-activity/get", {"id": 11}, row_sink=tables_det.add)
+        self.assertIn("json_extract(products, '$[0].seckillPrice')", txt_det)
+        self.assertIn("199900", txt_det)
+        self.assertNotIn("secret-val", txt_det)
+        self.assertNotIn("leaked-key", txt_det)
+
     def test_page_filter_conflict_guard(self):
         obs = PageObservation(
             1, 1, "http://app.test/erp/purchase/in", "Purchase In", [], [],
@@ -310,11 +330,11 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         loop_simple, _p_s, s_simple, _t_s, _c_s, _e_s = _make_loop("打开用户管理页面", page_route="/index")
         self.assertEqual(loop_simple._selective_thinking_step1_reason(s_simple, "打开用户管理页面", {}), "")
 
-        # Yudao-specific clean_flat fallback to page form is not treated as recoverable ST failure
+        # Yudao-specific compiled_write_fallback_to_form is not treated as recoverable ST failure
         self.assertFalse(
             loop_hub._is_recoverable_st_failure(
                 "create_record",
-                LoopToolResult("fallback", kind="write", state="refused", error_code="clean_flat_fallback_to_page_form"),
+                LoopToolResult("fallback", kind="write", state="refused", error_code="compiled_write_fallback_to_form"),
             )
         )
         self.assertTrue(

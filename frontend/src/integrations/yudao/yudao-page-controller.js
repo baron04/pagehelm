@@ -4,7 +4,7 @@ import {PageController as GenericPageController, getElementByIndex as controller
 import {findElSelectWrapperForClick, isElSubMenuContainer,
   shouldAvoidSelectInnerInput} from '../element-plus/select.js'
 import {annotateElRangeEndControls} from '../element-plus/date-picker.js'
-import {annotateElRequiredControls, readElControlLabel, readElMultiSelectTags, withElFormSwitches} from '../element-plus/form.js'
+import {annotateElRequiredControls, readElControlLabel, readElMultiSelectTags, withElFormSelects, withElFormSwitches} from '../element-plus/form.js'
 import {
   annotateElDialogTableSelectionControls,
 } from '../element-plus/table.js'
@@ -184,10 +184,12 @@ export class PageController extends GenericPageController {
           withTreeQueryControls(this.selectorMap,
             annotateElDialogTableSelectionControls(this.selectorMap,
               annotateElRequiredControls(this.selectorMap,
-                withElFormSwitches(this.selectorMap,
-                  annotateElRangeEndControls(this.selectorMap,
-                    withLineControls(this.selectorMap, this.simplifiedHTML, lineControls())),
-                  document)),
+                withElFormSelects(this.selectorMap,
+                  withElFormSwitches(this.selectorMap,
+                    annotateElRangeEndControls(this.selectorMap,
+                      withLineControls(this.selectorMap, this.simplifiedHTML, lineControls())),
+                    document),
+                  document, {findComponent: pageComponentForRoot})),
               document))), document, this.selectorMap),
         document,
       )

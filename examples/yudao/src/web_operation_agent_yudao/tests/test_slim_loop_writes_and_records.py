@@ -1364,7 +1364,7 @@ class Phase47Step1BaseTests(unittest.TestCase):
         loop.profile = NS(mutation_prefill=None)
         s = NS(
             step=1,
-            terminal_reason=None,
+            terminal_reason="",
             message=NS(text="新增招聘岗位"),
             obs=None,
             ledger=NS(append=lambda *a, **kw: None),
@@ -1390,7 +1390,8 @@ class Phase47Step1BaseTests(unittest.TestCase):
         self.assertIn("fill_fields", r2.feedback)
         self.assertIn("已暂停继续重试 compiled write", r3.feedback)
         self.assertEqual(r3.error_code, "compiled_write_fallback_to_form")
-        self.assertIsNone(s.terminal_reason)
+        self.assertEqual(s.terminal_reason, "")
+        self.assertEqual(turn["_compiled_write_failures"][("create_record", "hrm/recruit/post")], 2)
 
 
 if __name__ == "__main__":

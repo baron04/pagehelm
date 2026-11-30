@@ -120,6 +120,54 @@ export function withElFormSwitches(selectorMap, html, doc = document) {
   return appended.length ? (updated ? updated + '\n' + appended.join('\n') : appended.join('\n')) : updated
 }
 
+/** Expose visible `.el-form-item .el-select__wrapper` controls omitted from the interactive DOM snapshot (e.g. labelless filter selects). */
+export function withElFormSelects(selectorMap, html, doc = document, {findComponent} = {}) {
+  if (!doc || !selectorMap) return html
+  const texts = (html || '').split('\n')
+  const byRef = new Map()
+  for (const [index, node] of selectorMap) {
+    if (node?.ref) byRef.set(node.ref, index)
+  }
+  const hasIndexedNodeInside = (root) => {
+    if (!root) return false
+    if (byRef.has(root)) return true
+    for (const ref of byRef.keys()) {
+      if (ref instanceof Node && (root.contains(ref) || ref.contains?.(root))) return true
+    }
+    return false
+  }
+  const escAttr = (val) => String(val || '').replace(/"/g, '&quot;').replace(/[<>\r\n]/g, ' ').trim()
+  let top = Math.max(0, ...selectorMap.keys())
+  const appended = []
+  for (const wrapper of doc.querySelectorAll('.el-form-item .el-select__wrapper')) {
+    if (!isElVisible(wrapper) || wrapper.closest('.el-table')) continue
+    if (wrapper.classList.contains('is-disabled') || wrapper.getAttribute('aria-disabled') === 'true') continue
+    const item = wrapper.closest('.el-form-item')
+    if (!item || item.querySelectorAll('.el-select__wrapper').length !== 1) continue
+    const selectRoot = wrapper.closest('.el-select')
+    if (hasIndexedNodeInside(wrapper) || (selectRoot && hasIndexedNodeInside(selectRoot))) continue
+    const rawItemLabel = String(item.querySelector?.('.el-form-item__label')?.textContent || '')
+      .replace(/\s+/g, ' ').replace(/[：:]+$/, '').trim()
+    const rawLabel = rawItemLabel || String(readElFormItemFallbackLabel(item, wrapper, {findComponent, allowProp: false}) || '').trim()
+    if (!rawLabel || rawLabel.length > 80 || /[<>\r\n]/.test(rawLabel) || FORM_SECRET.test(rawLabel)) continue
+    const itemLabelEl = item.querySelector?.('.el-form-item__label')
+    if (itemLabelEl && byRef.has(itemLabelEl)) continue
+    const selectedEl = Array.from(wrapper.querySelectorAll('.el-select__selected-item'))
+      .find(el => !el.classList.contains('el-select__placeholder') && !el.classList.contains('is-transparent'))
+    const shownRaw = selectedEl?.textContent
+      || wrapper.querySelector('.el-select__placeholder')?.textContent
+      || rawLabel
+    const shown = String(shownRaw || '').replace(/\s+/g, ' ').replace(/[<>\r\n]/g, ' ').trim().slice(0, 80)
+    const escLabel = escAttr(rawLabel)
+    const index = ++top
+    selectorMap.set(index, {ref: wrapper, tagName: 'div', isInteractive: true, highlightIndex: index})
+    byRef.set(wrapper, index)
+    appended.push(`[${index}]<div role=combobox aria-haspopup=listbox aria-label="${escLabel}" title="${escLabel}">${shown} />`)
+  }
+  const updated = texts.join('\n')
+  return appended.length ? (updated ? updated + '\n' + appended.join('\n') : appended.join('\n')) : updated
+}
+
 /** Return whether an element is a live non-submit confirmation button in a picker, filter popover, or selection sub-dialog. */
 export function isElPickerConfirmButton(element) {
   if (!(element instanceof Element)) return false
@@ -206,8 +254,8 @@ function readElFormItemFallbackLabel(item, element, {findComponent, allowProp = 
   const matchesSingleControl = (ctrl) =>
     !element || ctrl === element || Boolean(element.contains?.(ctrl) || ctrl.contains?.(element))
   const visibleSelects = visibleInputs.length === 0
-    ? Array.from(item.querySelectorAll('.el-select,[role="combobox"]')).filter(node =>
-        isNodeVisible(node) && !node.parentElement?.closest?.('.el-select,[role="combobox"]'))
+    ? Array.from(item.querySelectorAll('.el-select,.el-select__wrapper,[role="combobox"]')).filter(node =>
+        isNodeVisible(node) && !node.parentElement?.closest?.('.el-select,.el-select__wrapper,[role="combobox"]'))
     : []
   if (visibleInputs.length === 1 && matchesSingleControl(visibleInputs[0])) {
     const hint = readElHintLabel(visibleInputs[0], findComponent)
@@ -278,7 +326,7 @@ export function readElControlLabel(element, {findComponent} = {}) {
     if (singleSwitch) return cleanItemLabel() || null
     return null
   }
-  if (element.matches?.('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea,.el-select,[role="combobox"]')
+  if (element.matches?.('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]),textarea,.el-select,.el-select__wrapper,[role="combobox"]')
       && !element.closest?.('.el-date-editor--daterange,.el-date-editor--datetimerange,.el-date-editor--monthrange')) {
     return readElFormItemFallbackLabel(item, element, {findComponent, allowProp: true, hasItemLabel: Boolean(cleanItemLabel())})
   }

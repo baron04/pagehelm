@@ -1993,7 +1993,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return ""
 
     def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
-        if getattr(result, "error_code", "") == "clean_flat_fallback_to_page_form":
+        if getattr(result, "error_code", "") == "compiled_write_fallback_to_form":
             return False
         return super()._is_recoverable_st_failure(name, result)
 
@@ -2994,7 +2994,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             and result.write_outcome is not None
             and not result.write_outcome.asked
             and result.write_outcome.state in ("reference", "refused")
-            and getattr(s, "terminal_reason", None) is None
+            and not getattr(s, "terminal_reason", "")
         ):
             fails = turn.setdefault("_compiled_write_failures", {})
             fails[compiled_fallback_key] = fails.get(compiled_fallback_key, 0) + 1

@@ -5,7 +5,7 @@ import {formControlLabel, registerControlLabelReader} from '../src/runtime/pageM
 import {describeBrowserState} from '../src/runtime/pageSnapshot'
 import {createRedactor} from '../src/runtime/redaction'
 // @ts-expect-error Element Plus integration helper is plain JS
-import {annotateElRequiredControls, isElPickerConfirmButton, readElControlLabel, readElFormModel, readElMultiSelectTags, restoreElFormModel, withElFormSwitches} from '../src/integrations/element-plus/form.js'
+import {annotateElRequiredControls, isElPickerConfirmButton, readElControlLabel, readElFormModel, readElMultiSelectTags, restoreElFormModel, withElFormSelects, withElFormSwitches} from '../src/integrations/element-plus/form.js'
 // @ts-expect-error Element Plus table helper is plain JS
 import {annotateElDialogTableSelectionControls} from '../src/integrations/element-plus/table.js'
 import {registerMultiSelectTagsReader} from '../src/runtime/pageModel'
@@ -687,5 +687,62 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     ]))
     const selectRoot = statusItem!.querySelector('.el-select') as HTMLElement
     expect(readElControlLabel(selectRoot)).toBe('流程状态')
+  })
+
+  it('2.6 indexes omitted visible .el-form-item .el-select__wrapper via withElFormSelects and skips disabled/table/secret/already-indexed selects', () => {
+    document.body.innerHTML = `
+      <form class="el-form el-form--inline">
+        <div class="el-form-item is-required" prop="status">
+          <div class="el-select">
+            <div class="el-select__wrapper" id="wrap-status">
+              <input id="in-status" role="combobox" aria-haspopup="listbox" />
+              <span class="el-select__placeholder is-transparent">请选择流程状态</span>
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item" prop="indexedAlready">
+          <label for="in-indexed">已索引</label>
+          <div class="el-select">
+            <div class="el-select__wrapper" id="wrap-indexed">
+              <input id="in-indexed" role="combobox" />
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item" prop="dis">
+          <div class="el-select">
+            <div class="el-select__wrapper is-disabled" id="wrap-dis">
+              <span class="el-select__placeholder is-transparent">禁用状态</span>
+            </div>
+          </div>
+        </div>
+        <div class="el-form-item" prop="tokenType">
+          <div class="el-select">
+            <div class="el-select__wrapper" id="wrap-secret">
+              <span class="el-select__placeholder is-transparent">请选择token</span>
+            </div>
+          </div>
+        </div>
+        <div class="el-table">
+          <table><tbody><tr><td>
+            <div class="el-form-item" prop="lineSel">
+              <div class="el-select"><div class="el-select__wrapper" id="wrap-line"><span class="el-select__placeholder is-transparent">请选择明细</span></div></div>
+            </div>
+          </td></tr></tbody></table>
+        </div>
+      </form>`
+    const box = {width: 180, height: 32, left: 0, top: 0, right: 180, bottom: 32, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('.el-form-item, .el-select, .el-select__wrapper')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box
+    }
+    const existingInput = document.getElementById('in-indexed') as HTMLElement
+    const selectorMap = new Map<number, {ref: Element; tagName: string; isInteractive: boolean; highlightIndex: number}>([
+      [5, {ref: existingInput, tagName: 'input', isInteractive: true, highlightIndex: 5}],
+    ])
+    const selectedHtml = withElFormSelects(selectorMap, '*[5]<input />', document)
+    const out = annotateElRequiredControls(selectorMap, selectedHtml)
+    expect(selectorMap.size).toBe(2)
+    expect(selectorMap.get(6)?.ref).toBe(document.getElementById('wrap-status'))
+    expect(out).toContain('[6]<div role=combobox aria-haspopup=listbox aria-label="流程状态" title="流程状态" aria-required="true">请选择流程状态 />')
+    expect(readElControlLabel(document.getElementById('wrap-status')!)).toBe('流程状态')
   })
 })

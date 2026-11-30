@@ -168,21 +168,25 @@ def _score(query: str, *fields) -> float:
     return score
 
 
-def _slim(value, deep: bool = False):
+def _slim(value, deep: bool = False, *, max_list_items: int = 20):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            if item in (None, "", [], {}):
+            if item in (None, "", [], {}) or (deep and isinstance(key, str) and _SENSITIVE_COL_KEY.search(key)):
                 continue
             if isinstance(item, (dict, list)):
                 if deep:
-                    out[key] = _slim(item) if isinstance(item, dict) else [_slim(x) for x in item[:20]]
+                    out[key] = (
+                        _slim(item, deep=True, max_list_items=max_list_items)
+                        if isinstance(item, dict)
+                        else [_slim(x, deep=True, max_list_items=max_list_items) for x in item[:max_list_items]]
+                    )
                 elif isinstance(item, list) and item and not isinstance(item[0], (dict, list)):
                     out[key] = item[:10]
                 continue
             out[key] = item[:80] if isinstance(item, str) else item
         return out
-    return value
+    return value[:80] if isinstance(value, str) else value
 
 
 def _amount(value) -> str:
@@ -976,14 +980,27 @@ class ActorKnowledge:
         if (isinstance(value, int) and not isinstance(value, bool) and _TIME_KEY.search(key)
                 and 10 ** 11 < value < 10 ** 13):
             return datetime.fromtimestamp(value / 1000, self._zone).strftime("%Y-%m-%d %H:%M:%S")
+        if isinstance(value, dict):
+            return {k: self._cell(k, v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._cell(key, x) for x in value]
         return value
 
-    def _row(self, row, fields=()):
+    def _row(self, row, fields=(), *, deep: bool = False, max_list_items: int = 20):
         if not isinstance(row, dict):
             return row
         if fields:
             row = {k: row[k] for k in dict.fromkeys(("id", *fields)) if k in row}
-        return {k: self._cell(k, v) for k, v in _slim(row).items()}
+        return {k: self._cell(k, v) for k, v in _slim(row, deep=deep, max_list_items=max_list_items).items()}
+
+    def _format_shown_row(self, row, fields=(), *, deep: bool = False, max_list_items: int = 20):
+        row_fn = self._row
+        if getattr(row_fn, "__func__", None) is ActorKnowledge._row:
+            return self._row(row, fields, deep=deep, max_list_items=max_list_items)
+        formatted = row_fn(row, fields)
+        if deep and isinstance(formatted, dict):
+            return {k: self._cell(k, v) for k, v in _slim(formatted, deep=True, max_list_items=max_list_items).items()}
+        return formatted
 
     def _read(self, path: str, **params):
         """One answer of the application's API as it may be told to a model."""
@@ -1438,10 +1455,22 @@ class ActorKnowledge:
                 observed = rows if rows is not None else ([] if data is None else [data])
                 effective_complete = whole if rows is not None else True
                 display_slice = observed if (effective_complete and len(observed) <= 30) else observed[:3]
+                use_deep = rows is None or len(display_slice) <= 10
+                list_cap = 20 if rows is None else 5
                 shown_rows = [
-                    self._row(r, () if expand_tiny_guessed else fields) if isinstance(r, dict) else r
+                    self._format_shown_row(
+                        r,
+                        () if expand_tiny_guessed else fields,
+                        deep=use_deep,
+                        max_list_items=list_cap,
+                    ) if isinstance(r, dict) else r
                     for r in display_slice
                 ]
+                if rows is not None and use_deep and len(json.dumps(shown_rows, ensure_ascii=False)) > 9000:
+                    shown_rows = [
+                        self._format_shown_row(r, () if expand_tiny_guessed else fields) if isinstance(r, dict) else r
+                        for r in display_slice
+                    ]
                 clock_notes: list = []
                 if rows is not None:
                     row_keys = tuple(dict.fromkeys(
@@ -1655,7 +1684,23 @@ class ActorKnowledge:
                     if not isinstance(r, dict):
                         continue
                     for col, val in r.items():
-                        if not isinstance(col, str) or _SENSITIVE_COL_KEY.search(col) or not isinstance(val, dict):
+                        if not isinstance(col, str) or _SENSITIVE_COL_KEY.search(col):
+                            continue
+                        if isinstance(val, list):
+                            first_obj = next((x for x in val if isinstance(x, dict)), None)
+                            if first_obj is not None:
+                                for sub_k in first_obj:
+                                    if not isinstance(sub_k, str) or _SENSITIVE_COL_KEY.search(sub_k):
+                                        continue
+                                    hint = f"{col}[].{sub_k} -> json_extract({col}, '$[0].{sub_k}') 或 json_each({col})"
+                                    if hint not in nested_hints:
+                                        nested_hints.append(hint)
+                                    if len(nested_hints) >= 6:
+                                        break
+                            if len(nested_hints) >= 6:
+                                break
+                            continue
+                        if not isinstance(val, dict):
                             continue
                         for sub_k, sub_v in val.items():
                             if not isinstance(sub_k, str) or _SENSITIVE_COL_KEY.search(sub_k):
