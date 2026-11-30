@@ -186,8 +186,10 @@ def _reply(*calls: dict) -> dict:
 class _ScriptedChat:
     def __init__(self, replies):
         self._replies = list(replies)
+        self.offered_tools: list[list[str]] = []
 
     def complete_cancellable(self, messages, tools, run_id, **kwargs):
+        self.offered_tools.append([t["function"]["name"] for t in (tools or ())])
         item = self._replies.pop(0)
         if isinstance(item, BaseException):
             raise item
@@ -527,10 +529,167 @@ class CoreCheckEmissionTests(unittest.TestCase):
                 handler=lambda *_: LoopToolResult("clicked", kind="page"),
             )
             answer = ex.run()
+            self.assertEqual(ex.state.chat.offered_tools[-1], ["finish"])
             self.assertEqual(answer, "同一步重复了几次都没有效果，本次没有完成。")
             self._assert_checks(
                 ex,
                 [{"check": "same_step_stalled", "outcome": "blocked", "attempt": 4, "answer_preserved": False}],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            step = _call("click", index=1)
+            ex = _CheckExecutor(
+                Path(tmp),
+                [
+                    _reply(step),
+                    _reply(step),
+                    _reply(step),
+                    _reply(step),
+                    _reply(_call("finish", status="cannot", answer="已核实库存 12 件；页面按钮连续点击无变化，未能切换视图。")),
+                ],
+                handler=lambda *_: LoopToolResult("clicked", kind="page"),
+            )
+            ex._tools = lambda turn: [
+                {"type": "function", "function": {"name": "click", "parameters": {"type": "object"}}},
+                FINISH_TOOL,
+            ]
+            answer = ex.run()
+            self.assertEqual(ex.state.chat.offered_tools[:4], [["click", "finish"]] * 4)
+            self.assertEqual(ex.state.chat.offered_tools[4], ["finish"])
+            self.assertEqual(answer, "已核实库存 12 件；页面按钮连续点击无变化，未能切换视图。")
+            self._assert_checks(ex, [])
+
+        # Non-finish tool (even an unrepeated one) on the stalled summary turn must block without executing.
+        with tempfile.TemporaryDirectory() as tmp:
+            step = _call("click", index=1)
+            called = []
+            ex = _CheckExecutor(
+                Path(tmp),
+                [_reply(step), _reply(step), _reply(step), _reply(step), _reply(_call("observe"))],
+                handler=lambda _ex, name, _a: called.append(name) or LoopToolResult("ok", kind="page"),
+            )
+            answer = ex.run()
+            self.assertEqual(called, ["click"])
+            self.assertEqual(answer, "同一步重复了几次都没有效果，本次没有完成。")
+            self._assert_checks(
+                ex,
+                [{"check": "same_step_stalled", "outcome": "blocked", "attempt": 4, "answer_preserved": False}],
+            )
+
+    def test_repeated_goto_navigation_cycle_forces_finish_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            goto_step = _call("goto", path="/mall/trade/after-sale")
+            c1 = _call("click", index=55)
+            c2 = _call("click", index=70)
+            replies = [
+                _reply(goto_step),
+                _reply(c1),
+                _reply(c2),
+                _reply(goto_step),
+                _reply(c1),
+                _reply(c2),
+                _reply(goto_step),
+                _reply(c1),
+                _reply(c2),
+                _reply(goto_step),
+                _reply(_call("finish", status="cannot", answer="已通过接口查到售后单号，但页面反复跳转详情未果。")),
+            ]
+            executed = []
+
+            def _run(_ex, name, arguments):
+                executed.append(name)
+                ep = _ex.state.obs.epoch + 1
+                _ex.state.obs = PageObservation(
+                    1,
+                    ep,
+                    "https://synthetic.test/mall/trade/after-sale",
+                    "List",
+                    [],
+                    [ElementRef("e1", "button", f"Btn-{ep}", "button", ep)],
+                    content=f"List-{ep}",
+                    render_state="ready",
+                    page_route="/mall/trade/after-sale",
+                )
+                return LoopToolResult("ok", kind="page")
+
+            ex = _CheckExecutor(Path(tmp), replies, handler=_run)
+            ex.model_steps = 40
+            ex._tools = lambda turn: [
+                {"type": "function", "function": {"name": "goto", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "click", "parameters": {"type": "object"}}},
+                FINISH_TOOL,
+            ]
+            answer = ex.run()
+            self.assertEqual(answer, "已通过接口查到售后单号，但页面反复跳转详情未果。")
+            self.assertEqual(executed.count("goto"), 3)
+            self.assertEqual(ex.state.chat.offered_tools[-1], ["finish"])
+            self._assert_checks(ex, [])
+
+        # Distinct hash routes (#/...) and query parameters (?id=1..4) must not be conflated.
+        from web_operation_agent.execution.model_loop import _goto_cycle_route
+        hash_routes = {_goto_cycle_route("goto", {"url": f"https://app.test/#/{p}"}) for p in ("a", "b", "c", "d")}
+        self.assertEqual(hash_routes, {"/a", "/b", "/c", "/d"})
+        detail_routes = {_goto_cycle_route("goto", {"path": f"/detail?id={i}"}) for i in range(1, 5)}
+        self.assertEqual(len(detail_routes), 4)
+
+        # A multi-call batch hitting the 4th goto skips trailing calls, and one finish feedback bounce
+        # on the stalled summary turn still succeeds without triggering same_step_stalled.
+        with tempfile.TemporaryDirectory() as tmp:
+            goto_step = _call("goto", path="/mall/trade/after-sale")
+            c1 = _call("click", index=55)
+            replies = [
+                _reply(goto_step),
+                _reply(c1),
+                _reply(goto_step),
+                _reply(c1),
+                _reply(goto_step),
+                _reply(c1),
+                {"tool_calls": [goto_step, c1]},
+                _reply(_call("finish", status="done", answer="done draft")),
+                _reply(_call("finish", status="cannot", answer="页面反复跳转未果，已通过接口确认。")),
+            ]
+            executed = []
+            bounces = [0]
+
+            def _run_batch(_ex, name, arguments):
+                executed.append(name)
+                ep = _ex.state.obs.epoch + 1
+                _ex.state.obs = PageObservation(
+                    1,
+                    ep,
+                    "https://synthetic.test/mall/trade/after-sale",
+                    "List",
+                    [],
+                    [ElementRef("e1", "button", f"Btn-{ep}", "button", ep)],
+                    content=f"List-{ep}",
+                    render_state="ready",
+                    page_route="/mall/trade/after-sale",
+                )
+                return LoopToolResult("ok", kind="page")
+
+            ex = _CheckExecutor(Path(tmp), replies, handler=_run_batch)
+            ex.model_steps = 40
+            ex._tools = lambda turn: [
+                {"type": "function", "function": {"name": "goto", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "click", "parameters": {"type": "object"}}},
+                FINISH_TOOL,
+            ]
+
+            def _bounce(_s, _turn, finish_args):
+                if finish_args.get("status") == "done" and bounces[0] == 0:
+                    bounces[0] += 1
+                    return "请改为 cannot 如实说明未完成部分。"
+                return ""
+
+            ex._finish_feedback = _bounce
+            answer = ex.run()
+            self.assertEqual(answer, "页面反复跳转未果，已通过接口确认。")
+            self.assertEqual(executed.count("goto"), 3)
+            self.assertEqual(executed.count("click"), 3)
+            self.assertEqual(ex.state.chat.offered_tools[-1], ["finish"])
+            self._assert_checks(
+                ex,
+                [{"check": "model_delivery_rejected", "outcome": "returned", "attempt": 1, "answer_preserved": False}],
             )
 
     def test_model_answer_not_delivered_returned_and_blocked(self):

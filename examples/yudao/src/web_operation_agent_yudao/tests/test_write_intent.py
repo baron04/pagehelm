@@ -46,8 +46,58 @@ class WriteIntentTests(unittest.TestCase):
             "按新增日期排序": "neutral",
             "这些已审核订单里还没入库的多少": "neutral",
             "已经审批的申请有多少": "neutral",
+            "帮我查下2026年10月待审核和已审核的记账凭证共有多少张，借方发生额合计多少？": "neutral",
+            "查一下未审核和已关闭的采购单数量": "neutral",
+            "统计待审批和免审核的报销单金额": "neutral",
+            "待提交的费用报销单有几张？": "neutral",
+            "查一下2026年10月审核通过的记账凭证有哪些，审核人是谁？": "neutral",
+            "查询审批通过、审批拒绝和审批中的报销单各有几条？": "neutral",
+            "查一下提交人为张三的已提交和未提交报销单数量": "neutral",
+            "查询所有已分配和未分配的线索各有多少条": "neutral",
+            "统计已领取的优惠券和未领取的优惠券数量": "neutral",
+            "查一下已删除或已关闭的合同有哪些？": "neutral",
+            "查一下停用原因和关闭时间是什么": "neutral",
+            "列出所有审核不通过或已驳回的入库单": "neutral",
+            "查询2026年10月待审批的请假单，审批流节点是什么": "neutral",
+            "统计一下CRM合同里，审批状态为审核通过的合同数量。": "neutral",
             "创建一个用户": "save",
             "审核这些订单": "save",
+            "把该账号关闭": "save",
+            "把订单1001审批通过": "save",
+            "能帮我把订单1001审批通过吗？": "save",
+            "删除客户星河": "save",
+            "分配线索给张三": "save",
+            "领取公海客户星河": "save",
+            "帮我提交这张报销单": "save",
+            "把这份合同存为草稿，我来提交": "draft",
+            "把这张草稿维修单的备注改成需加急处理": "save",
+            "新增一条办公用品领用申请存为草稿：2026年10月26日领用，明细中性签字笔5件": "save",
+            "这几张单平均每张含税多少钱，一共多少件，里面有几张还没审核": "neutral",
+            "查一下“配件采购优惠券八月”这张优惠券的领取方式、优惠类型和剩余可领数量": "neutral",
+            "查一下本月创建的可以直接领取的优惠券模板有哪些": "neutral",
+            "统计近30天内审批通过的“客户合同审核”已办任务一共有多少条": "neutral",
+            "查一下今年添加的供应商有哪些": "neutral",
+            "这几张单里面有几个还没关闭": "neutral",
+            "合同已经提交了吗": "neutral",
+            "查一下状态为“草稿”的合同": "neutral",
+            "统计“把关”环节审批通过一共多少条": "neutral",
+            "帮我查一下哪些订单审批通过了": "neutral",
+            "统计将近30天审批通过一共多少条": "neutral",
+            "新增一个叫“客户合同审核”的岗位": "save",
+            "审核一下「客户合同审核」这条待办": "save",
+            "把“审核通过”的记录删除": "save",
+            "把『审核通过』的记录分配给张三": "save",
+            '把"审核通过"的记录关闭': "save",
+            "把备注改成“审核通过”": "save",
+            "把 John's 的邮箱改成 a@b.com，还有 Mary's": "save",
+            "把状态为“草稿”的记录提交": "save",
+            "在客户编辑表单里把备注改成“保存”": "draft",
+            "添加人员张三": "save",
+            "新增记录": "save",
+            "帮我删除记录": "save",
+            "分配人员张三": "save",
+            "帮我领取这条线索": "save",
+            "帮我删除这条记录": "save",
         }
         for request, expected in examples.items():
             with self.subTest(request=request):
@@ -92,7 +142,17 @@ class WriteIntentTests(unittest.TestCase):
             "在用户列表筛选财务部门，再统计人数": True,
         }
         for request, expected in cases.items():
-            with self.subTest(request=request), patch.object(parent, "_tools", return_value=[]):
+            with self.subTest(request=request, verify=False), patch.object(parent, "_tools", return_value=[]):
+                executor.verify = False
+                executor.turn_context = SlimTurnContext(
+                    current_request=request,
+                    write_intent=classify_write_intent(request),
+                )
+                turn = {"writes": None, "query_answers": {"read_1": object()}}
+                executor._tools(turn)
+                self.assertFalse(bool(turn.get("review_completion")))
+            with self.subTest(request=request, verify=True), patch.object(parent, "_tools", return_value=[]):
+                executor.verify = True
                 executor.turn_context = SlimTurnContext(
                     current_request=request,
                     write_intent=classify_write_intent(request),

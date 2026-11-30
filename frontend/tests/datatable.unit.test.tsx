@@ -3,7 +3,7 @@ import {createRoot, type Root} from 'react-dom/client'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {DEFAULT_CONFIGURATION} from '../src/contract/panel'
 import {Answer} from '../src/components/Answer'
-import {DataTable, parseNumericCell} from '../src/components/DataTable'
+import {DataTable, parseNumericCell, structuredTableToBlock} from '../src/components/DataTable'
 import {parseMarkdown} from '../src/markdown/parse'
 import {plainText} from '../src/markdown/plain'
 
@@ -62,9 +62,12 @@ describe('DataTable & Answer (UX-01)', () => {
 
   it('paginates > 10 rows at fixed 10 per page with numeric page buttons', () => {
     const md = makeTableMarkdown(30)
+    const blocks = parseMarkdown(md)
+    const block = blocks[0]!
+    if (block.type !== 'table') throw new Error('expected table')
     act(() => {
-      root.render(createElement(Answer, {
-        text: md, authored: 'server', live: false, labels, allowedOrigins: [],
+      root.render(createElement(DataTable, {
+        block, labels, allow: () => false,
       }))
     })
     expect(host.querySelectorAll('tbody tr')).toHaveLength(10)
@@ -153,8 +156,8 @@ describe('DataTable & Answer (UX-01)', () => {
       .toEqual(['B-item', 'A-item', 'C-item'])
   })
 
-  it('keeps paginated tables (> 10 rows) free of search/export toolbars and keeps plainText intact', () => {
-    const md = makeTableMarkdown(12)
+  it('keeps paginated tables (> 20 rows in Answer) free of search/export toolbars and keeps plainText intact', () => {
+    const md = makeTableMarkdown(22)
     act(() => {
       root.render(createElement(Answer, {
         text: md, authored: 'server', live: false, labels, allowedOrigins: [],
@@ -164,7 +167,7 @@ describe('DataTable & Answer (UX-01)', () => {
     expect(host.querySelector('.woa-datatable__toolbar')).toBeNull()
     expect(host.querySelector('.woa-datatable__filter')).toBeNull()
     expect(host.querySelector('.woa-datatable__actions')).toBeNull()
-    expect(host.querySelector('.woa-datatable__count')?.textContent).toBe('共 12 条')
+    expect(host.querySelector('.woa-datatable__count')?.textContent).toBe('共 22 条')
     const firstRowCells = host.querySelectorAll('tbody tr:first-child td')
     expect(firstRowCells[0]?.getAttribute('data-wrap')).toBe('nowrap')
     expect(firstRowCells[1]?.getAttribute('data-wrap')).toBe('wrap')
@@ -185,5 +188,64 @@ describe('DataTable & Answer (UX-01)', () => {
     expect(links).toHaveLength(1)
     expect(links[0]?.getAttribute('href')).toBe('http://localhost/orders/1')
     expect(host.querySelector('.woa-md__inert')?.textContent).toBe('危险')
+  })
+
+  it('uses pageSize=20 for inline Answer markdown tables and preserves DataTable pageSize override', () => {
+    const md11 = makeTableMarkdown(11)
+    act(() => {
+      root.render(createElement(Answer, {
+        text: md11, authored: 'server', live: false, labels, allowedOrigins: [],
+      }))
+    })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(11)
+    expect(host.querySelector('.woa-datatable__pager')).toBeNull()
+
+    const md21 = makeTableMarkdown(21)
+    act(() => {
+      root.render(createElement(Answer, {
+        text: md21, authored: 'server', live: false, labels, allowedOrigins: [],
+      }))
+    })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(20)
+    expect(host.querySelector('.woa-datatable__count')?.textContent).toBe('共 21 条')
+    const pageButtons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('.woa-datatable__pagebtn:not(.woa-datatable__pagebtn--nav)'),
+    )
+    expect(pageButtons.map(btn => btn.textContent)).toEqual(['1', '2'])
+
+    const buildBlock = (count: number) => structuredTableToBlock({
+      columns: ['名称', '数值'],
+      rows: Array.from({length: count}, (_, i) => [`项目${i + 1}`, String(i + 1)]),
+      total_rows: count,
+    })
+
+    act(() => {
+      root.render(createElement(DataTable, {
+        block: buildBlock(11), labels, allow: () => false, pageSize: 20,
+      }))
+    })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(11)
+    expect(host.querySelector('.woa-datatable__pager')).toBeNull()
+
+    act(() => {
+      root.render(createElement(DataTable, {
+        block: buildBlock(21), labels, allow: () => false, pageSize: 20,
+      }))
+    })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(20)
+    const directPageBtns = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('.woa-datatable__pagebtn:not(.woa-datatable__pagebtn--nav)'),
+    )
+    expect(directPageBtns.map(btn => btn.textContent)).toEqual(['1', '2'])
+    act(() => { directPageBtns[1]!.click() })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
+
+    act(() => {
+      root.render(createElement(DataTable, {
+        block: buildBlock(12), labels, allow: () => false, pageSize: 0,
+      }))
+    })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(10)
+    expect(host.querySelector('.woa-datatable__count')?.textContent).toBe('共 12 条')
   })
 })

@@ -214,21 +214,21 @@ describe('ARC-06 structured tables inside Outcome', () => {
   })
 
   it('renders StructuredTable via DataTable inside .woa-result with title, pagination, and sort', () => {
-    const rows = Array.from({length: 15}, (_, index) => [
+    const rows = Array.from({length: 25}, (_, index) => [
       `[C-${String(index + 1).padStart(3, '0')}](http://localhost/customers/${index + 1})`,
       index === 0 ? '[外链](https://evil.example/x)' : `客户 ${index + 1}`,
-      String((15 - index) * 100),
+      String((25 - index) * 100),
     ])
     const snap = makeSnapshot({
       entries: [
-        makeEntry('e1', 'goal', '列出前 15 位客户'),
-        makeEntry('e2', 'result', '共找到 15 位客户。', {
+        makeEntry('e1', 'goal', '列出前 25 位客户'),
+        makeEntry('e2', 'result', '共找到 25 位客户。', {
           panel_state: 'success',
           table: {
             title: '客户列表',
             columns: ['编号', '名称', '金额'],
             rows,
-            total_rows: 15,
+            total_rows: 25,
           },
         }),
       ],
@@ -245,7 +245,7 @@ describe('ARC-06 structured tables inside Outcome', () => {
     expect(result).not.toBeNull()
     expect(result.querySelector('.woa-result__table-title')?.textContent).toBe('客户列表')
     expect(result.querySelector('.woa-datatable')).not.toBeNull()
-    expect(result.querySelectorAll('tbody tr')).toHaveLength(10)
+    expect(result.querySelectorAll('tbody tr')).toHaveLength(20)
     expect(result.querySelector('.woa-datatable__size')).toBeNull()
     expect(result.querySelector('select')).toBeNull()
 
@@ -272,6 +272,38 @@ describe('ARC-06 structured tables inside Outcome', () => {
     expect(result.querySelector('.woa-datatable__toolbar')).toBeNull()
     expect(result.querySelector('.woa-datatable__filter')).toBeNull()
     expect(result.querySelector('.woa-datatable__actions')).toBeNull()
+  })
+
+  it('renders 11-20 row StructuredTable without pagination inside .woa-result', () => {
+    const rows = Array.from({length: 15}, (_, index) => [
+      `C-${String(index + 1).padStart(3, '0')}`,
+      `客户 ${index + 1}`,
+    ])
+    const snap = makeSnapshot({
+      entries: [
+        makeEntry('e1', 'goal', '列出 15 位客户'),
+        makeEntry('e2', 'result', '共找到 15 位客户。', {
+          panel_state: 'success',
+          table: {
+            title: '客户列表',
+            columns: ['编号', '名称'],
+            rows,
+            total_rows: 15,
+          },
+        }),
+      ],
+    })
+
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: snap, labels, limits, allowedOrigins: ['http://localhost'],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+
+    const result = host.querySelector('.woa-result')!
+    expect(result.querySelectorAll('tbody tr')).toHaveLength(15)
+    expect(result.querySelector('.woa-datatable__pager')).toBeNull()
   })
 
   it('renders StructuredTable cleanly without title and even when result text is empty', () => {

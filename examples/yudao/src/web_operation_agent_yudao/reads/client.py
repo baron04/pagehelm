@@ -202,7 +202,9 @@ class YudaoClient:
             except (OSError, ValueError, urllib.error.URLError) as exc:
                 raise BusinessMutationIndeterminate("native dispatch returned no safe outcome", phase="dispatch") from exc
             if not isinstance(payload, dict) or payload.get("code") != 0:
-                if isinstance(payload, dict) and payload.get("code") in (401, 403):
+                # 1020007001 is Yudao CRM_PERMISSION_DENIED, thrown only at pre-mutation
+                # permission gates (@Before CrmPermissionAspect, GET, and transfer step 1).
+                if isinstance(payload, dict) and payload.get("code") in (401, 403, 1020007001):
                     transport.rejected()
                     raise BusinessToolPermissionError("the application denied this write")
                 code = payload.get("code") if isinstance(payload, dict) else None

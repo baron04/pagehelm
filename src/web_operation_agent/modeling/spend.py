@@ -532,7 +532,12 @@ class SpendMeter:
         # it is worth its own column: on a reasoning model most of a planning call can be
         # thought rather than answer, and the source arm makes an extra planning call the
         # control arm does not. Absent from providers that do not report it.
-        r = token_count(completion_details.get("reasoning_tokens"), "reasoning_tokens")
+        raw_reasoning = (
+            completion_details["reasoning_tokens"]
+            if "reasoning_tokens" in completion_details
+            else usage.get("reasoning_tokens")
+        )
+        r = token_count(raw_reasoning, "reasoning_tokens")
         if c > i or r > o:
             raise ValueError("provider usage detail exceeds its containing token count")
         call_cost = self.cost_of(i, o, c)

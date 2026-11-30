@@ -26,6 +26,7 @@ import {
   hasVisibleElError,
   hasVisibleElLoading,
   installElOverlayOffset,
+  isElPickerConfirmButton,
   readElFormFacets,
   readElFormModel,
   readElPaginationControl,
@@ -47,6 +48,7 @@ import {
   readElTableRowToggle,
 } from '../element-plus/table.js'
 import {
+  collectLiveVNodes,
   findOwnedElComponent,
   isElVisible,
   isLiveComponent,
@@ -59,7 +61,7 @@ const carriedLayers = new WeakMap()
 const recordDetailRoute = route => /^\/(crm\/(?:customer|contract|business|contact|clue|product)|hrm\/employee)\/detail\/([0-9]+)$/.exec(route)
 const genericDetailRoute = route => /^\/([a-z0-9-]+(?:\/[a-z0-9-]+)*)\/detail\/([0-9]+)$/i.exec(route)
 const SIMPLE_LOOKUP_PATH = /(?:\/|-)(?:simple-list|list-all-simple|simple)$/i
-const PERMISSION_TOAST_TEXT = /^(?:没有该操作权限|无权限|权限不足)[!！。.\s]*$/
+const PERMISSION_TOAST_TEXT = /^(?:没有该操作权限|无权限|权限不足|请求出错[，,]?\s*请稍候重试\s*403)[!！。.\s]*$/
 const FORM_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,119}$/
 
 function carriedLayerBlocks(doc) {
@@ -266,7 +268,7 @@ function rendersList(list, data, totals) {
 }
 
 export function createPageFacts({view = window, doc = document} = {}) {
-  let route = '', locationKey = '', generation = 0, record = null, appliedLedger = null, listSerial = 0, disposed = false
+  let route = '', locationKey = '', generation = 0, record = null, appliedLedger = null, listSerial = 0, lastAuxForbiddenAt = 0, disposed = false
   const reads = new Map(), formReads = new Map()
   // The latest list request per endpoint. A list is the page's own query only while a
   // visible table of the page renders its rows (pageList): a cached page refreshing its
@@ -364,6 +366,7 @@ export function createPageFacts({view = window, doc = document} = {}) {
         && (status === 403 || (status >= 200 && status < 300 && body?.code === 403))
       latest.auxForbidden = Boolean(!ok && isRbacForbidden
         && (SIMPLE_LOOKUP_PATH.test(url.pathname) || (genericDetail && (!detail || !scoped))))
+      if (latest.auxForbidden) lastAuxForbiddenAt = Date.now()
       if (ledger && ok && query && Array.isArray(body?.data)) appliedLedger = query
       const records = Array.isArray(body?.data?.list) ? body.data.list : Array.isArray(body?.data) ? body.data : null
       if (list && lists.get(url.pathname) === list && ok && records) {
@@ -422,10 +425,13 @@ export function createPageFacts({view = window, doc = document} = {}) {
     const panel = selected[0]?.getAttribute('aria-controls') || ''
     const relevant = Array.from(reads.values()).filter(s => s.panel === '*' || !s.panel || s.panel === panel)
     const canExemptAux = primaryReady()
-    if (relevant.some(s => s.conflicts || (s.failed && !(canExemptAux && s.auxForbidden)))) return true
-    const hasAuxFailure = canExemptAux && relevant.some(s => s.failed && s.auxForbidden)
+    const hasPending = relevant.some(s => s.pending)
+    if (relevant.some(s => s.conflicts || (s.failed && !(s.auxForbidden && (canExemptAux || hasPending))))) return true
+    const hasAuxFailure = ((canExemptAux || hasPending) && relevant.some(s => s.failed && s.auxForbidden))
+      || (lastAuxForbiddenAt > 0 && Date.now() - lastAuxForbiddenAt < 4000)
     if (hasBlockingElError(hasAuxFailure)) return true
-    if (relevant.some(s => s.pending)) return 'pending'
+    if (hasPending) return 'pending'
+    if (!canExemptAux && relevant.some(s => s.failed && s.auxForbidden)) return true
     const loading = hasVisibleElLoading(doc)
     if (!recordDetailRoute(route)) return loading ? 'pending' : false
     const titles = Array.from(doc.querySelectorAll('.text-xl.font-bold')).filter(isElVisible)
@@ -530,7 +536,8 @@ export function createPageFacts({view = window, doc = document} = {}) {
       const main = sections[0].el
       const render = [instance.subTree], rendered = new Set()
       // A list showing fifty or a hundred rows renders tens of thousands of nodes; at
-      // 8192 such a page could never prove it had arrived.
+      // 8192 such a page could never prove it had arrived. Prune ElOption leaf subtrees
+      // so option-heavy forms do not exhaust the bound.
       const renderLimit = 65536
       let content = false
       // Bound element wrappers and child components together; truncation must
@@ -542,7 +549,10 @@ export function createPageFacts({view = window, doc = document} = {}) {
         if (node.suspense?.pendingBranch || node.component &&
             (!isLiveComponent(node.component) || errorComponent(node.component))) return undefined
         if (node.el?.nodeType === 1 && node.el.isConnected && main.contains(node.el) && isElVisible(node.el)) content = true
-        if (node.component) render.push(node.component.subTree)
+        if (node.component) {
+          const compName = node.component.type?.name || node.component.type?.__name
+          if (compName !== 'ElOption' && compName !== 'ElOptionGroup') render.push(node.component.subTree)
+        }
         if (Array.isArray(node.children)) {
           if (node.children.length + render.length > renderLimit) return undefined
           render.push(...node.children)
@@ -820,7 +830,7 @@ function currentPageComponent() {
 }
 
 /** Bind a real Element Plus component root to the active page's mounted VNode tree. */
-function pageComponentForRoot(root, name, allowDialog = false) {
+export function pageComponentForRoot(root, name, allowDialog = false) {
   const owner = currentPageComponent()
   if (!owner) return undefined
   let ancestor = owner.parent, appView
@@ -833,6 +843,34 @@ function pageComponentForRoot(root, name, allowDialog = false) {
   if (sections.length !== 1 || !sections[0].el.contains(root)
       && !(allowDialog && root.closest('[role="dialog"],dialog,.el-popover'))) return undefined
   return findOwnedElComponent({owner, root, componentName: name, allowDialog})
+}
+
+/** Find the deepest live mounted Vue component whose subtree contains `element` and matches `predicate`. */
+export function findMountedComponentContaining(element, predicate) {
+  if (!element || typeof predicate !== 'function') return undefined
+  const form = element.closest?.('form.el-form')
+  const bound = form ? pageComponentForRoot(form, 'ElForm', true) : undefined
+  const rootInstance = bound?.instance || currentPageComponent()
+  if (!rootInstance) return undefined
+  const matches = []
+  for (const node of collectLiveVNodes(rootInstance)) {
+    const comp = node.component
+    if (!comp || !isLiveComponent(comp)) continue
+    const el = comp.subTree?.el
+    if (el instanceof Element && el.contains(element) && predicate(comp)) {
+      matches.push(comp)
+    }
+  }
+  if (!matches.length) return undefined
+  let deepest = matches[0]
+  for (const comp of matches.slice(1)) {
+    const el = comp.subTree?.el
+    const deepestEl = deepest.subTree?.el
+    if (el && deepestEl && deepestEl !== el && deepestEl.contains(el)) {
+      deepest = comp
+    }
+  }
+  return deepest
 }
 
 /** The native editor's rendered action and actual model must agree. This is a
@@ -895,10 +933,69 @@ export function readElementRowRecord(element) {
   }
 }
 
+/** Whether `dialog` is a non-permission record picker dialog (has picker_confirm + non-form table). */
+function isPickerDialog(dialog) {
+  if (!(dialog instanceof HTMLElement)) return false
+  const title = String(dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '')
+    .replace(/\s+/g, ' ').trim()
+  if (/分配|授权|权限|绑定/.test(title)) return false
+  const hasPickerConfirm = Array.from(dialog.querySelectorAll('button'))
+    .some(btn => btn.closest('[role="dialog"],dialog') === dialog && isElPickerConfirmButton(btn))
+  if (!hasPickerConfirm) return false
+  return Array.from(dialog.querySelectorAll('.el-table')).some(tbl => {
+    if (tbl.closest('[role="dialog"],dialog') !== dialog) return false
+    const outerForm = tbl.closest('.el-form')
+    return !outerForm || !dialog.contains(outerForm)
+  })
+}
+
 /** Local binding facts only; application effect review still owns action authority. */
 export function readElementPageControl(element) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return undefined
-  if (element.closest('[role="dialog"],dialog')) return nativeFormContext(element)
+  const dialog = element.closest('[role="dialog"],dialog')
+  if (dialog) {
+    if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}
+    const picker = isPickerDialog(dialog)
+    if (picker) {
+      const pickerRow = element.closest?.('.el-checkbox, .el-radio')
+      if (pickerRow && !pickerRow.classList.contains('is-disabled') && pickerRow.getAttribute('aria-disabled') !== 'true') {
+        const table = pickerRow.closest('.el-table')
+        const tr = pickerRow.closest('.el-table__body-wrapper tbody > tr')
+        const tableForm = table?.closest('.el-form')
+        if (table && tr && tr.closest('.el-table') === table && (!tableForm || !dialog.contains(tableForm))) {
+          return {kind: 'picker_row'}
+        }
+      }
+      const dialogForm = element.closest('form')
+      if (dialogForm && dialogForm.closest('[role="dialog"],dialog') === dialog) {
+        const binding = pageComponentForRoot(dialogForm, 'ElForm', true)
+        const model = binding?.instance?.props?.model
+        const hasPagingModel = Boolean(
+          model && typeof model === 'object' && !Array.isArray(model)
+          && Number.isSafeInteger(model.pageNo) && model.pageNo >= 1
+          && Number.isSafeInteger(model.pageSize) && model.pageSize >= 1
+        )
+        const isInlineFilter = dialogForm.classList.contains('el-form--inline')
+          && (!model || model.id === undefined || model.id === null || model.id === '')
+        if (hasPagingModel || isInlineFilter) {
+          const itemRoot = element.closest('.el-form-item')
+          const item = itemRoot && pageComponentForRoot(itemRoot, 'ElFormItem', true)
+          const field = item?.instance?.props?.prop
+          const value = typeof field === 'string' && model && typeof model === 'object' ? model[field] : undefined
+          const choice = element.closest('.el-select') &&
+            (typeof value === 'boolean' || (Number.isSafeInteger(value) && value >= 0) ||
+              (typeof value === 'string' && /^(?:[0-9]{1,20}|true|false)$/.test(value)))
+          return {kind: 'query', ...(typeof field === 'string' ? {field} : {}),
+            ...(choice ? {queryValue: String(value)} : {})}
+        }
+      }
+      return undefined
+    }
+    return nativeFormContext(element)
+  }
+  if (element.closest('.el-picker-panel__footer') && isElPickerConfirmButton(element)) {
+    return {kind: 'picker_confirm'}
+  }
   const nodeRoot = element.closest('.el-tree-node[role="treeitem"]')
   const hit = nodeRoot?.querySelector(':scope > .el-tree-node__content')
   if (nodeRoot && (element === nodeRoot || element === hit)) {
@@ -955,38 +1052,51 @@ export function readElementPageControl(element) {
   const popover = element.closest('.el-popover')
   if (popover && !popover.closest('[role="dialog"],dialog')) {
     const owner = currentPageComponent()
-    if (!owner) return undefined
-    const itemRoot = element.closest('.el-form-item')
-    const anchorTarget = itemRoot
-      ? pageComponentForRoot(itemRoot, 'ElFormItem', true)
-      : element.matches('button,a,[role="button"]')
-        ? pageComponentForRoot(element, 'ElButton', true)
-        : undefined
     let formInst
-    for (let cur = anchorTarget?.instance?.parent, depth = 0; cur && depth < 24; depth++, cur = cur.parent) {
-      if (cur.appContext !== owner.appContext || !isLiveComponent(cur)) break
-      if ((cur.type?.name || cur.type?.__name) === 'ElForm') {
-        formInst = cur
-        break
+    if (owner) {
+      const itemRoot = element.closest('.el-form-item')
+      const anchorTarget = itemRoot
+        ? pageComponentForRoot(itemRoot, 'ElFormItem', true)
+        : element.matches('button,a,[role="button"]')
+          ? pageComponentForRoot(element, 'ElButton', true)
+          : undefined
+      for (let cur = anchorTarget?.instance?.parent, depth = 0; cur && depth < 24; depth++, cur = cur.parent) {
+        if (cur.appContext !== owner.appContext || !isLiveComponent(cur)) break
+        if ((cur.type?.name || cur.type?.__name) === 'ElForm') {
+          formInst = cur
+          break
+        }
+      }
+      if (!formInst) {
+        const popoverForm = popover.querySelector('form')
+        if (popoverForm) {
+          const candidate = pageComponentForRoot(popoverForm, 'ElForm')?.instance
+          if (candidate && candidate.appContext === owner.appContext && isLiveComponent(candidate)) {
+            formInst = candidate
+          }
+        }
       }
     }
     const formEl = formInst?.subTree?.el
     const formBinding = formEl instanceof HTMLElement ? pageComponentForRoot(formEl, 'ElForm') : undefined
     const model = formBinding?.instance?.props?.model
-    if (!formBinding || formBinding.owned.length !== 1 || formBinding.owned[0] !== formInst ||
-        !model || typeof model !== 'object' || !Number.isSafeInteger(model.pageNo) ||
-        model.pageNo < 1 || !Number.isSafeInteger(model.pageSize) || model.pageSize < 1) {
-      return undefined
+    if (formBinding && formBinding.owned.length === 1 && formBinding.owned[0] === formInst &&
+        model && typeof model === 'object' && Number.isSafeInteger(model.pageNo) &&
+        model.pageNo >= 1 && Number.isSafeInteger(model.pageSize) && model.pageSize >= 1) {
+      const itemRoot = element.closest('.el-form-item')
+      const anchorTarget = itemRoot && pageComponentForRoot(itemRoot, 'ElFormItem', true)
+      const item = itemRoot && anchorTarget?.instance
+      const field = item?.props?.prop
+      const value = typeof field === 'string' ? model[field] : undefined
+      const choice = element.closest('.el-select') &&
+        (typeof value === 'boolean' || Number.isSafeInteger(value) && value >= 0 ||
+          typeof value === 'string' && /^(?:[0-9]{1,20}|true|false)$/.test(value))
+      return {kind: 'query', ...(typeof field === 'string' ? {field} : {}),
+        ...(choice ? {queryValue: String(value)} : {})}
     }
-    const item = itemRoot && anchorTarget?.instance
-    const field = item?.props?.prop
-    const value = typeof field === 'string' ? model[field] : undefined
-    const choice = element.closest('.el-select') &&
-      (typeof value === 'boolean' || Number.isSafeInteger(value) && value >= 0 ||
-        typeof value === 'string' && /^(?:[0-9]{1,20}|true|false)$/.test(value))
-    return {kind: 'query', ...(typeof field === 'string' ? {field} : {}),
-      ...(choice ? {queryValue: String(value)} : {})}
+    return isElPickerConfirmButton(element) ? {kind: 'picker_confirm'} : undefined
   }
+  if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}
   return readElPaginationControl(element, pageComponentForRoot)
 }
 
@@ -1032,6 +1142,7 @@ export function withUserStatusControls(selectorMap, html, root = document) {
   // Other native scalar switches expose their mounted column property and exact values.
   for (const area of root.querySelectorAll('.el-table .el-switch')) {
     if (lines.length >= 32) break
+    if (area.closest('[role="dialog"],dialog')) continue
     if ([...selectorMap.values()].some(value => value.ref === area)) continue
     const rect = area.getBoundingClientRect()
     if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= window.innerHeight) continue

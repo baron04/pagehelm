@@ -436,7 +436,7 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
             proc.schema["function"]["name"]: proc
             for proc in executor.profile.procedures
         }
-        expected_concurrent = {"call_api", "find_record", "search_api", "entity_rules", "load_domain_guide"}
+        expected_concurrent = {"call_api", "find_record", "search_api", "entity_rules"}
         for name, proc in by_name.items():
             has_prepare = callable(getattr(proc.handler, "prepare_read", None))
             has_commit = callable(getattr(proc.handler, "commit_read", None))
@@ -452,9 +452,7 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
             reply(call("call_api", path="orders/page", params={"pageNo": 1, "pageSize": 10})),
             reply(_tool_call("find_record", {"kind": "客户", "name": "星河科技"})),
             reply(call("call_api", path="deals/page", params={"pageNo": 1, "pageSize": 2})),
-            reply(call("finish", status="cannot", answer="测试完成", items=[
-                {"item": "查询", "kind": "data", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="cannot", answer="测试完成")),
         ]
         seq_exec, seq_ledger, seq_principal, _ = _make_executor(seq_client, replies=seq_replies)
         seq_run = _run_turn(seq_exec, "查订单、客户星河科技和商机", seq_ledger, seq_principal)
@@ -466,9 +464,7 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
                 _tool_call("find_record", {"kind": "客户", "name": "星河科技"}),
                 call("call_api", path="deals/page", params={"pageNo": 1, "pageSize": 2}),
             ),
-            reply(call("finish", status="cannot", answer="测试完成", items=[
-                {"item": "查询", "kind": "data", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="cannot", answer="测试完成")),
         ]
         conc_exec, conc_ledger, conc_principal, _ = _make_executor(conc_client, replies=conc_replies)
         t0 = time.monotonic()
@@ -493,9 +489,11 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
         seq_tool_msgs = [_normalize_receipts(m["content"]) for m in seq_run["messages"] if m["role"] == "tool"]
         conc_tool_msgs = [_normalize_receipts(m["content"]) for m in conc_run["messages"] if m["role"] == "tool"]
         self.assertEqual(conc_tool_msgs, seq_tool_msgs)
-        self.assertIn("ev_<HASH>_1", conc_tool_msgs[0])
-        self.assertIn("ev_<HASH>_3", conc_tool_msgs[1])
-        self.assertIn("ev_<HASH>_4", conc_tool_msgs[2])
+        self.assertTrue(all("本轮工具回执：" not in m for m in conc_tool_msgs))
+        self.assertEqual(
+            [f["tool"] for e, f in conc_run["events"] if e == "model_delivery_receipt"],
+            ["call_api", "find_record", "call_api"],
+        )
 
         self.assertEqual(conc_exec.knowledge.turn_targets, seq_exec.knowledge.turn_targets)
         self.assertEqual(conc_exec.knowledge.last_keys, seq_exec.knowledge.last_keys)
@@ -507,9 +505,7 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
             reply(call("call_api", path="orders/page", params={"pageNo": 1, "badParam": "x"})),
             reply(call("call_api", path="orders/page", params={"pageNo": 1, "pageSize": 10})),
             reply(call("call_api", path="deals/page", params={"pageNo": 1, "pageSize": 2})),
-            reply(call("finish", status="cannot", answer="完成", items=[
-                {"item": "查询", "kind": "data", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="cannot", answer="完成")),
         ]
         seq_exec, seq_ledger, seq_principal, _ = _make_executor(seq_client, replies=seq_replies)
         seq_run = _run_turn(seq_exec, "查订单与商机", seq_ledger, seq_principal)
@@ -521,9 +517,7 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
                 call("call_api", path="orders/page", params={"pageNo": 1, "pageSize": 10}),
                 call("call_api", path="deals/page", params={"pageNo": 1, "pageSize": 2}),
             ),
-            reply(call("finish", status="cannot", answer="完成", items=[
-                {"item": "查询", "kind": "data", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="cannot", answer="完成")),
         ]
         conc_exec, conc_ledger, conc_principal, _ = _make_executor(conc_client, replies=conc_replies)
         conc_run = _run_turn(conc_exec, "查订单与商机", conc_ledger, conc_principal)
@@ -533,18 +527,17 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
         seq_tool_msgs = [_normalize_receipts(m["content"]) for m in seq_run["messages"] if m["role"] == "tool"]
         conc_tool_msgs = [_normalize_receipts(m["content"]) for m in conc_run["messages"] if m["role"] == "tool"]
         self.assertEqual(conc_tool_msgs, seq_tool_msgs)
-        self.assertNotIn("ev_<HASH>", conc_tool_msgs[0])
-        self.assertIn("ev_<HASH>_1", conc_tool_msgs[1])
-        self.assertIn("ev_<HASH>_3", conc_tool_msgs[2])
+        self.assertEqual(
+            [f["tool"] for e, f in conc_run["events"] if e == "model_delivery_receipt"],
+            ["call_api", "call_api"],
+        )
 
         # Case 2: permission_denied in call #1 commits cleanly without creating a table while call #2 still commits t1.
         seq_deny_client = _ConcurrentTestClient(deny_path="orders/page")
         seq_deny_replies = [
             reply(call("call_api", path="orders/page", params={"pageNo": 1, "pageSize": 10})),
             reply(call("call_api", path="deals/page", params={"pageNo": 1, "pageSize": 2})),
-            reply(call("finish", status="cannot", answer="订单接口无权限", items=[
-                {"item": "查询", "kind": "data", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="cannot", answer="订单接口无权限")),
         ]
         seq_deny_exec, seq_deny_ledger, seq_deny_principal, _ = _make_executor(seq_deny_client, replies=seq_deny_replies)
         seq_deny_run = _run_turn(seq_deny_exec, "查订单与商机", seq_deny_ledger, seq_deny_principal)
@@ -555,9 +548,7 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
                 call("call_api", path="orders/page", params={"pageNo": 1, "pageSize": 10}),
                 call("call_api", path="deals/page", params={"pageNo": 1, "pageSize": 2}),
             ),
-            reply(call("finish", status="cannot", answer="订单接口无权限", items=[
-                {"item": "查询", "kind": "data", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="cannot", answer="订单接口无权限")),
         ]
         deny_exec, deny_ledger, deny_principal, _ = _make_executor(deny_client, replies=deny_replies)
         deny_run = _run_turn(deny_exec, "查订单与商机", deny_ledger, deny_principal)
@@ -583,14 +574,11 @@ class Arc09ConcurrentReadTests(unittest.TestCase):
         client = _ConcurrentTestClient()
         replies = [
             reply(
-                call("search_api", query="订单"),
+                call("search_api", keyword="订单"),
                 call("entity_rules", target="orders/page"),
-                call("load_domain_guide", domain="crm"),
                 call("call_api", path="orders/page", params={"pageNo": 1, "pageSize": 10}),
             ),
-            reply(call("finish", status="cannot", answer="完成", items=[
-                {"item": "查询", "kind": "data", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="cannot", answer="完成")),
         ]
         executor, ledger, principal, _ = _make_executor(client, replies=replies, docs_callable=slow_docs)
         self.assertIsInstance(executor.knowledge._loading, type(threading.RLock()))
@@ -679,9 +667,7 @@ class Arc12YudaoChecksTests(unittest.TestCase):
                 ledger_dir=tmp,
                 replies=[
                     reply(call("goto", path="/orders")),
-                    reply(call("finish", status="cannot", answer="只读问答不切页", items=[
-                        {"item": "状态", "kind": "data", "status": "undelivered", "receipts": []},
-                    ])),
+                    reply(call("finish", status="cannot", answer="只读问答不切页")),
                 ],
             )
             ro_run = _run_turn(ro_exec, "这个商机现在是什么状态", ro_ledger, ro_principal)
@@ -693,9 +679,7 @@ class Arc12YudaoChecksTests(unittest.TestCase):
                 ledger_dir=tmp,
                 replies=[
                     reply(call("load_skill", skill="crm_contact")),
-                    reply(call("finish", status="cannot", answer="只预填不提交", items=[
-                        {"item": "预填", "kind": "page", "status": "undelivered", "receipts": []},
-                    ])),
+                    reply(call("finish", status="cannot", answer="只预填不提交")),
                 ],
             )
             draft_run = _run_turn(draft_exec, "名称先填Synthetic，先不保存", draft_ledger, draft_principal)
@@ -736,9 +720,7 @@ class Arc12YudaoChecksTests(unittest.TestCase):
                 ledger_dir=tmp,
                 replies=[
                     reply(call("fill_fields", fields=[{"label": "备注", "value": "私自补充"}])),
-                    reply(call("finish", status="cannot", answer="未填写未请求字段", items=[
-                        {"item": "预填", "kind": "page", "status": "undelivered", "receipts": []},
-                    ])),
+                    reply(call("finish", status="cannot", answer="未填写未请求字段")),
                 ],
             )
             uf_run = self._run_turn_with_obs(uf_exec, "名称只填Synthetic，先不保存", uf_ledger, uf_principal, obs_form)
@@ -749,15 +731,11 @@ class Arc12YudaoChecksTests(unittest.TestCase):
         exec_obj, ledger, principal, _ = _make_executor(
             client,
             replies=[
-                reply(call("finish", status="done", answer="已处理", items=[
-                    {"item": "写入", "kind": "write", "status": "delivered", "receipts": []},
-                ])),
-                reply(call("finish", status="cannot", answer="未实际写入", items=[
-                    {"item": "写入", "kind": "write", "status": "undelivered", "receipts": []},
-                ])),
+                reply(call("finish", status="done", answer="等待退款共 2 单。")),
+                reply(call("finish", status="cannot", answer="尚未在用户页调出筛选结果")),
             ],
         )
-        run = _run_turn(exec_obj, "修改联系人名称", ledger, principal)
+        run = _run_turn(exec_obj, "把等待退款的售后单调出来", ledger, principal)
         check_events = [fields for event, fields in run["events"] if event == "check_fired"]
         rejected_events = [fields for event, fields in run["events"] if event == "model_delivery_rejected"]
         self.assertEqual(len(rejected_events), 1)

@@ -75,10 +75,13 @@ export function findOwnedElComponent({owner, root, componentName, allowDialog = 
           instance = node.component
         }
       }
+      const nodeName = node.component.type?.name || node.component.type?.__name
+      if (componentName !== 'ElOption' && componentName !== 'ElOptionGroup' &&
+          (nodeName === 'ElOption' || nodeName === 'ElOptionGroup')) continue
       // Other top-level forms must still be counted for query ownership. Once a form
       // has been counted, its input/option trees cannot contain another root form unless
       // the DOM actually contains one; avoid scanning thousands of unrelated options.
-      if (componentName === 'ElForm' && (node.component.type?.name || node.component.type?.__name) === 'ElForm' &&
+      if (componentName === 'ElForm' && nodeName === 'ElForm' &&
           node.component.subTree?.el instanceof HTMLElement &&
           node.component.subTree.el.matches('form.el-form') &&
           !node.component.subTree.el.querySelector('form.el-form')) continue

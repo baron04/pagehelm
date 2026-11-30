@@ -53,7 +53,9 @@ def _unsafe_button(element):
 
 
 def _entry_button(element):
-    return (element.tag == "button" and not _unsafe_button(element)
+    return ((element.tag == "button" or element.role == "menuitem")
+            and not element.attrs.get("navigation_kind")
+            and not _unsafe_button(element)
             and (bool(re.search(r"新增|新建|添加|编辑|修改|详情", element.name))
                  or element.attrs.get("action_icon") in {"ep:plus", "ep:edit"}))
 
@@ -407,7 +409,19 @@ class NativeModelReadActions(NativeReadActions):
                 return False
             shown = controls[0].attrs.get("selected_option") if expected["option"] else controls[0].attrs.get("value", "")
             wanted = expected["option"] or expected["value"]
-            if shown != wanted and not (expected["option"] and controls[0].attrs.get("selected_option_path") == wanted):
+            pair_match = (
+                "pair_position" in expected
+                and not expected["option"]
+                and (
+                    (bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", wanted))
+                     and shown == wanted + (" 00:00:00" if expected["pair_position"] == 0 else " 23:59:59"))
+                    or (expected["pair_position"] == 0
+                        and expected.get("commit") is False
+                        and shown == ""
+                        and controls[0].attrs.get("aria-expanded") == "true")
+                )
+            )
+            if shown != wanted and not pair_match and not (expected["option"] and controls[0].attrs.get("selected_option_path") == wanted):
                 return False
             digests = expected["digests"]
             if expected.get("choice_readback"):
@@ -520,7 +534,13 @@ class NativeDraftSteps:
             self._prepared.clear()
         before, element, args = intent.observation, self._target(intent), intent.arguments
         route = urlsplit(before.url).path
-        if before.page_route != route or form_control_unavailable(element.attrs):
+        unavailable = (
+            element.attrs.get("disabled") == "true"
+            or (element.role == "menuitem" and element.attrs.get("aria-disabled") == "true")
+            if intent.action == "click"
+            else form_control_unavailable(element.attrs)
+        )
+        if before.page_route != route or unavailable:
             raise ActionAdmissionRefused("invalid_target")
         attrs = element.attrs
         scope, instance = attrs.get("form_scope", ""), attrs.get("form_instance", "")
@@ -530,7 +550,22 @@ class NativeDraftSteps:
                     "instance": instance, "label": label, "mark": mark, "ref": element.ref,
                     "lifetime": attrs.get("form_lifetime", "")}
         values = ()
-        if scope.startswith("dialog") and not self.review.allow_edit_prefill:
+        is_picker_confirm = (
+            element.tag == "button"
+            and attrs.get("picker_confirm") == "true"
+            and attrs.get("native_submit") != "true"
+            and attrs.get("type") not in {"submit", "image"}
+        )
+        is_picker_row = (
+            element.role in {"checkbox", "radio"}
+            and element.tag not in {"button", "a"}
+            and not attrs.get("href")
+            and attrs.get("native_submit") != "true"
+            and attrs.get("type") not in {"submit", "image"}
+            and attrs.get("picker_row") == "true"
+            and scope.startswith("dialog")
+        )
+        if scope.startswith("dialog") and not self.review.allow_edit_prefill and not is_picker_confirm and not is_picker_row:
             binding = self._form_binding(before, scope, instance)
             if binding != ("create", ""):
                 raise ActionAdmissionRefused("unreviewed")
@@ -553,6 +588,7 @@ class NativeDraftSteps:
                     raise ActionAdmissionRefused("invalid_target")
                 prepared["pair_position"] = pair.index(element)
                 prepared["pair_label"] = pair[0].attrs.get("field_label", label)
+                prepared["commit"] = bool(args.get("commit", True))
             elif line:
                 prepared["line"] = line[1]
             else:
@@ -578,7 +614,32 @@ class NativeDraftSteps:
         elif scope.startswith("dialog"):
             if not instance:
                 raise ActionAdmissionRefused("invalid_target")
-            if (element.tag == "button" and not _unsafe_button(element)
+            if (is_picker_confirm
+                    and (self.review.permits("fields", route) or self.review.permits("query", route))):
+                step = "picker_confirm"
+            elif (is_picker_row
+                  and element.name.strip()
+                  and (self.review.permits("fields", route) or self.review.permits("query", route))):
+                same_label = [
+                    e for e in before.elements
+                    if e.attrs.get("form_scope") == scope
+                    and e.attrs.get("form_instance") == instance
+                    and e.attrs.get("picker_row") == "true"
+                    and e.role == element.role
+                    and e.name.strip() == element.name.strip()
+                ]
+                if len(same_label) != 1:
+                    raise ActionAdmissionRefused("invalid_target")
+                prepared["label"] = element.name.strip()
+                prepared["row_role"] = element.role
+                prepared["before_checked"] = attrs.get("aria-checked") or ""
+                step = "picker_select"
+            elif (element.role == "switch" and self.review.permits("fields", route)
+                  and label and not form_control_unavailable(attrs)
+                  and not (attrs.get("row_id") or attrs.get("record_id") or attrs.get("record_table"))):
+                prepared["before_checked"] = attrs.get("aria-checked") or attrs.get("value") or ""
+                step = "toggle_switch"
+            elif (element.tag == "button" and not _unsafe_button(element)
                     and self.review.permits("lines", route, element.name.strip())
                     and (_line_add_button(element) or self.review.reviewed_control(
                         "lines", route, element.name.strip()))):
@@ -615,6 +676,21 @@ class NativeDraftSteps:
             forms = {(e.attrs.get("form_scope"), e.attrs.get("form_instance")) for e in observation.elements
                      if str(e.attrs.get("form_scope", "")).startswith("dialog") and e.attrs.get("form_instance")}
             return len(forms) == 1
+        if expected["step"] == "picker_confirm":
+            return not [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
+                        and e.attrs.get("form_instance") == expected["instance"]]
+        if expected["step"] == "picker_select":
+            same_scope = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]]
+            if not same_scope:
+                return True
+            matches = [e for e in same_scope if e.attrs.get("picker_row") == "true"
+                       and e.role == expected["row_role"] and e.name.strip() == expected["label"]]
+            if len(matches) != 1:
+                return False
+            after_checked = matches[0].attrs.get("aria-checked") or ""
+            if expected["row_role"] == "radio":
+                return after_checked == "true"
+            return after_checked in {"true", "false"} and after_checked != expected["before_checked"]
         if "form_binding" in expected and self._form_binding(
                 observation, expected["scope"], expected["instance"]) != expected["form_binding"]:
             return False
@@ -623,10 +699,19 @@ class NativeDraftSteps:
         if not controls and expected["step"] != "add_line":
             return False
         if expected["step"] == "add_line":
-            controls = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
-                        and e.attrs.get("form_lifetime") == expected["lifetime"]]
-            lines = self._lines(replace(observation, elements=controls), expected["scope"])
-            return bool(controls) and set(expected["lines"]) < lines and len(lines) == len(expected["lines"]) + 1
+            anchors = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
+                       and e.attrs.get("form_lifetime") == expected["lifetime"]]
+            scope_controls = [e for e in observation.elements if e.attrs.get("form_scope") == expected["scope"]
+                              and e.attrs.get("form_lifetime")]
+            lines = self._lines(replace(observation, elements=scope_controls), expected["scope"])
+            return bool(anchors) and set(expected["lines"]) < lines and len(lines) == len(expected["lines"]) + 1
+        if expected["step"] == "toggle_switch":
+            matches = [e for e in controls if e.role == "switch"
+                       and (e.attrs.get("field_label") or e.attrs.get("title")) == expected["label"]]
+            if len(matches) != 1:
+                return False
+            after_checked = matches[0].attrs.get("aria-checked") or matches[0].attrs.get("value") or ""
+            return after_checked in {"true", "false"} and after_checked != expected["before_checked"]
         if expected["step"] == "open_choice":
             matches = [e for e in controls if (e.attrs.get("field_label") or e.attrs.get("title")) == expected["label"]]
             return (len(matches) == 1 and matches[0].role == expected["role"] and matches[0].tag == expected["tag"]
@@ -652,6 +737,19 @@ class NativeDraftSteps:
                 return False
         wanted = expected["option"] or expected["value"]
         if shown == wanted:
+            return True
+        if (
+            "pair_position" in expected
+            and not expected["option"]
+            and (
+                (bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", wanted))
+                 and shown == wanted + (" 00:00:00" if expected["pair_position"] == 0 else " 23:59:59"))
+                or (expected["pair_position"] == 0
+                    and expected.get("commit") is False
+                    and shown == ""
+                    and matches[0].attrs.get("aria-expanded") == "true")
+            )
+        ):
             return True
         return bool(expected["option"] and matches[0].attrs.get("selected_option_path") == wanted)
 

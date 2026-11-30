@@ -32,7 +32,7 @@ class ReadOnlyWindowDraftSteps(NativeDraftSteps):
         element = self._target(intent)
         if element.attrs.get("page_control") == "query":
             return False
-        if intent.action == "click" and element.role not in {"option", "treeitem", "radio"}:
+        if intent.action == "click" and element.role not in {"option", "treeitem", "radio", "checkbox"}:
             return False
         return super().handles(intent)
 
@@ -104,8 +104,12 @@ class ReadOnlyWindowPageActions(NativeReadActions):
             target = self._same_origin(urljoin(before.url, args["url"]))
         else:
             element = next(e for e in before.elements if e.ref == args["ref"])
-            if (form_control_unavailable(element.attrs)
-                    or element.attrs.get("target", "") not in {"", "_self"}):
+            unavailable = (
+                element.attrs.get("disabled") == "true"
+                if intent.action == "click"
+                else form_control_unavailable(element.attrs)
+            )
+            if unavailable or element.attrs.get("target", "") not in {"", "_self"}:
                 raise ActionAdmissionRefused("invalid_target")
             if (intent.action in {"fill","select"} and element.attrs.get("form_mode") in {"create","edit"}
                     and element.attrs.get("page_control") != "query"):

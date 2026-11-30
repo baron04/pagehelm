@@ -1,6 +1,7 @@
 """Actor-scoped menu and OpenAPI read-only knowledge for Yudao."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 import inspect
 import json
@@ -25,7 +26,29 @@ _NOT_A_QUANTITY = re.compile(r"(?:^|[a-z])(?:Id|No|Status|State|Type|Sort|Level|
 #: actor may make: {read path: {column: (lookup path, name field, column title)}}.
 _RELATION_NAMES = {"system/dept/list": {"leaderUserId": ("system/user/simple-list", "nickname", "负责人")}}
 _RECORD_KEY = re.compile(r"(?i)(^|_)(id|no|name|title|subject)$|name$")
-_SENSITIVE_COL_KEY = re.compile(r"(?:password|secret|token|apikey|privatekey)", re.I)
+_SENSITIVE_COL_KEY = re.compile(r"(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|private[_-]?key|credential|authorization)", re.I)
+_MONEY_COL_RE = re.compile(
+    r"(?:price|amount|fee|money|balance|debit|credit|cost|salary|wage|tax|pay|refund|discount|budget)",
+    re.I,
+)
+_NON_MONEY_COL_RE = re.compile(
+    r"(?:Rate|Ratio|Percent|Count|Num|Status|Type|Flag|Score|Point|Time|Date|No|Id|Url|Desc|Remark|Name)$"
+    r"|^(?:rate|ratio|percent|count|num|status|type|flag|score|point|time|date|no|id|url|desc|remark|name)$"
+    r"|_(?:rate|ratio|percent|count|num|status|type|flag|score|point|time|date|no|id|url|desc|remark|name)$"
+)
+_FEN_DESC_RE = re.compile(r"(?:单位[^。；,\n]{0,4}分|[（(]分[）)])")
+_FEN_INTEGER_COL_RE = re.compile(
+    r"(?:Price|Amount|Fee|Money|Balance)$|^(?:price|amount|fee|money|balance)$|_(?:price|amount|fee|money|balance)$"
+)
+_SCORE_LIKE_DESC_RE = re.compile(
+    r"星级|评分|积分|百分比|比例|天|小时|分钟|秒|次数|数量|笔数|人数|件数|张数|份数|名额|余量|总数|状态|类型|方式|编码|编号|方向|耗时|单位(?!.*分)"
+)
+_SCORE_COL_RE = re.compile(r"score|rating", re.I)
+_DOC_NO_COL_RE = re.compile(
+    r"(?:^no$|orderno$|orderid$|tradeno$|payorder|merchantorder|channelorder|logisticsno$)",
+    re.I,
+)
+_EXCLUDED_ENTITY_ID_RE = re.compile(r"^(?:userId|memberId|spuId|skuId|deptId|tenantId)$", re.I)
 
 #: Narrowed 16 pure default-config / financial-report-snapshot writing GETs allowed
 #: ONLY on active user Q&A `call_api` (2026-10-29 & 2026-11-20 owner decisions).
@@ -145,21 +168,33 @@ def _score(query: str, *fields) -> float:
     return score
 
 
-def _slim(value, deep: bool = False):
+def _slim(value, deep: bool = False, *, max_list_items: int = 20):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
             if item in (None, "", [], {}):
                 continue
+            if (
+                isinstance(key, str)
+                and _SENSITIVE_COL_KEY.search(key)
+                and isinstance(item, str)
+                and item != "[redacted]"
+            ):
+                out[key] = "[redacted]"
+                continue
             if isinstance(item, (dict, list)):
                 if deep:
-                    out[key] = _slim(item) if isinstance(item, dict) else [_slim(x) for x in item[:20]]
+                    out[key] = (
+                        _slim(item, deep=True, max_list_items=max_list_items)
+                        if isinstance(item, dict)
+                        else [_slim(x, deep=True, max_list_items=max_list_items) for x in item[:max_list_items]]
+                    )
                 elif isinstance(item, list) and item and not isinstance(item[0], (dict, list)):
                     out[key] = item[:10]
                 continue
             out[key] = item[:80] if isinstance(item, str) else item
         return out
-    return value
+    return value[:80] if isinstance(value, str) else value
 
 
 def _amount(value) -> str:
@@ -413,7 +448,15 @@ class ActorKnowledge:
         hits = self.menu_matches(keyword)
         if not hits:
             return "没有匹配的菜单页面。换一个更短的业务词再试。"
-        return "\n".join(f"{m['path']}  {m['name']}" for m in hits)
+        records = getattr(getattr(self, "_ui", None), "records", None)
+        lines = []
+        for m in hits:
+            line = f"{m['path']}  {m['name']}"
+            detail = records.get(m["path"]) if isinstance(records, Mapping) else ""
+            if detail:
+                line += f"  (详情页: {detail})"
+            lines.append(line)
+        return "\n".join(lines)
 
     def _get_search_index(self, ui=None):
         self._load()
@@ -473,6 +516,8 @@ class ActorKnowledge:
                     stemmed = self._stem(part)
                     if stemmed and stemmed != part:
                         tag_phrases.append(stemmed)
+                if rel == "system/user/profile/get":
+                    tag_phrases.extend(("当前用户", "当前登录用户", "个人信息", "本人", "我自己", "个人中心"))
                 seen_tags = tuple(dict.fromkeys(p.lower() for p in tag_phrases if len(p) >= 2))
 
                 titles = list(ui_titles.get(path, ()))
@@ -607,7 +652,10 @@ class ActorKnowledge:
         mult = entry["stats_multiplier"] if allow_stats else entry["multiplier"]
         return score * mult
 
-    def search_api(self, keyword: str, *, include_writes: bool = False, source=None, ui=None) -> str:
+    def search_api(self, keyword: str, *, include_writes: bool = False, source=None, ui=None,
+                   page_route: str = "", prompt: str = "") -> str:
+        from .page_module_context import MODULE_LABELS, entity_module, resolve_effective_module
+
         entries, col_idf = self._get_search_index(ui=ui)
         terms = [t for t in re.split(r"[\s,，、；;：:？?！!。/]+", str(keyword or "").lower()) if t]
         compact = "".join(terms)
@@ -615,12 +663,46 @@ class ActorKnowledge:
         allow_stats = bool(_QUERY_STATS_RE.search(compact))
         lines = []
         if compact:
-            ranked = sorted(
-                ((self._score_api_entry(terms, compact, want_grams, entry, col_idf, allow_stats=allow_stats), entry["op"])
-                 for entry in entries),
-                key=lambda pair: (-pair[0], len(pair[1]["path"]), pair[1]["path"]),
+            scored_raw = [
+                (self._score_api_entry(terms, compact, want_grams, entry, col_idf, allow_stats=allow_stats), entry["op"])
+                for entry in entries
+            ]
+            hit_mods = {
+                entity_module(op["path"])
+                for sc, op in scored_raw
+                if sc > 3.2 and entity_module(op["path"])
+            }
+            eff_mod, eff_source = (
+                resolve_effective_module(
+                    obs_or_route=page_route,
+                    prompt=prompt or keyword,
+                    candidate_modules=hit_mods,
+                )
+                if (page_route or prompt) and len(hit_mods) > 1
+                else ("", "")
             )
-            lines = [self._api_line(op) for score, op in ranked[:8] if score > 3.2]
+            ranked = sorted(
+                (
+                    (sc * (1.35 if eff_mod and entity_module(op["path"]) == eff_mod else 1.0), op)
+                    for sc, op in scored_raw
+                ),
+                key=lambda pair: (
+                    0 if (eff_mod and pair[0] > 3.2 and entity_module(pair[1]["path"]) == eff_mod) else 1,
+                    -pair[0],
+                    len(pair[1]["path"]),
+                    pair[1]["path"],
+                ),
+            )
+            top_ranked = [(score, op) for score, op in ranked[:8] if score > 3.2]
+            lines = [self._api_line(op) for _score_val, op in top_ranked]
+            if (
+                eff_mod
+                and eff_source == "page"
+                and len(hit_mods) > 1
+                and any(entity_module(op["path"]) == eff_mod for _sc_val, op in top_ranked)
+            ):
+                mod_lbl = MODULE_LABELS.get(eff_mod, eff_mod)
+                lines.insert(0, f"【页面模块上下文：当前页面位于 {mod_lbl}，跨模块同名接口优先使用本模块，无需追问模块】")
             if not lines:
                 legacy_ranked = sorted(
                     ((_score(keyword, (2, o["summary"]), (2, o["tag"]), (1, o["path"])), o)
@@ -635,7 +717,15 @@ class ActorKnowledge:
                 self._docs if isinstance(self._docs, dict) else None
             )
             effective_ui = ui if ui is not None else self._ui
-            write_hits = search_write_directory(keyword, docs=docs, source=source, ui=effective_ui, limit=6)
+            write_hits = search_write_directory(
+                keyword,
+                docs=docs,
+                source=source,
+                ui=effective_ui,
+                limit=6,
+                page_route=page_route,
+                prompt=prompt or keyword,
+            )
             lines.extend(format_write_entry_line(entry) for entry in write_hits)
         return "\n".join(lines) or "没有匹配的只读接口。换一个业务词再试。"
 
@@ -748,16 +838,59 @@ class ActorKnowledge:
             return core[2:]
         return core
 
-    def suggest(self, sentence: str) -> str:
+    @staticmethod
+    def _has_independent_token_occurrence(text: str, token: str, all_tokens: list[str]) -> bool:
+        working = text
+        longer = sorted(
+            {other for other in all_tokens if len(other) > len(token) and token in other},
+            key=len,
+            reverse=True,
+        )
+        for other in longer:
+            working = working.replace(other, "\x00" * len(other))
+        return token in working
+
+    def suggest(self, sentence: str, *, page_route: str = "") -> str:
         """Pages and lists whose own names the person's words contain, found without a
         model request. A first step usually asks for exactly these."""
+        from .page_module_context import (
+            MODULE_LABELS,
+            entity_module,
+            extract_clean_route,
+            resolve_effective_module,
+            route_module,
+        )
+
         self._load()
         said = re.sub(r"\s+", "", sentence)
         exact_pages = [m for m in self._menu if len(m["leaf"]) >= 2 and re.sub(r"\s+", "", m["leaf"]) in said]
         stem_pages = [m for m in self._menu if m not in exact_pages
                       and len(self._stem(m["leaf"])) >= 2 and self._stem(m["leaf"]) in said]
-        pages = (sorted(exact_pages, key=lambda m: -len(m["leaf"]))
-                 + sorted(stem_pages, key=lambda m: -len(self._stem(m["leaf"]))))[:4]
+        all_matched_pages = exact_pages + stem_pages
+        cand_page_mods = {route_module(m["path"]) for m in all_matched_pages if route_module(m["path"]) != "hub"}
+        eff_page_mod, eff_page_src = (
+            resolve_effective_module(obs_or_route=page_route, prompt=sentence, candidate_modules=cand_page_mods)
+            if page_route and len(cand_page_mods) > 1
+            else ("", "")
+        )
+        exact_page_set = {m["path"] for m in exact_pages}
+        matched_pages = sorted(
+            all_matched_pages,
+            key=lambda m: (
+                0 if (eff_page_mod and route_module(m["path"]) == eff_page_mod) else 1,
+                0 if m["path"] in exact_page_set else 1,
+                -len(m["leaf"] if m["path"] in exact_page_set else self._stem(m["leaf"])),
+            ),
+        )
+        if eff_page_mod and eff_page_src == "page" and len(cand_page_mods) > 1:
+            eff_page_stems = {
+                self._stem(m["leaf"]) for m in matched_pages if route_module(m["path"]) == eff_page_mod
+            }
+            matched_pages = [
+                m for m in matched_pages
+                if route_module(m["path"]) == eff_page_mod or self._stem(m["leaf"]) not in eff_page_stems
+            ]
+        pages = matched_pages[:4]
         lists = []
         for op in self._ops:
             if not op["path"].endswith(("/page", "/list")):
@@ -767,11 +900,31 @@ class ActorKnowledge:
             token = noun if (len(noun) >= 2 and noun in said) else (stem if (len(stem) >= 2 and stem in said) else "")
             if token:
                 lists.append((len(noun in said and noun or ""), len(token), op["path"].endswith("/page"), op, token))
-        lists.sort(key=lambda item: (-item[0], -item[1], -int(item[2])))
+        cand_api_mods = {entity_module(item[3]["path"]) for item in lists if entity_module(item[3]["path"])}
+        eff_api_mod, eff_api_src = (
+            resolve_effective_module(obs_or_route=page_route, prompt=sentence, candidate_modules=cand_api_mods)
+            if page_route and len(cand_api_mods) > 1
+            else ("", "")
+        )
+        lists.sort(
+            key=lambda item: (
+                -int(bool(eff_api_mod and entity_module(item[3]["path"]) == eff_api_mod)),
+                -item[0],
+                -item[1],
+                -int(item[2]),
+            )
+        )
         nouns = [item[4] for item in lists]
+        eff_api_tokens = (
+            {item[4] for item in lists if entity_module(item[3]["path"]) == eff_api_mod}
+            if eff_api_mod and eff_api_src == "page" and len(cand_api_mods) > 1
+            else set()
+        )
         picked, seen_paths = [], set()
         for _exact_len, _tok_len, _is_page, op, noun in lists:
-            if any(noun != other and noun in other for other in nouns):
+            if not self._has_independent_token_occurrence(said, noun, nouns):
+                continue
+            if eff_api_tokens and entity_module(op["path"]) != eff_api_mod and noun in eff_api_tokens:
                 continue
             if op["path"] not in seen_paths:
                 seen_paths.add(op["path"])
@@ -780,7 +933,31 @@ class ActorKnowledge:
                 break
         if not pages and not picked:
             return ""
-        out = ["程序按字面先找到的（可能不全、也可能不是用户指的那个；不合适就用 search_menu / search_api 自己找）:"]
+        out = []
+        page_banner_mod = (
+            eff_api_mod if (eff_api_mod and eff_api_src == "page" and len(cand_api_mods) > 1)
+            else eff_page_mod if (eff_page_mod and eff_page_src == "page" and len(cand_page_mods) > 1)
+            else ""
+        )
+        if page_banner_mod:
+            mod_lbl = MODULE_LABELS.get(page_banner_mod, page_banner_mod)
+            clean_route = extract_clean_route(page_route) or page_route
+            out.append(
+                f"【页面模块上下文：当前页面位于 {mod_lbl}（{clean_route}），"
+                f"用户未提及跨模块时直接优先使用本模块（{mod_lbl}）的页面与接口作答，无需跨模块穷举或反问模块】"
+            )
+        elif (
+            page_route
+            and route_module(page_route) == "hub"
+            and not eff_api_mod
+            and not eff_page_mod
+            and (len(cand_page_mods) > 1 or len(cand_api_mods) > 1)
+            and re.search(r"新建|新增|创建|添加|发布|修改|编辑|更新|更改", said)
+        ):
+            out.append(
+                "【跨模块首页提示：当前位于应用首页且可能涉及跨模块同名实体，若用户未指明所属业务模块，请先通过 finish(status='need_input', options=[...]) 让用户点选模块，切勿直接代选某一模块的表单或索要该模块专属字段】"
+            )
+        out.append("程序按字面先找到的（可能不全、也可能不是用户指的那个；不合适就用 search_menu / search_api 自己找）:")
         out += [f"页面 {m['path']}  {m['name']}" for m in pages]
         out += [self._api_line(op) for op in picked]
         return "\n".join(out)
@@ -813,14 +990,27 @@ class ActorKnowledge:
         if (isinstance(value, int) and not isinstance(value, bool) and _TIME_KEY.search(key)
                 and 10 ** 11 < value < 10 ** 13):
             return datetime.fromtimestamp(value / 1000, self._zone).strftime("%Y-%m-%d %H:%M:%S")
+        if isinstance(value, dict):
+            return {k: self._cell(k, v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._cell(key, x) for x in value]
         return value
 
-    def _row(self, row, fields=()):
+    def _row(self, row, fields=(), *, deep: bool = False, max_list_items: int = 20):
         if not isinstance(row, dict):
             return row
         if fields:
             row = {k: row[k] for k in dict.fromkeys(("id", *fields)) if k in row}
-        return {k: self._cell(k, v) for k, v in _slim(row).items()}
+        return {k: self._cell(k, v) for k, v in _slim(row, deep=deep, max_list_items=max_list_items).items()}
+
+    def _format_shown_row(self, row, fields=(), *, deep: bool = False, max_list_items: int = 20):
+        row_fn = self._row
+        if getattr(row_fn, "__func__", None) is ActorKnowledge._row:
+            return self._row(row, fields, deep=deep, max_list_items=max_list_items)
+        formatted = row_fn(row, fields)
+        if deep and isinstance(formatted, dict):
+            return {k: self._cell(k, v) for k, v in _slim(formatted, deep=True, max_list_items=max_list_items).items()}
+        return formatted
 
     def _read(self, path: str, **params):
         """One answer of the application's API as it may be told to a model."""
@@ -999,8 +1189,22 @@ class ActorKnowledge:
                 elif rows is not None:
                     count = (f"total={total}（符合条件的总数）" if type(total) is int and total >= 0
                              else "total=未知")
-                    out.append(f"{count}，本次读了 {len(rows)} 行"
-                               + ("（已读完所有页）" if whole and fields else ""))
+                    line = (
+                        f"{count}，本次读了 {len(rows)} 行"
+                        + ("（已读完所有页）" if whole and fields else "")
+                    )
+                    req_page = params.get("pageNo")
+                    if type(req_page) is int and req_page > 1 and type(total) is int and total > 0 and len(rows) == 0:
+                        req_size = params.get("pageSize")
+                        if type(req_size) is int and req_size > 0:
+                            total_pages = (total + req_size - 1) // req_size
+                            if total_pages <= 1:
+                                line += f"（当前请求的 pageNo={req_page} 超出总页数，有效记录位于第 1 页，如需读取请改传 pageNo=1）"
+                            else:
+                                line += f"（当前请求的 pageNo={req_page} 超出总页数（共 {total_pages} 页），如需读取请改传 pageNo=1）"
+                        else:
+                            line += f"（当前请求的 pageNo={req_page} 超出总页数，如需从头读取请改传 pageNo=1）"
+                    out.append(line)
                     if requests > 1:
                         out.append("本次经多次分页请求读取，应用没有提供同一时点快照；"
                                    "若读取期间有变更，合计、极值和完整名单可能混合不同时点的记录。")
@@ -1175,6 +1379,89 @@ class ActorKnowledge:
                 out.append(line)
             merged_col_labels = self._merge_column_labels(column_names, keys, props, blanked)
             code_maps = self._extract_code_maps(native_names, keys, props, blanked)
+            col_schema_keys = tuple(dict.fromkeys((*keys, *fields)))
+            yuan_cols: list[str] = []
+            fen_cols: list[str] = []
+            for k in col_schema_keys:
+                if k in blanked or _SENSITIVE_COL_KEY.search(k):
+                    continue
+                if not (_MONEY_COL_RE.search(k) and not _NON_MONEY_COL_RE.search(k)):
+                    continue
+                schema_k = self._deref(props.get(k) or {}) if isinstance(props, Mapping) else {}
+                stype = str(schema_k.get("type") or "").strip().lower()
+                desc = str(schema_k.get("description") or "").strip()
+                has_float = any(
+                    isinstance(r, dict) and isinstance(r.get(k), float)
+                    for r in read_rows[:20]
+                )
+                is_certified_yuan = k in certified and "元" in str(certified[k].display_unit or "")
+                is_desc_yuan = "元" in desc and not _FEN_DESC_RE.search(desc)
+                is_num_yuan = (
+                    stype == "number"
+                    and not _FEN_DESC_RE.search(desc)
+                    and "百分比" not in desc
+                    and "%" not in desc
+                )
+                if is_certified_yuan or is_desc_yuan or is_num_yuan or has_float:
+                    yuan_cols.append(k)
+                elif (
+                    k not in certified
+                    and stype == "integer"
+                    and not is_desc_yuan
+                    and (
+                        _FEN_DESC_RE.search(desc)
+                        or (_FEN_INTEGER_COL_RE.search(k) and not _SCORE_LIKE_DESC_RE.search(desc))
+                    )
+                ):
+                    fen_cols.append(k)
+            if yuan_cols:
+                out.append(
+                    "【金额单位核对】以下字段在行表中已为「元」（"
+                    + "、".join(yuan_cols[:12])
+                    + "），SQL 计算与答复严禁再除以 100！"
+                )
+            if fen_cols:
+                out.append(
+                    "【金额单位核对】以下字段接口原值为「分」（"
+                    + "、".join(fen_cols[:12])
+                    + "），换算元须在 SQL 中除以 100.0。"
+                )
+            score_cols = [
+                k for k in keys
+                if k not in blanked and not _SENSITIVE_COL_KEY.search(k) and _SCORE_COL_RE.search(k)
+            ]
+            if len(score_cols) >= 2:
+                score_desc = [
+                    f"{k}（{merged_col_labels[k]}）" if merged_col_labels.get(k) else k
+                    for k in score_cols[:8]
+                ]
+                out.append("这些行有多个评分列: " + "; ".join(score_desc) + "。请严格对照用户指定的评分维度，勿混用。")
+            doc_no_cols = [
+                k for k in keys
+                if (
+                    k not in blanked
+                    and not _SENSITIVE_COL_KEY.search(k)
+                    and not _EXCLUDED_ENTITY_ID_RE.search(k)
+                    and _DOC_NO_COL_RE.search(k)
+                )
+            ]
+            if len(doc_no_cols) >= 2:
+                doc_desc = [
+                    f"{k}（{merged_col_labels[k]}）" if merged_col_labels.get(k) else k
+                    for k in doc_no_cols[:10]
+                ]
+                out.append(
+                    "这些行有多个单号/编号列: "
+                    + "; ".join(doc_desc)
+                    + "。请严格区分内部主键 id、业务单号、商户订单号与支付单号/渠道单号，按用户所问字段核对。"
+                )
+            clock_cols = [k for k in keys if _TIME_KEY.search(k)][:6]
+            unit_meta = {"yuan_cols": tuple(yuan_cols), "fen_cols": tuple(fen_cols)}
+            sibling_meta = {
+                "scores": tuple(score_cols),
+                "doc_nos": tuple(doc_no_cols),
+                "clocks": tuple(clock_cols),
+            }
             sib_prepared = None
             if allow_cluster_probe and rows is not None and summary is None:
                 sib_prepared = self._prepare_s3_probe(
@@ -1192,10 +1479,22 @@ class ActorKnowledge:
                 observed = rows if rows is not None else ([] if data is None else [data])
                 effective_complete = whole if rows is not None else True
                 display_slice = observed if (effective_complete and len(observed) <= 30) else observed[:3]
+                use_deep = rows is None or len(display_slice) <= 10
+                list_cap = 20 if rows is None else 5
                 shown_rows = [
-                    self._row(r, () if expand_tiny_guessed else fields) if isinstance(r, dict) else r
+                    self._format_shown_row(
+                        r,
+                        () if expand_tiny_guessed else fields,
+                        deep=use_deep,
+                        max_list_items=list_cap,
+                    ) if isinstance(r, dict) else r
                     for r in display_slice
                 ]
+                if rows is not None and use_deep and len(json.dumps(shown_rows, ensure_ascii=False)) > 9000:
+                    shown_rows = [
+                        self._format_shown_row(r, () if expand_tiny_guessed else fields) if isinstance(r, dict) else r
+                        for r in display_slice
+                    ]
                 clock_notes: list = []
                 if rows is not None:
                     row_keys = tuple(dict.fromkeys(
@@ -1213,6 +1512,8 @@ class ActorKnowledge:
                     "published": tuple(dict.fromkeys((*props, *fields))) if not observed else (),
                     "column_labels": merged_col_labels,
                     "code_maps": code_maps,
+                    "unit_meta": unit_meta,
+                    "sibling_meta": sibling_meta,
                     "already_redacted": True,
                 }
                 prepared["schema_owner_dept_fields"] = tuple(
@@ -1374,7 +1675,15 @@ class ActorKnowledge:
         out = list(prepared["out"])
         data_lines = set(prepared["data_lines"])
         if row_sink is not None:
-            info = row_sink(**prepared["row_sink_payload"])
+            sink_payload = dict(prepared["row_sink_payload"])
+            try:
+                sink_params = inspect.signature(row_sink).parameters
+                accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sink_params.values())
+                if not accepts_kw:
+                    sink_payload = {k: v for k, v in sink_payload.items() if k in sink_params}
+            except (TypeError, ValueError):
+                pass
+            info = row_sink(**sink_payload)
             cols_preview = ",".join(str(c) for c in (info.get("columns") or ())[:20])
             out.append(
                 f"本轮行表 {info['name']}，读取回执 {info['receipt']}"
@@ -1382,8 +1691,63 @@ class ActorKnowledge:
             )
             data_lines.add(len(out))
             out.append(json.dumps(info, ensure_ascii=False))
+            if (
+                not info.get("complete")
+                and isinstance(info.get("total"), int)
+                and info["total"] > int(info.get("row_count") or 0)
+            ):
+                out.append(
+                    f"【未读全警告】本接口共有 total={info['total']} 条，当前仅读到 {info['row_count']} 条（complete=False）；"
+                    f"若需列出全部、统计、筛选或找极值，请加大 pageSize 或传 fields 翻页读全后再汇总，"
+                    f"不得拿单页 {info['row_count']}/{info['total']} 当全量答复。"
+                )
             observed = prepared["row_sink_payload"]["rows"]
             if observed:
+                nested_hints: list[str] = []
+                for r in observed[:5]:
+                    if not isinstance(r, dict):
+                        continue
+                    for col, val in r.items():
+                        if not isinstance(col, str) or _SENSITIVE_COL_KEY.search(col):
+                            continue
+                        if isinstance(val, list):
+                            first_obj = next((x for x in val if isinstance(x, dict)), None)
+                            if first_obj is not None:
+                                for sub_k in first_obj:
+                                    if not isinstance(sub_k, str) or _SENSITIVE_COL_KEY.search(sub_k):
+                                        continue
+                                    hint = f"{col}[].{sub_k} -> json_extract({col}, '$[0].{sub_k}') 或 json_each({col})"
+                                    if hint not in nested_hints:
+                                        nested_hints.append(hint)
+                                    if len(nested_hints) >= 6:
+                                        break
+                            if len(nested_hints) >= 6:
+                                break
+                            continue
+                        if not isinstance(val, dict):
+                            continue
+                        for sub_k, sub_v in val.items():
+                            if not isinstance(sub_k, str) or _SENSITIVE_COL_KEY.search(sub_k):
+                                continue
+                            hint = f"{col}.{sub_k} -> json_extract({col}, '$.{sub_k}')"
+                            if hint not in nested_hints:
+                                nested_hints.append(hint)
+                            if isinstance(sub_v, dict):
+                                for leaf_k in sub_v:
+                                    if isinstance(leaf_k, str) and not _SENSITIVE_COL_KEY.search(leaf_k):
+                                        leaf_hint = f"{col}.{sub_k}.{leaf_k} -> json_extract({col}, '$.{sub_k}.{leaf_k}')"
+                                        if leaf_hint not in nested_hints:
+                                            nested_hints.append(leaf_hint)
+                                        if len(nested_hints) >= 6:
+                                            break
+                            if len(nested_hints) >= 6:
+                                break
+                        if len(nested_hints) >= 6:
+                            break
+                    if len(nested_hints) >= 6:
+                        break
+                if nested_hints:
+                    out.append("嵌套对象列（SQL 可用 json_extract(列名, '$.子键') 读取）：" + "；".join(nested_hints[:6]))
                 data_lines.add(len(out))
                 shown_rows = prepared["shown_rows"]
                 has_int_time = any(
@@ -1406,7 +1770,7 @@ class ActorKnowledge:
                           if info["complete"] and len(observed) <= 30 else "")
                 if inline and len(inline) <= 9000:
                     out.append(f"全部行（共 {len(observed)} 行，已读完所有页；内联时间字段已按本应用时区换算为 YYYY-MM-DD HH:MM:SS，单表原样字段或名单可直接引用上方读取回执交付，"
-                               f"无需再调 tables/sql 重复取行；若需分转元÷100.0 等单位换算、子集计数、多行聚合、差额、分组或排序极值，须调 sql 计算，{sql_time_note}）：" + inline)
+                               f"无需再调 tables/sql 重复取行；若需按字段实际单位换算（仅标注为「分」的接口原值须 ÷100.0；已为「元」的字段严禁再 ÷100）、子集计数、多行聚合、差额、分组或排序极值，须调 sql 计算，{sql_time_note}）：" + inline)
                 else:
                     out.append("样例（不是全表）：" + json.dumps(shown_rows[:3], ensure_ascii=False)[:2600])
             else:

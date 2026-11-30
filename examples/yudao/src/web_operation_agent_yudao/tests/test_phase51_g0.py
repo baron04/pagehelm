@@ -984,22 +984,9 @@ class Phase51G0Tests(unittest.TestCase):
                         {"field": "entryTime", "value": "2026-10-25 00:00:00"},
                     ],
                 })),
-                lambda msgs: _reply(("finish", {
+                lambda _msgs: _reply(("finish", {
                     "status": "done",
                     "answer": "已创建员工档案张三（ID=901）。",
-                    "items": [{
-                        "item": "新增员工张三",
-                        "kind": "write",
-                        "status": "delivered",
-                        "receipts": [
-                            next(
-                                line.split("：", 1)[1].strip()
-                                for m in reversed(msgs)
-                                for line in str(m.get("content") or "").splitlines()
-                                if "本轮工具回执：" in line
-                            )
-                        ],
-                    }],
                 })),
             ])
             executor = YudaoTurnExecutor(
@@ -1072,7 +1059,6 @@ class Phase51G0Tests(unittest.TestCase):
                 _reply(("finish", {
                     "status": "cannot",
                     "answer": "合同缺少对应回款计划，未擅自新建回款计划。",
-                    "items": [{"item": "登记实际回款", "kind": "write", "status": "undelivered", "receipts": []}],
                 })),
             ])
             channel_guard = _Channel(page_url="https://app.test/#/index", decision="approved", principal=principal)
@@ -2058,15 +2044,15 @@ class Phase51G0Tests(unittest.TestCase):
         )
         docs = {
             "paths": {
-                "/admin-api/erp/purchase-order/create": {
+                "/admin-api/erp/purchase-return/create": {
                     "post": {
-                        "tags": ["管理后台 - ERP 采购订单"],
-                        "summary": "创建采购订单",
+                        "tags": ["管理后台 - ERP 采购退货"],
+                        "summary": "创建采购退货单",
                         "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErpPurchaseOrderSaveReqVO"}}}},
                         "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/CommonResultLong"}}}}},
                     }
                 },
-                "/admin-api/erp/purchase-order/get": {
+                "/admin-api/erp/purchase-return/get": {
                     "get": {"responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/CommonResultErpPurchaseOrderRespVO"}}}}}}
                 },
                 "/admin-api/erp/supplier/simple-list": {"get": {"responses": {"200": {"description": "ok"}}}},
@@ -2173,7 +2159,7 @@ class Phase51G0Tests(unittest.TestCase):
                     return {"id": 21, "name": "M6螺丝", "unitId": 31, "unitName": "盒"}
                 if path == "erp/product-unit/simple-list":
                     return [{"id": 31, "name": "盒"}]
-                if path == "erp/purchase-order/get":
+                if path == "erp/purchase-return/get":
                     return dict(self.created[int(params["id"])])
                 return []
 
@@ -2190,7 +2176,7 @@ class Phase51G0Tests(unittest.TestCase):
         self.assertEqual(wms_sku.reference_entity, "wms/item-sku")
 
         directory = build_yudao_write_directory(docs=docs, source=None, ui=None)
-        po_entry = next(e for e in directory if e["kind"] == "compiled_create" and e["entity"] == "erp/purchase-order")
+        po_entry = next(e for e in directory if e["kind"] == "compiled_create" and e["entity"] == "erp/purchase-return")
         self.assertIn("items", po_entry["collections"])
         contract_line = format_write_entry_line(po_entry)
         self.assertIn("lines=[", contract_line)
@@ -2198,7 +2184,7 @@ class Phase51G0Tests(unittest.TestCase):
 
         handler = CompiledCreateHandler(port)
         bad_inputs = {
-            "entity": "erp/purchase-order",
+            "entity": "erp/purchase-return",
             "fields": [{"field": "supplierId", "value": "华为供应商"}, {"field": "orderTime", "value": "2026-10-25"}],
             "lines": [{"collection": "items", "fields": [{"field": "productId", "value": "M6螺丝"}, {"field": "count", "value": 9}]}],
         }
@@ -2215,14 +2201,14 @@ class Phase51G0Tests(unittest.TestCase):
         with self.assertRaises(BusinessToolRequestError) as ctx_borrow:
             handler.validate_provenance(
                 bad_inputs,
-                ("给华为供应商新建采购订单，采购日期 2026-10-25，明细要 M6螺丝 5",),
+                ("给华为供应商新建采购退货单，日期 2026-10-25，明细要 M6螺丝 5",),
                 bad_proposal,
-                existing_values={"erp/supplier": ("华为供应商",), "erp/product": ("M6螺丝",), "erp/purchase-order": ("9",)},
+                existing_values={"erp/supplier": ("华为供应商",), "erp/product": ("M6螺丝",), "erp/purchase-return": ("9",)},
             )
         self.assertIn("9", str(ctx_borrow.exception))
 
         good_inputs = {
-            "entity": "erp/purchase-order",
+            "entity": "erp/purchase-return",
             "fields": [{"field": "supplierId", "value": "华为供应商"}, {"field": "orderTime", "value": "2026-10-25"}],
             "lines": [{"collection": "items", "fields": [{"field": "productId", "value": "M6螺丝"}, {"field": "count", "value": 5}]}],
         }
@@ -2238,9 +2224,9 @@ class Phase51G0Tests(unittest.TestCase):
         )
         handler.validate_provenance(
             good_inputs,
-            ("给华为供应商新建采购订单，采购日期 2026-10-25，明细要 M6螺丝 5",),
+            ("给华为供应商新建采购退货单，日期 2026-10-25，明细要 M6螺丝 5",),
             good_proposal,
-            existing_values={"erp/supplier": ("华为供应商",), "erp/product": ("M6螺丝",), "erp/purchase-order": ("9",)},
+            existing_values={"erp/supplier": ("华为供应商",), "erp/product": ("M6螺丝",), "erp/purchase-return": ("9",)},
         )
         self.assertTrue(any("（主数据属性）" in d.text for d in spec.details))
         self.assertEqual(spec.args["payload"]["items"][0]["productUnitId"], 31)

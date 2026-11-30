@@ -250,10 +250,10 @@ class NativeHostTests(unittest.TestCase):
         writing_get="/admin-api/fixture/initializing-list"
         self.config=replace(self._fence(writing_gets=[writing_get],
             scan={"reasons":{writing_get:"FixtureMapper.insert"}}),
-            native_page_admission="read-only-window",location_bindings=True,
+            native_page_admission="read-only-window",
             native_page_disabled_handlers=frozenset({"query","paging","fields","lines"}))
         with self.assertRaises(ValueError):
-            replace(self.config,native_writes=True)
+            replace(self.config,native_write_preparation=True,native_writes=True)
         guard=NativePageGuard(frozenset(),writing_gets=frozenset({writing_get}))
         proxy=RealGuardProxy(upstream="http://127.0.0.1:9",origin="https://fixture.test",
             guard=guard,resolve_actor=lambda *_:"a"*64).start()
@@ -271,7 +271,8 @@ class NativeHostTests(unittest.TestCase):
         for handler in ("query","paging","fields","lines"):
             self.assertTrue(executor.goal_port.review.permits(handler,"/unregistered","unknown"))
         names={p.schema["function"]["name"] for p in executor.profile.procedures}
-        self.assertTrue({"goto","fill_fields","filter_page","open_record"}<=names)
+        self.assertTrue({"goto","fill_fields","observe","highlight"}<=names)
+        self.assertNotIn("filter_page",names)
         self.chat.return_value.complete.assert_not_called()
 
     def test_normal_host_budget_and_write_opt_in_reach_the_real_executor(self):
@@ -307,8 +308,8 @@ class NativeHostTests(unittest.TestCase):
         self.assertNotIn("summary", tools["call_api"]["properties"])
         self.assertNotIn("deliver", tools["call_api"]["properties"])
         self.assertNotIn("read_answer", tools["finish"]["properties"])
-        self.assertIn("items", tools["finish"]["required"])
-        self.assertIn("kind", tools["finish"]["properties"]["items"]["items"]["required"])
+        self.assertNotIn("items", tools["finish"]["properties"])
+        self.assertEqual(tools["finish"]["required"], ["status", "answer"])
         # The untraced-number closing check is wired for row-table turns too
         # (v1.10): the profile hook is present on every product executor.
         self.assertIsNotNone(executor.profile.untraced_numbers)
@@ -350,7 +351,7 @@ class NativeHostTests(unittest.TestCase):
     def test_read_only_window_can_prepare_without_binding_or_dispatch(self):
         from web_operation_agent_yudao.host.page_guard import NativePageGuard
         self.config = replace(self.config, native_page_admission="read-only-window",
-                              native_write_preparation=True, location_bindings=False)
+                              native_write_preparation=True)
         guard = NativePageGuard(frozenset(), writing_gets=frozenset())
         proxy = RealGuardProxy(upstream="http://127.0.0.1:9", origin="https://fixture.test",
                                guard=guard, resolve_actor=lambda *_: "a" * 64).start()
@@ -405,6 +406,7 @@ class NativeHostTests(unittest.TestCase):
         self.assertIsInstance(executor.harness, TurnHarness)
         self.assertTrue(executor.config.allow_business_mutations)
         self.assertIn("submit", executor.config.disabled_actions)
+        from web_operation_agent_yudao.writes.write_domain_ops import DOMAIN_OP_NAMES
         self.assertEqual(executor.application.business_tools.mutation_tool_names, frozenset({
             "crm_customer_create", "crm_customer_update", "crm_contact_create", "crm_contact_update",
             "crm_follow_up_create", "erp_supplier_create", "erp_supplier_update",
@@ -413,14 +415,17 @@ class NativeHostTests(unittest.TestCase):
             "crm_clue_create", "crm_clue_update", "erp_product_create", "erp_product_update",
             "erp_product_unit_create", "erp_product_unit_update", "erp_account_create", "erp_account_update",
             "erp_document_status", "promotion_coupon_template_status", "promotion_seckill_activity_close",
-            "system_dept_create", "system_dept_update", "product_brand_create", "product_brand_update", "product_category_create",
+            "system_dept_create", "system_dept_update", "system_notice_update",
+            "product_brand_create", "product_brand_update", "product_category_create",
             "crm_customer_put_pool", "crm_customer_receive", "crm_customer_lock", "crm_customer_deal_status",
             "crm_receivable_plan_create", "create_record", "update_record",
-            "toggle_record_status", "assign_record_relations"}))
+            "toggle_record_status", "assign_record_relations", *DOMAIN_OP_NAMES}))
         # Required dictionary choices are absent in this actor fixture: these
         # operations must not become malformed schemas or guessed numeric inputs.
         self.assertNotIn("system_notice_create", executor.application.business_tools.mutation_tool_names)
         self.assertNotIn("oa_announcement_create", executor.application.business_tools.mutation_tool_names)
+        notice_update = executor.application.ports.operations.tools.get("system_notice_update")
+        self.assertNotIn("type", notice_update.schema["function"]["parameters"]["properties"]["changes"]["properties"])
         follow = executor.application.ports.operations.tools.get("crm_follow_up_create")
         self.assertEqual(follow.schema["function"]["parameters"]["properties"]["type"]["enum"], ["合成电话"])
         self.assertIn("yudao.write", executor.application.ports.identity.required_scopes)
@@ -434,7 +439,8 @@ class NativeHostTests(unittest.TestCase):
                         {"native_create_policies": (path,)}, {"native_create_class": path},
                         {"native_filter_policies": (path,)}, {"native_action_effect_review": "old-review"},
                         {"native_navigation": True}, {"auto_read_catalog": True},
-                        {"native_live_forms": False}, {"page_reach_steps": 8}):
+                        {"native_live_forms": False}, {"page_reach_steps": 8},
+                        {"location_bindings": True}):
             with self.subTest(changes=changes), self.assertRaises(TypeError):
                 replace(self.config, **changes)
 
@@ -571,24 +577,6 @@ class NativeHostTests(unittest.TestCase):
             "writing_gets": ["/admin-api/pms/pm/project-group/list"], "scan": {"get_handlers": 3}}, **changes}))
         return replace(self.config, native_read_policy=policy, native_guard_port=0,
                        source_release="fixture-release")
-
-    def test_location_bindings_are_explicit_and_reach_the_runtime_and_real_profile(self):
-        from web_operation_agent_yudao.rules.ui_source import UiSource
-        from web_operation_agent_yudao.reads.location import LocationProcedures
-        self.config = replace(self._fence(), location_bindings=True)
-        with patch("web_operation_agent_yudao.host.guard_proxy.NativeGuardProxy"), \
-                patch("web_operation_agent_yudao.host.page_guard.NativePageGuard"), \
-                patch("web_operation_agent_yudao.host.native_server.UiSource.read", return_value=UiSource.none()):
-            host = self.host()
-            bootstrap = host.bootstrap("synthetic-a", "1", "native-tab")
-            self.assertTrue(bootstrap["config"]["pageControllerModule"].endswith("?bindings=1"))
-            executor = host._sessions[("1", "1", "native-tab")].session.runner.executor
-            self.assertIsInstance(executor.procedures, LocationProcedures)
-            names = {p.schema["function"]["name"] for p in executor.profile.procedures}
-            self.assertIn("filter_page", names)
-            self.assertIn("fill_fields", names)
-        with self.assertRaises(ValueError):
-            replace(self.config, native_writes=True)
 
     def test_method_fence_binds_live_forms_inside_the_applications_window(self):
         from web_operation_agent_yudao.rules.ui_source import UiSource

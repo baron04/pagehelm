@@ -1350,6 +1350,49 @@ class Phase47Step1BaseTests(unittest.TestCase):
         self.assertNotIn("mod/item-13", res_conc.feedback)
         check_turn_target_selection(conc_policy_turn)
 
+    def test_t12b_clean_flat_second_precheck_failure_triggers_form_fallback_without_fuse_kill(self):
+        import os
+        from web_operation_agent.business.errors import BusinessToolRequestError
+        from web_operation_agent.business.write_pipeline import PipelineOutcome
+        from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
+
+        loop = YudaoTurnExecutor.__new__(YudaoTurnExecutor)
+        loop.conventions = ()
+        loop.goal_port = None
+        loop.knowledge = NS(handoffs=(), turn_targets=None)
+        loop._earlier_words = ()
+        loop.profile = NS(mutation_prefill=None)
+        s = NS(
+            step=1,
+            terminal_reason="",
+            message=NS(text="新增招聘岗位"),
+            obs=None,
+            ledger=NS(append=lambda *a, **kw: None),
+        )
+        turn: dict = {}
+        refused = PipelineOutcome(
+            "refused",
+            proposal=None,
+            reason="agent_refused",
+            error=BusinessToolRequestError("字段 salaryUnit 字典校验失败"),
+            asked=False,
+        )
+        writes = NS()
+        args = {"entity": "hrm/recruit/post", "fields": [{"field": "minSalary", "value": "18000"}]}
+        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "clean_flat"}), \
+             patch.object(ModelDrivenTurnExecutor, "_propose", return_value=LoopToolResult("没有执行：校验失败", kind="write", state="refused", dispatch="not_dispatched", write_outcome=refused)) as base_propose:
+            r1 = loop._propose(s, writes, "create_record", args, turn)
+            r2 = loop._propose(s, writes, "create_record", args, turn)
+            r3 = loop._propose(s, writes, "create_record", args, turn)
+
+        self.assertEqual(base_propose.call_count, 2)
+        self.assertNotIn("不要继续重试编译写", r1.feedback)
+        self.assertIn("fill_fields", r2.feedback)
+        self.assertIn("已暂停继续重试 compiled write", r3.feedback)
+        self.assertEqual(r3.error_code, "compiled_write_fallback_to_form")
+        self.assertEqual(s.terminal_reason, "")
+        self.assertEqual(turn["_compiled_write_failures"][("create_record", "hrm/recruit/post")], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

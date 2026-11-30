@@ -1,12 +1,14 @@
 """Application knowledge and bounded page procedures for YudaoTurnExecutor."""
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 import contextlib
 from dataclasses import replace
 import hashlib
 import json
 import re
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from web_operation_agent.business.errors import (
@@ -25,6 +27,7 @@ from web_operation_agent.execution.draft_handoff import (
     handoff_draft,
     opening_changes_refusal,
     unrestorable_form,
+    value_matches,
 )
 from web_operation_agent.execution.model_loop_contracts import AnswerTarget, LoopToolResult
 from web_operation_agent.execution.read_summary import SummaryRefused
@@ -33,13 +36,14 @@ from web_operation_agent.goal.data import DataRefused
 from web_operation_agent.privacy import redact_sensitive_assignments
 from web_operation_agent.schemas.browser import MAX_SCROLL_PAGES
 
+from web_operation_agent.execution.turn_tables import _strip_comments
 from ..reads import bound_data_reads
 from ..reads.api_content import fenced, redacted
 from ..reads.record_access import contact_can_edit, customer_can_edit
 from ..reads.turn_tables import TurnReadError, date_range
 from ..writes.live_forms import SUBMIT_WORDS, observed_radio_choices, plain
 from ..writes.write_intent import WriteIntent, classify_write_intent
-from .actor_knowledge import QueryParametersError
+from .actor_knowledge import ActorKnowledge, QueryParametersError
 from .page_prompts import (
     VERIFY_SYSTEM,
     VERIFY_WRITES,
@@ -81,6 +85,142 @@ _SCOPE = re.compile(r"(?:form|dialog|dialog_labelledby|dialog_describedby):")
 _FMS_DUAL_MONTH_TRIGGER = re.compile(
     r"凭证|账套|会计期间?|科目余额|总账|明细账|资产负债表|利润表|现金流量表|结账|期初|损益|试算|fms"
 )
+_VALIDITY_COL_RE = re.compile(r"\b(valid(?:Start|End)?Time|expire(?:d|ation)?Time|invalidTime)\b", re.I)
+_VALIDITY_PROMPT_CUE_RE = re.compile(r"有效期|过期|失效|到期|截止|时间窗|生效|有效期内|已过|未过|时间范围")
+_SQL_WHERE_CLAUSE_RE = re.compile(
+    r"\bWHERE\b([\s\S]*?)(?=\bGROUP\s+BY\b|\bORDER\s+BY\b|\bHAVING\b|\bLIMIT\b|\bUNION\b|\)|$)",
+    re.I,
+)
+_SQL_AGG_RE = re.compile(r"\b(?:COUNT|SUM|AVG|TOTAL)\s*\(|\bGROUP\s+BY\b", re.I)
+_SQL_EXTREMUM_RE = re.compile(r"\bORDER\s+BY\b[\s\S]*\bLIMIT\s+\d+|\b(?:MAX|MIN)\s*\(", re.I)
+_OVERALL_EXTREMUM_CUE_RE = re.compile(r"全部.{0,6}(?:最|排|单)|所有.{0,6}(?:最|排|单)|整体.{0,6}(?:最|排|单)")
+
+
+def _kind_grounded_in_requests(kind: str, current_request: str, earlier_requests: tuple[str, ...] = ()) -> bool:
+    """Return whether a `find_record(kind=...)` filter is grounded in user request text."""
+    clean_kind = str(kind or "").strip()
+    if not clean_kind:
+        return True
+    combined = " ".join(part for part in (*(earlier_requests or ()), current_request or "") if part).strip()
+    if not combined:
+        return True
+    combined_cf = combined.casefold()
+    if clean_kind.casefold() in combined_cf:
+        return True
+    tokens = re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9]{2,}", clean_kind.casefold())
+    return any(tok in combined_cf for tok in tokens)
+
+
+def _form_baseline_key(element) -> tuple[str, str] | None:
+    """Return the `(form_scope, form_lifetime_or_instance)` baseline key for a form element."""
+    if element is None:
+        return None
+    attrs = getattr(element, "attrs", None) or {}
+    scope = attrs.get("form_scope")
+    instance = attrs.get("form_lifetime") or attrs.get("form_instance")
+    return (str(scope), str(instance)) if scope and instance else None
+
+
+def _is_noop_update_form(policy_turn: dict | None, element) -> bool:
+    """Return True when `element` belongs to an `update` form with zero actual changes yet."""
+    if not isinstance(policy_turn, dict):
+        return False
+    key = _form_baseline_key(element)
+    if key is None:
+        return False
+    loaded = (policy_turn.get("form_baselines") or {}).get(key)
+    if getattr(loaded, "mode", None) != "update":
+        return False
+    return key not in (policy_turn.get("form_changed_keys") or ())
+
+
+def _scope_control_snapshot(obs, scope: str) -> tuple[tuple[str, ...], ...]:
+    """Return a normalized snapshot of non-button controls in `scope` to detect click mutations."""
+    items: list[tuple[str, ...]] = []
+    for e in getattr(obs, "elements", ()) or ():
+        attrs = getattr(e, "attrs", None) or {}
+        if attrs.get("form_scope") != scope or e.role == "button":
+            continue
+        items.append((
+            str(e.role or ""),
+            str(attrs.get("field") or ""),
+            str(attrs.get("field_label") or ""),
+            str(attrs.get("title") or ""),
+            str(attrs.get("value") or ""),
+            str(attrs.get("selected_option") or ""),
+            str(attrs.get("selected_options") or ""),
+            str(attrs.get("aria-checked") or ""),
+        ))
+    items.sort()
+    return tuple(items)
+
+
+def _norm_api_path(raw: object) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    return txt if txt.startswith("/admin-api/") else "/admin-api/" + txt.lstrip("/")
+
+
+def _norm_filter_scalar(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    txt = str(value if value is not None else "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}\s+(?:00:00:00|23:59:59)", txt):
+        return txt[:10]
+    return txt
+
+
+def _normalized_query_filters(params: dict | None) -> dict[str, tuple[str, ...]]:
+    """Canonicalize query parameters across page_query string indices and JSON lists/scalars."""
+    indexed: dict[str, list[tuple[int, str]]] = {}
+    out: dict[str, tuple[str, ...]] = {}
+    for k, v in (params or {}).items():
+        if not isinstance(k, str) or k in {"pageNo", "pageSize"} or v in (None, "", [], ()):
+            continue
+        m_idx = re.fullmatch(r"([A-Za-z][A-Za-z0-9_]*)\[(\d+)\]", k)
+        if m_idx:
+            base, idx = m_idx.group(1), int(m_idx.group(2))
+            indexed.setdefault(base, []).append((idx, _norm_filter_scalar(v)))
+        elif isinstance(v, (list, tuple)):
+            vals = tuple(_norm_filter_scalar(item) for item in v if item not in (None, ""))
+            if vals:
+                out[k] = vals
+        else:
+            val = _norm_filter_scalar(v)
+            if val:
+                out[k] = (val,)
+    for base, items in indexed.items():
+        items.sort(key=lambda pair: pair[0])
+        out[base] = tuple(val for _idx, val in items if val)
+    return out
+
+
+def _outer_where_text(clean_sql: str) -> str:
+    """Extract the top-level (depth 0) WHERE clause from `clean_sql`, ignoring CTEs/subqueries."""
+    out: list[str] = []
+    depth = 0
+    i, n = 0, len(clean_sql)
+    while i < n:
+        ch = clean_sql[i]
+        if ch in "'\"`":
+            j = i + 1
+            while j < n and (clean_sql[j] != ch or (j + 1 < n and clean_sql[j + 1] == ch)):
+                j += 2 if (j + 1 < n and clean_sql[j] == ch and clean_sql[j + 1] == ch) else 1
+            if depth == 0:
+                out.append(clean_sql[i:j + 1])
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(ch)
+        i += 1
+    top_sql = "".join(out)
+    m = _SQL_WHERE_CLAUSE_RE.search(top_sql)
+    return m.group(1) if m else ""
 
 
 def _found_candidate_pairs(found: list) -> list[tuple[str, object]]:
@@ -161,6 +301,29 @@ def _draft_field_named(label: str, text: str, *, labels=()) -> bool:
     return any(word in text for word in aliases.get(label, (label,)))
 
 
+def _value_mentioned_in_request(value: str, compact_request: str) -> bool:
+    """Match an entered field value against the user's request, including common date notations."""
+    compact_val = re.sub(r"\s+", "", value or "")
+    if not compact_val:
+        return False
+    if compact_val in compact_request:
+        return True
+    date_m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)", value.strip())
+    if date_m:
+        y, mo, d = int(date_m.group(1)), int(date_m.group(2)), int(date_m.group(3))
+        variants = (
+            f"{y}年{mo}月{d}日",
+            f"{y}年{mo:02d}月{d:02d}日",
+            f"{mo}月{d}日",
+            f"{mo:02d}月{d:02d}日",
+            f"{y}/{mo}/{d}",
+            f"{y}/{mo:02d}/{d:02d}",
+        )
+        if any(v in compact_request for v in variants):
+            return True
+    return False
+
+
 def _unrequested_draft_fields(
     fields: list[dict],
     current: str,
@@ -177,7 +340,7 @@ def _unrequested_draft_fields(
     return [
         label for label, value in items
         if label in labels and label not in named_now
-        and not (value and re.sub(r"\s+", "", value) in current)
+        and not _value_mentioned_in_request(value, current)
         and (named_now or not _draft_field_named(label, history, labels=labels))
     ]
 
@@ -411,7 +574,8 @@ class YudaoProceduresBase:
     """Application knowledge and bounded page procedures for the shared loop."""
 
     def __init__(self, knowledge, goal_port, origin, *, turn_context: SlimTurnContext | None = None,
-                 conventions=(), publish_step=None, check_fired=None):
+                 conventions=(), publish_step=None, check_fired=None, check_opening_drops=None,
+                 check_edit_ambiguity=None):
         self.knowledge, self.goal_port = knowledge, goal_port
         self.conventions = tuple(conventions or ())
         self.application = SimpleNamespace(descriptor=SimpleNamespace(origin=origin))
@@ -420,7 +584,54 @@ class YudaoProceduresBase:
         self.turn_context = turn_context if turn_context is not None else SlimTurnContext()
         self._publish_step_cb = publish_step
         self._check_fired_cb = check_fired
+        self._check_opening_drops_cb = check_opening_drops
+        self._check_edit_ambiguity_cb = check_edit_ambiguity
         self._last_action_receipt = None
+
+    def _clear_noop_form_state(self, policy_turn: dict | None, element) -> None:
+        """Clear pending draft handoff markers for a no-op update form so finish() will not demand handoff."""
+        self.form_fill = None
+        if not isinstance(policy_turn, dict):
+            return
+        fk = _form_baseline_key(element)
+        scope = str((getattr(element, "attrs", None) or {}).get("form_scope") or "")
+        entries = policy_turn.get("draft_form_entries")
+        if isinstance(entries, set):
+            if fk is not None:
+                policy_turn["draft_form_entries"] = {
+                    b for b in entries
+                    if not (isinstance(b, tuple) and len(b) >= 5 and (b[2], b[4]) == fk)
+                }
+            elif scope:
+                policy_turn["draft_form_entries"] = {
+                    b for b in entries
+                    if not (isinstance(b, tuple) and len(b) >= 3 and b[2] == scope)
+                }
+
+    def _pre_handoff_refusal(self, s, policy_turn, element, *, request_text: str = "") -> LoopToolResult | None:
+        if policy_turn is None or element is None:
+            return None
+        amb_cb = getattr(self, "_check_edit_ambiguity_cb", None)
+        if callable(amb_cb):
+            amb_res = amb_cb(s, policy_turn, element, request_text)
+            if amb_res is not None:
+                return amb_res
+        cb = getattr(self, "_check_opening_drops_cb", None)
+        if not callable(cb):
+            return None
+        drops = cb(s, policy_turn, element, request_text) or ()
+        if not drops:
+            return None
+        detail = "；".join(f"{lbl}（{prop}）：原值={orig} → 当前表单为空" for prop, lbl, orig, _ in drops)
+        return LoopToolResult(
+            "不能标出提交按钮：编辑表单打开时页面自动清空了原记录已有字段，直接保存会覆盖丢失原值（"
+            + detail
+            + "）。如能在页面上补选恢复原值请恢复后再交接；若无法恢复请勿标出提交按钮，"
+              "直接说明已填草稿与上述清空风险由用户自行核对处理。",
+            kind="page",
+            state="refused",
+            error_code="opening_changes",
+        )
 
     def _ctx(self) -> SlimTurnContext:
         ctx = getattr(self, "turn_context", None)
@@ -674,7 +885,33 @@ class YudaoProceduresBase:
                 if name == "tables":
                     data = store.describe()
                 elif name == "sql":
+                    sql_text = str(args.get("query") or "")
+                    sql_key = (
+                        tuple(getattr(store, "tables", {}).keys()),
+                        " ".join(sql_text.split()),
+                        bool(ctx.explicit_sort),
+                    )
+                    sql_dup_map = (
+                        policy_turn.setdefault("_sql_dup_counts", {})
+                        if isinstance(policy_turn, MutableMapping)
+                        else None
+                    )
+                    if isinstance(sql_dup_map, dict):
+                        prev_count, prev_ref = sql_dup_map.get(sql_key, (0, ""))
+                        if prev_count >= 2:
+                            ref_hint = f"（上次结果表：{prev_ref}）" if prev_ref else ""
+                            return LoopToolResult(
+                                f"相同 SQL 在当前行表未变化的情况下已连续执行 {prev_count} 次，结果恒等{ref_hint}；"
+                                "请勿重复执行同一查询。如仍有尚未查询的关联行表（如 *_sib）或其它接口请改查新表，否则请直接调用 finish 如实交付。",
+                                kind="read",
+                                state="refused",
+                                error_code="duplicate_sql_query",
+                            )
                     data = store.query(args["query"], preserve_default_order=not ctx.explicit_sort)
+                    if isinstance(sql_dup_map, dict):
+                        prev_count, prev_ref = sql_dup_map.get(sql_key, (0, ""))
+                        new_ref = str(data.get("table_ref") or prev_ref) if isinstance(data, dict) else prev_ref
+                        sql_dup_map[sql_key] = (prev_count + 1, new_ref)
                     if policy_turn is not None and isinstance(data, dict):
                         if re.search(
                             r"\b(?:FROM|JOIN)\s+[\"'`]?(?:t\d+(?:_sib\d*)?|q\d+|q_prev)[\"'`]?\b",
@@ -698,6 +935,11 @@ class YudaoProceduresBase:
                 if name == "sql" and isinstance(data, dict):
                     if data.get("order_enforced"):
                         body += "\n[程序顺序约束] 用户未指定排序方式，已移除 SQL 中擅自添加的 ORDER BY，恢复应用列表默认顺序。"
+                    sql_guard_note = self._post_sql_guard_notes(
+                        store, str(args.get("query") or ""), data, policy_turn=policy_turn
+                    )
+                    if sql_guard_note:
+                        body += "\n" + sql_guard_note
                     if data.get("table_ref") and (data.get("returned_rows", 0) >= 20 or data.get("truncated")):
                         body += f"\n本结果集较大，可用 finish(..., table_ref=\"{data['table_ref']}\") 原样交付完整表格。"
                 return LoopToolResult(body, kind="read")
@@ -727,27 +969,30 @@ class YudaoProceduresBase:
                         text += f"\n{path} 已审核表单入口：" + "、".join(entries) + "（goto 的 open；仍核对当前唯一可见入口）"
             return LoopToolResult(text, answer_targets=targets)
         if name == "search_api":
+            from .page_module_context import extract_clean_route
+
             self._note(s, stage="search", what="source", term=args["keyword"], tool=name, arguments=said)
             _docs, cat_src, cat_ui = self._compiled_catalog_inputs()
-            return LoopToolResult(
-                know.search_api(
+            if isinstance(know, ActorKnowledge):
+                res_txt = know.search_api(
+                    args["keyword"],
+                    include_writes=self._writes_active(s.operation),
+                    source=cat_src,
+                    ui=cat_ui,
+                    page_route=extract_clean_route(getattr(s, "obs", None)),
+                    prompt=ctx.current_request or "",
+                )
+            else:
+                res_txt = know.search_api(
                     args["keyword"],
                     include_writes=self._writes_active(s.operation),
                     source=cat_src,
                     ui=cat_ui,
                 )
-            )
+            return LoopToolResult(res_txt)
         if name == "entity_rules":
             self._note(s, stage="search", what="rules", term=args["target"], tool=name, arguments=said)
             return LoopToolResult(self._entity_rules(s, args["target"], args.get("operation", "")), kind="read")
-        if name == "load_domain_guide":
-            from ..rules.skill_packages import domain_playbooks
-            domain = str(args.get("domain") or "").strip()
-            self._note(s, stage="search", what="guide", term=domain, tool=name, arguments=said)
-            guide = domain_playbooks().get(domain)
-            if not guide:
-                return LoopToolResult(f"未知业务域：{domain}", kind="read", state="refused", error_code="unknown_domain")
-            return LoopToolResult(guide, kind="read")
         if name == "switch_domain":
             from .domain_toolpacks import YUDAO_DOMAIN_PACKS, format_domain_contract, resolve_domain_pack
             domain_arg = str(args.get("domain") or "").strip()
@@ -781,9 +1026,11 @@ class YudaoProceduresBase:
                 s.audit("list_ordinal_override", stage="find_record", **ord_override)
             targets: list[AnswerTarget] = []
             found: list = []
+            hub_options: list[dict[str, str]] = []
             try:
                 text = self._find_record(s, effective_name, args.get("kind", "").strip(),
-                                         answer_targets=targets, found_values=found)
+                                         answer_targets=targets, found_values=found,
+                                         hub_options_out=hub_options)
             except QueryParametersError as exc:
                 return LoopToolResult("查找未完成：" + str(exc) + "。用 search_api 核对接口，再用 call_api 读取。",
                                       kind="read", state="refused", error_code="invalid_arguments")
@@ -794,7 +1041,13 @@ class YudaoProceduresBase:
                 )
             if policy_turn is not None:
                 note_candidates(policy_turn, _found_candidate_pairs(found))
-            return LoopToolResult(text, kind="read", answer_targets=tuple(targets))
+                if hub_options:
+                    policy_turn["pending_tool_input_options"] = [dict(opt) for opt in hub_options]
+            return LoopToolResult(
+                text,
+                kind="read",
+                answer_targets=tuple(targets),
+            )
         if name == "call_api":
             self._note(s, stage="tool", tool=name, arguments=said)
             params = json.loads(args.get("params", "{}"))
@@ -823,6 +1076,11 @@ class YudaoProceduresBase:
                         fms_note = self._maybe_fms_dual_month_note(s, called_path, policy_turn=policy_turn)
                         if fms_note:
                             text += "\n" + fms_note
+                    guard_note = self._post_call_api_guard_notes(
+                        s, called_path, params, policy_turn=policy_turn
+                    )
+                    if guard_note:
+                        text += "\n" + guard_note
                 except TurnReadError as exc:
                     return LoopToolResult(str(exc), kind="read", state="unverified", error_code=exc.code)
                 except SummaryRefused as exc:
@@ -984,6 +1242,11 @@ class YudaoProceduresBase:
                     and not self._detail_handoff_target(s, ctx.current_request)):
                 review_completion = True
             tree_query = element.role == "treeitem" and element.attrs.get("page_control") == "query"
+            before_click_snaps = {}
+            if policy_turn is not None and not tree_query:
+                for bk, loaded in (policy_turn.get("form_baselines") or {}).items():
+                    if isinstance(bk, tuple) and getattr(loaded, "mode", None) == "update":
+                        before_click_snaps[bk] = _scope_control_snapshot(s.obs, bk[0])
             failed = self._act(s, "click", {"ref": element.ref}, complete_query=tree_query)
             if tree_query and failed is not None and failed.state == "completed":
                 return failed
@@ -991,6 +1254,21 @@ class YudaoProceduresBase:
             if not failed:
                 if not _is_settled_action_receipt("click", click_receipt):
                     self._settled(s)
+                if policy_turn is not None and not tree_query:
+                    changed_keys = policy_turn.setdefault("form_changed_keys", set())
+                    el_attrs = getattr(element, "attrs", None) or {}
+                    if el_attrs.get("picker_confirm") == "true":
+                        changed_keys.update(before_click_snaps)
+                    elif (
+                        _business_scope(el_attrs.get("form_scope"))
+                        and el_attrs.get("page_control") != "query"
+                        and element.role in {"switch", "checkbox", "radio", "radiogroup"}
+                    ):
+                        if (fk := _form_baseline_key(element)) is not None:
+                            changed_keys.add(fk)
+                    for bk, prev_snap in before_click_snaps.items():
+                        if _scope_control_snapshot(s.obs, bk[0]) != prev_snap:
+                            changed_keys.add(bk)
             text = ("已点开下拉。要选其中一项，用 select(index, option) 按选项文字选："
                     "展开的列表只显示了一部分，在里面点容易点错。") if _control_kind(element) == "〔下拉〕" else "已点击。"
             if not failed:
@@ -1039,11 +1317,15 @@ class YudaoProceduresBase:
                 if element.attrs.get("selected_option") is not None
                 else element.attrs.get("value") or ""
             )
+            field_changed = not value_matches(element, value)
             failed = (self._act(s, "fill", command) if name == "input"
                       else self._select(s, element, value))
             act_receipt = getattr(self, "_last_action_receipt", None)
             if not failed:
                 turn["touched"].append((label, value))
+                if field_changed and policy_turn is not None:
+                    if (fk := _form_baseline_key(element)) is not None:
+                        policy_turn.setdefault("form_changed_keys", set()).add(fk)
                 if policy_turn is not None:
                     _merge_field_outcomes(
                         policy_turn,
@@ -1087,13 +1369,59 @@ class YudaoProceduresBase:
                 return LoopToolResult("不能标出提交按钮：本轮这项提交的请求已被拒绝，"
                                       "按反馈处理后再请求提交。", kind="page",
                                       state="refused", error_code=blocked_code)
+            if plain(element.name) in SUBMIT_WORDS and _business_scope(element.attrs.get("form_scope")):
+                guard_refusal = self._pre_handoff_refusal(s, policy_turn, element, request_text=ctx.current_request)
+                if guard_refusal is not None:
+                    return guard_refusal
+                if element.attrs.get("picker_confirm") != "true" and _is_noop_update_form(policy_turn, element):
+                    self._clear_noop_form_state(policy_turn, element)
+                    return LoopToolResult(
+                        "编辑表单中未发生任何实际字段改动，无需重复提交（未标出提交按钮）。"
+                        "请直接告知用户当前记录已处于目标状态，勿重复保存。",
+                        kind="page",
+                        state="refused",
+                        dispatch="not_dispatched",
+                        error_code="noop_form_already_matches",
+                    )
+                form_fill = getattr(self, "form_fill", None)
+                expected_fill = form_fill.get("expected") if isinstance(form_fill, dict) else None
+                if (expected_fill
+                        and element.attrs.get("picker_confirm") != "true"
+                        and expected_fill[0][0][0] == element.attrs.get("form_scope")):
+                    from ..writes.draft_readback import product_price_readback
+                    expected_fill = product_price_readback(s, form_fill["before"], expected_fill, self.goal_port.data)
+                    result = handoff_draft(
+                        s,
+                        form_fill["before"],
+                        expected_fill,
+                        element.name.strip(),
+                        blocked=policy_turn.get("unrestorable_forms"),
+                    )
+                    if result.marked:
+                        turn["marked"] = result.marked
+                        handoff_facts = build_handoff_facts(policy_turn or turn, s.obs)
+                        if handoff_facts is not None:
+                            turn["handoff_facts"] = handoff_facts
+                            policy_turn["handoff_facts"] = handoff_facts
+                    return result
             request = ctx.current_request
+            earlier_reqs = tuple(getattr(ctx, "earlier_requests", None) or ())
             needs_target = _record_handoff_control(element)
-            detail_target = (self._detail_handoff_target(s, request)
-                             if needs_target and s.obs.record_route == urlsplit(s.obs.url).path else False)
+            if needs_target and s.obs.record_route == urlsplit(s.obs.url).path:
+                try:
+                    detail_target = self._detail_handoff_target(s, request, earlier_requests=earlier_reqs)
+                except TypeError:
+                    detail_target = self._detail_handoff_target(s, request)
+            else:
+                detail_target = False
             status_target = element.role == "switch" and self._user_status_target(s, element, request)
-            list_target = (self._list_handoff_target(s, element, request)
-                           if needs_target and not detail_target and not status_target else False)
+            if needs_target and not detail_target and not status_target:
+                try:
+                    list_target = self._list_handoff_target(s, element, request, earlier_requests=earlier_reqs)
+                except TypeError:
+                    list_target = self._list_handoff_target(s, element, request)
+            else:
+                list_target = False
             if not _business_handoff_ready(s.obs, element, request, detail_target=detail_target,
                                            status_target=status_target, list_target=list_target):
                 return LoopToolResult("未标出：业务按钮须在已核对用户目标的记录详情页，或先把列表筛选到已核验的唯一一行。"
@@ -1102,12 +1430,15 @@ class YudaoProceduresBase:
             failed = self._act(s, "highlight", {"ref": element.ref, "epoch": s.obs.epoch})
             if not failed:
                 turn["marked"] = element.name.splitlines()[0][:60] if element.name else "(控件)"
+                turn["marked_form_scope"] = str(element.attrs.get("form_scope") or "")
+                turn.pop("verified_switch_handoff", None)
                 s.audit("page_handoff_ready", observation_epoch=s.obs.epoch,
                                 submitted=False, persisted=False)
             text = "已标出：" + turn["marked"]
         else:
             return LoopToolResult("当前应用没有提供这个工具。", state="unavailable")
         return failed or LoopToolResult(text, kind="page", dispatch="acknowledged",
+                                       marked=turn.get("marked", "") if name == "highlight" else "",
                                        review_completion=review_completion)
 
     def _paging(self, s, control: str, label: str, value: str) -> LoopToolResult:
@@ -1179,17 +1510,37 @@ class YudaoProceduresBase:
                 other_labels=[str(e.attrs.get("field_label") or "") for e in s.obs.elements
                               if _business_scope(e.attrs.get("form_scope"))
                               and e.attrs.get("page_control") != "query"])
+            dropped_allowed: set[str] = set()
+            if policy_turn is not None:
+                active_keys = {
+                    (scope, ident)
+                    for e in s.obs.elements
+                    for scope in (e.attrs.get("form_scope"),)
+                    for ident in (e.attrs.get("form_lifetime") or e.attrs.get("form_instance"),)
+                    if _business_scope(scope) and isinstance(scope, str) and isinstance(ident, str) and ident
+                }
+                for key, lbls in (policy_turn.get("form_opening_dropped_labels") or {}).items():
+                    if key in active_keys:
+                        dropped_allowed.update(lbls or ())
+            unrequested = [lbl for lbl in unrequested if lbl not in dropped_allowed]
             if unrequested:
                 return LoopToolResult(
                     "这些表单字段没有得到用户请求支持，整批未填写：" + "、".join(unrequested)
                     + "。只填写用户明确指定的字段和值；需要复制其它字段时请先询问用户。",
                     kind="page", state="refused", error_code="unrequested_draft_field")
+        batch_added_lines = bool(add_lines)
         if add_lines:
             failed = add_draft_lines(s, add_lines["button"], add_lines["count"])
             if failed:
                 return failed
-        before, expected = s.obs, []
+            if policy_turn is not None:
+                changed_keys = policy_turn.setdefault("form_changed_keys", set())
+                for obs_el in getattr(s.obs, "elements", ()):
+                    if _business_scope(obs_el.attrs.get("form_scope")) and (fk := _form_baseline_key(obs_el)) is not None:
+                        changed_keys.add(fk)
+        before, expected, switch_touched, switch_scope = s.obs, [], False, ""
         said, incomplete, failure = [], False, None
+        any_form_dispatched = False
         paging_commands, paging_targets = [], []
         batch_applied, batch_rejected, batch_previous, batch_restricted = {}, {}, {}, []
         expanded_filters = False
@@ -1223,18 +1574,120 @@ class YudaoProceduresBase:
                 for e in s.obs.elements:
                     if (
                         e.ref[1:] not in vis_shown
-                        or e.attrs.get("field_label")
-                        or e.attrs.get("title")
                         or (query_only and e.attrs.get("page_control") != "query")
                     ):
                         continue
-                    hint = str(e.attrs.get("placeholder") or "").strip()
+                    q_field = str(e.attrs.get("query_field") or "").strip()
+                    if q_field and q_field == target_label:
+                        matches.append(e)
+                        continue
+                    stripped_label = re.sub(
+                        r"^(?:请输入|请选择)\s*", "", str(e.attrs.get("field_label") or "")
+                    ).rstrip(":：").strip()
+                    if stripped_label and stripped_label == target_label:
+                        matches.append(e)
+                        continue
+                    if e.attrs.get("field_label") or e.attrs.get("title"):
+                        continue
+                    hint = str(e.attrs.get("aria-label") or e.attrs.get("placeholder") or "").strip()
                     if not hint and e.role in {"combobox", "textbox", "searchbox"}:
                         hint = (str(e.name or "").splitlines() or [""])[0].strip()
                     stripped = re.sub(r"^(?:请输入|请选择)\s*", "", hint).rstrip(":：").strip()
                     if stripped == target_label:
                         matches.append(e)
+            if len(matches) > 1 and not query_only:
+                non_query = [e for e in matches if e.attrs.get("page_control") != "query"]
+                if non_query:
+                    matches = non_query
+                if len(matches) > 1:
+                    dialog_only = [
+                        e for e in matches
+                        if str(e.attrs.get("form_scope") or "").startswith("dialog")
+                    ]
+                    if dialog_only:
+                        matches = dialog_only
+                if len(matches) > 1 and not re.match(r"^明细第\d+行·", target_label):
+                    master_only = [
+                        e for e in matches
+                        if not re.match(r"^明细第\d+行·", str(e.attrs.get("title") or ""))
+                    ]
+                    if master_only:
+                        matches = master_only
             return vis_shown, matches
+
+        if (
+            form_batch
+            and then_highlight
+            and not then_click
+            and not query_only
+            and not batch_added_lines
+            and policy_turn is not None
+            and locate is None
+        ):
+            all_noop = True
+            shared_fk = None
+            first_pre_el = None
+            for item in fields:
+                lbl = str(item.get("label", "")).strip().rstrip(":：").strip()
+                val = str(item.get("value", ""))
+                if not lbl or lbl in _PAGING:
+                    all_noop = False
+                    break
+                _, pre_found = _visible_named(lbl)
+                if len(pre_found) != 1:
+                    all_noop = False
+                    break
+                pre_el = pre_found[0]
+                if first_pre_el is None:
+                    first_pre_el = pre_el
+                if _is_restricted_control(pre_el) or (
+                    _control_kind(pre_el) == "〔日期〕"
+                    and (_date_pair(pre_el, s.obs.elements) or re.search(r"[~～至到]", val))
+                ):
+                    all_noop = False
+                    break
+                fk = _form_baseline_key(pre_el)
+                if fk is None or (shared_fk is not None and fk != shared_fk) or not _is_noop_update_form(policy_turn, pre_el):
+                    all_noop = False
+                    break
+                shared_fk = fk
+                pre_text = _native_input_text(pre_el, val)
+                pre_kind = _control_kind(pre_el)
+                if (
+                    pre_el.role == "switch"
+                    and str(pre_el.attrs.get("form_scope", "")).startswith("dialog")
+                    and not (pre_el.attrs.get("row_id") or pre_el.attrs.get("record_id") or pre_el.attrs.get("record_table"))
+                ):
+                    norm_sw = pre_text.strip().casefold()
+                    if norm_sw in {"true", "1", "on", "yes", "是", "开", "开启", "启用", "打开", "勾选"}:
+                        desired_sw = True
+                    elif norm_sw in {"false", "0", "off", "no", "否", "关", "关闭", "停用", "取消"}:
+                        desired_sw = False
+                    else:
+                        all_noop = False
+                        break
+                    cur_sw = (pre_el.attrs.get("aria-checked") or pre_el.attrs.get("value") or "").strip().lower() == "true"
+                    if desired_sw != cur_sw:
+                        all_noop = False
+                        break
+                elif pre_kind in ("〔下拉〕", "〔单选〕") and val.strip():
+                    wanted_val = self._choice_label(s, pre_el, pre_text)
+                    if not value_matches(pre_el, wanted_val):
+                        all_noop = False
+                        break
+                elif not value_matches(pre_el, pre_text):
+                    all_noop = False
+                    break
+            if all_noop and shared_fk is not None:
+                self._clear_noop_form_state(policy_turn, first_pre_el)
+                return LoopToolResult(
+                    "编辑表单中本次要求的字段在打开时就已经是目标值，没有任何实际改动，无需重复填写或提交（未标出提交按钮）。"
+                    "请直接告知用户当前记录已处于目标状态，勿重复保存。",
+                    kind="page",
+                    state="refused",
+                    dispatch="not_dispatched",
+                    error_code="noop_form_already_matches",
+                )
 
         for field_idx, item in enumerate(fields):
             label, value = str(item.get("label", "")).strip().rstrip(":：").strip(), str(item.get("value", ""))
@@ -1316,6 +1769,7 @@ class YudaoProceduresBase:
                 )
             failed = ""
             dispatched_any = False
+            already_matched_switch = False
             for at, (element, text) in enumerate(steps):
                 if pair:
                     current = _date_pair(anchor, s.obs.elements)
@@ -1327,20 +1781,57 @@ class YudaoProceduresBase:
                         break
                     element = current[at]
                 text = _native_input_text(element, text)
+                is_dialog_switch = (
+                    element.role == "switch"
+                    and str(element.attrs.get("form_scope", "")).startswith("dialog")
+                    and not (element.attrs.get("row_id") or element.attrs.get("record_id") or element.attrs.get("record_table"))
+                )
+                if is_dialog_switch:
+                    norm_sw = text.strip().casefold()
+                    if norm_sw in {"true", "1", "on", "yes", "是", "开", "开启", "启用", "打开", "勾选"}:
+                        desired_sw = True
+                    elif norm_sw in {"false", "0", "off", "no", "否", "关", "关闭", "停用", "取消"}:
+                        desired_sw = False
+                    else:
+                        failed = LoopToolResult(f"{label}：开关值请写开启/关闭", kind="page",
+                                                state="refused", error_code="invalid_arguments")
+                        break
+                    cur_sw = (element.attrs.get("aria-checked") or element.attrs.get("value") or "").strip().lower() == "true"
+                    if desired_sw != cur_sw:
+                        failed = self._act(s, "click", {"ref": element.ref})
+                        if failed or s.terminal_reason:
+                            break
+                        dispatched_any = True
+                        if policy_turn is not None:
+                            if (fk := _form_baseline_key(element)) is not None:
+                                policy_turn.setdefault("form_changed_keys", set()).add(fk)
+                    else:
+                        already_matched_switch = True
+                    switch_touched = True
+                    switch_scope = switch_scope or str(element.attrs.get("form_scope") or "")
+                    if not pair and desired_sw != cur_sw:
+                        self._settled(s, waits=2)
+                    continue
                 if kind in ("〔下拉〕", "〔单选〕") and text.strip():
                     text = self._choice_label(s, element, text)
                     if _unavailable_already_matches(element, text):
                         continue
+                    step_changed = not value_matches(element, text)
                     failed = (choose or self._select)(s, element, text)
                 else:
                     if _unavailable_already_matches(element, text):
                         continue
+                    step_changed = not value_matches(element, text)
                     commit = False if (pair and at == 0) else _commits(element, s.obs.elements)
                     failed = self._act(s, "fill", {"ref": element.ref, "value": text, "commit": commit})
                 if failed or s.terminal_reason:
                     break
                 dispatched_any = True
-                expected.append((field_identity(element), text))
+                if step_changed and policy_turn is not None:
+                    if (fk := _form_baseline_key(element)) is not None:
+                        policy_turn.setdefault("form_changed_keys", set()).add(fk)
+                if not pair:
+                    expected.append((field_identity(element), text))
                 if pair and at == 0:
                     continue
                 coalesce_plain = False
@@ -1355,6 +1846,18 @@ class YudaoProceduresBase:
                     last_rcpt = getattr(self, "_last_action_receipt", None)
                     if not (kind in ("〔下拉〕", "〔单选〕") and _is_settled_action_receipt("select", last_rcpt)):
                         self._settled(s, waits=2)
+                if pair and at == 1:
+                    committed = _date_pair(anchor, s.obs.elements)
+                    if committed:
+                        for el_i, end_text, suffix in (
+                            (committed[0], ends[0], " 00:00:00"),
+                            (committed[1], ends[1], " 23:59:59"),
+                        ):
+                            obs_val = str(el_i.attrs.get("value") or "")
+                            val = obs_val if obs_val in {end_text, end_text + suffix} else end_text
+                            expected.append((field_identity(el_i), val))
+                    else:
+                        expected.append((field_identity(element), text))
             if s.terminal_reason:
                 detail = "；".join(said)
                 detail += ("；" if detail else "") + f"{label}：" + (
@@ -1364,14 +1867,20 @@ class YudaoProceduresBase:
                                 terminal_answer=detail if failed.terminal_answer else "") if failed else LoopToolResult(
                     detail, kind="page", state="unverified", dispatch="uncertain", error_code="interrupted"))
             if failed:
+                any_form_dispatched = any_form_dispatched or dispatched_any
                 incomplete = True
                 failure = failure or failed
                 batch_rejected[label] = failed.error_code or "rejected"
                 said.append(f"{label}：{failed.feedback}")
             else:
+                any_form_dispatched = any_form_dispatched or dispatched_any
                 if not dispatched_any:
                     batch_applied[label] = value
-                    said.append(f"{label}：已是「{value}」（只读/禁用字段，保持原值）")
+                    said.append(
+                        f"{label}：已是「{value}」（目标状态，无需切换）"
+                        if already_matched_switch
+                        else f"{label}：已是「{value}」（只读/禁用字段，保持原值）"
+                    )
                 else:
                     batch_applied[label] = value
                     turn["touched"].append((label, value))
@@ -1425,6 +1934,61 @@ class YudaoProceduresBase:
             if policy_turn.get("submit_handoff_blocked"):
                 return LoopToolResult(text + "提交已被拒绝，不标出提交按钮。", kind="page",
                                       state="refused", error_code=str(policy_turn["submit_handoff_blocked"]))
+            target_scope = expected[0][0][0] if expected else switch_scope
+            submit_candidates = [
+                e for e in s.obs.elements
+                if e.role == "button"
+                and _business_scope(e.attrs.get("form_scope"))
+                and e.attrs.get("picker_confirm") != "true"
+                and plain(e.name) == plain(then_highlight)
+                and (not target_scope or e.attrs.get("form_scope") == target_scope)
+            ]
+            drop_anchor = submit_candidates[0] if submit_candidates else next(
+                (e for e in s.obs.elements if _business_scope(e.attrs.get("form_scope"))
+                 and e.attrs.get("page_control") != "query"),
+                None,
+            )
+            guard_refusal = self._pre_handoff_refusal(s, policy_turn, drop_anchor, request_text=ctx.current_request)
+            if guard_refusal is not None:
+                return replace(guard_refusal, feedback=text + guard_refusal.feedback)
+            if _is_noop_update_form(policy_turn, drop_anchor):
+                self._clear_noop_form_state(policy_turn, drop_anchor)
+                return LoopToolResult(
+                    text
+                    + "编辑表单中本次要求的字段在打开时就已经是目标值，没有任何实际改动，无需重复提交（未标出提交按钮）。"
+                    + "请直接告知用户当前记录已处于目标状态，勿重复保存。",
+                    kind="page",
+                    state="refused",
+                    dispatch="acknowledged" if any_form_dispatched else "not_dispatched",
+                    error_code="noop_form_already_matches",
+                )
+            if not expected and switch_touched:
+                if len(submit_candidates) != 1:
+                    return LoopToolResult(text + f"未找到唯一的“{then_highlight}”按钮，尚未交接；请核对当前表单。",
+                                          kind="page", state="unverified", error_code="unverified")
+                btn = submit_candidates[0]
+                blocked_form = unrestorable_form(
+                    policy_turn.get("unrestorable_forms"),
+                    btn.attrs.get("form_scope"),
+                    (btn.attrs.get("form_lifetime"), btn.attrs.get("form_instance")),
+                )
+                if blocked_form is not None:
+                    return replace(opening_changes_refusal(blocked_form),
+                                   feedback=text + opening_changes_refusal(blocked_form).feedback)
+                failed = self._act(s, "highlight", {"ref": btn.ref, "epoch": s.obs.epoch})
+                if not failed:
+                    marked_lbl = btn.name.splitlines()[0][:60] if btn.name else "(控件)"
+                    turn["marked"] = marked_lbl
+                    turn["verified_switch_handoff"] = marked_lbl
+                    turn.pop("marked_form_scope", None)
+                    s.audit("page_handoff_ready", observation_epoch=s.obs.epoch, submitted=False, persisted=False)
+                    handoff_facts = build_handoff_facts(policy_turn or turn, s.obs)
+                    if handoff_facts is not None:
+                        turn["handoff_facts"] = handoff_facts
+                        policy_turn["handoff_facts"] = handoff_facts
+                    return LoopToolResult(text + f"已标出提交按钮「{marked_lbl}」（尚未提交）。",
+                                          kind="page", dispatch="acknowledged", marked=marked_lbl)
+                return replace(failed, feedback=text + failed.feedback)
             from ..writes.draft_readback import product_price_readback
             expected = product_price_readback(s, before, expected, self.goal_port.data)
             result = handoff_draft(s, before, expected, then_highlight,
@@ -1565,7 +2129,8 @@ class YudaoProceduresBase:
     def _find_record(self, s, name: str, kind: str = "", *,
                      answer_targets: list[AnswerTarget] | None = None,
                      found_values: list | None = None,
-                     preview_commits: list | None = None) -> str:
+                     preview_commits: list | None = None,
+                     hub_options_out: list[dict[str, str]] | None = None) -> str:
         """Where the application has a record of this name, through the goal port."""
         ctx = self._ctx()
         if not name:
@@ -1582,6 +2147,21 @@ class YudaoProceduresBase:
                 else:
                     hits = self.goal_port.records_named(name, context=context, entities=among)
                     failures = ()
+                if (
+                    hits
+                    and among
+                    and not _kind_grounded_in_requests(
+                        kind, ctx.current_request or "", ctx.earlier_requests or ()
+                    )
+                ):
+                    if diagnostic:
+                        extra_hits, extra_failures = diagnostic(name, context=context, entities=None)
+                    else:
+                        extra_hits = self.goal_port.records_named(name, context=context, entities=None)
+                        extra_failures = ()
+                    seen_hit_ents = {ent for ent, _ in hits}
+                    hits = tuple(hits) + tuple((ent, recs) for ent, recs in extra_hits if ent not in seen_hit_ents)
+                    failures = tuple(failures) + tuple(extra_failures)
                 hits = hits[:12]
                 scope_notes.extend(f"{entity} 的列表读取" + ("被应用明确拒绝" if denied else "未完成")
                                    for entity, denied, _read_failed in failures)
@@ -1654,9 +2234,22 @@ class YudaoProceduresBase:
                 global_fallback_kind = ""
         else:
             global_fallback_kind = ""
+        skipped_req_note = ""
+        if not hits:
+            skipped_fn = getattr(getattr(self.goal_port, "data", None), "unsearchable_required_entities", None)
+            if callable(skipped_fn):
+                shown_ents = among or tuple(dict.fromkeys(p.entity for p in index.pages if p.entity))
+                skipped = skipped_fn(shown_ents)
+                if skipped:
+                    skipped_summary = "、".join(
+                        f"{ent}（缺必填参数 {', '.join(reqs)}）"
+                        for ent, reqs in skipped[:6]
+                    )
+                    extra = f"等共 {len(skipped)} 个模块" if len(skipped) > 6 else ""
+                    skipped_req_note = f"\n未纳入全局名称查找的带必填上下文模块：{skipped_summary}{extra}。"
         if not hits and among:
             if scope_notes:
-                return redacted("；".join(scope_notes) + "。不能凭负责范围列表的空结果判断详情权限或记录状态。",
+                return redacted("；".join(scope_notes) + "。不能凭负责范围列表的空结果判断详情权限或记录状态。" + skipped_req_note,
                                 self.knowledge.handoffs)
             where = "、".join(labels.get(e, e) for e in among)
             parts = "”“".join(_name_parts(name))
@@ -1673,10 +2266,12 @@ class YudaoProceduresBase:
             else:
                 told.append("以上只核对了名称，不证明原生ID或业务编号不存在；编号需用已发布接口的对应参数读取。"
                             "这些已查模块及全局索引模块均没有该名称（cannot），不要再缩短名称或换 kind 重查。")
+            if skipped_req_note:
+                told.append(skipped_req_note.strip())
             return redacted("\n".join(told), self.knowledge.handoffs)
         if not hits:
             if scope_notes:
-                return redacted("；".join(scope_notes) + "。记录的详情状态尚未全部核实。",
+                return redacted("；".join(scope_notes) + "。记录的详情状态尚未全部核实。" + skipped_req_note,
                                 self.knowledge.handoffs)
             if _new_form_draft_request(ctx.current_request):
                 return ("这是已有记录的查找结果；用户本轮要先填新资料，不应因为查不到旧记录而拒绝。"
@@ -1684,8 +2279,22 @@ class YudaoProceduresBase:
             return redacted(f"索引已涵盖的模块里，没有名称是（或以它开头的）“{name}”的记录。"
                     "这不是全部应用模块的不存在证明，也未核对原生ID或业务编号；不要缩短名称反复做全局查找。"
                     "下面只是按文字检索的接口候选，不是记录事实。用户给的是确切名称时，选最贴合对象的模块按名称查一次，"
-                    "该模块成功完整读取且无匹配后，立即 cannot 并说明查过的范围，不要再换关键词重查、读无条件列表或打开列表来确认。不存在的记录无需打开页面；不要穷举其它模块或点击不同名称的记录。\n"
+                    "该模块成功完整读取且无匹配后，立即 cannot 并说明查过的范围，不要再换关键词重查、读无条件列表或打开列表来确认。不存在的记录无需打开页面；不要穷举其它模块或点击不同名称的记录。"
+                    + skipped_req_note + "\n"
                     + self.knowledge.search_api(name), self.knowledge.handoffs)
+        from .page_module_context import prioritize_find_record_hits
+
+        hits, primary_hits, module_banner, hub_options = prioritize_find_record_hits(
+            hits,
+            name=name,
+            obs_or_route=getattr(s, "obs", None),
+            prompt=ctx.current_request or "",
+            earlier_requests=ctx.earlier_requests or (),
+            turn_targets=getattr(self.knowledge, "turn_targets", None),
+            labels=labels,
+        )
+        if hub_options_out is not None and hub_options:
+            hub_options_out.extend(hub_options[:4])
         told, lists, several = [], [], False
         for entity, records in hits:
             if found_values is not None:
@@ -1720,7 +2329,10 @@ class YudaoProceduresBase:
             if global_fallback_kind else
             "找到的记录（模块；页面：记录名称）："
         )
-        out = [intro, fenced(redacted("\n".join(told), self.knowledge.handoffs))]
+        out = ([module_banner] if module_banner else []) + [intro, fenced(redacted("\n".join(told), self.knowledge.handoffs))]
+        if hub_options:
+            opt_preview = "；".join(o["label"] for o in hub_options[:4])
+            out.append(f"可供 need_input 点选的跨模块候选（2~4项）：{opt_preview}")
         if several:
             out.append(
                 "同一个模块里有几条可能是它：用户要的是其中一条时，不要自己挑，用 need_input"
@@ -1731,8 +2343,11 @@ class YudaoProceduresBase:
             out += ["这些模块的列表接口：", *("    " + api.replace("\n", "\n    ") for api in lists)]
         if scope_notes:
             out.append("另有未查完的模块：" + "；".join(scope_notes))
-        if answer_targets is not None and len(hits) == 1 and len(hits[0][1]) == 1:
-            entity, records = hits[0]
+        target_pool = primary_hits if (primary_hits and len(primary_hits) == 1 and len(primary_hits[0][1]) == 1) else (
+            hits if (len(hits) == 1 and len(hits[0][1]) == 1) else ()
+        )
+        if answer_targets is not None and target_pool:
+            entity, records = target_pool[0]
             rid, display, address = records[0]
             page = pages.get(entity, "")
             list_path = self.knowledge.page_path(page) if page else ""
@@ -1814,6 +2429,214 @@ class YudaoProceduresBase:
             return ""
         return _attach_fms_dual_month_receipt(store, note, vals, policy_turn=policy_turn)
 
+    def _combined_request_text(self) -> str:
+        ctx = self._ctx()
+        return "\n".join(
+            p for p in (getattr(ctx, "current_request", ""), *(getattr(ctx, "earlier_requests", ()) or ())) if p
+        )
+
+    def _post_call_api_guard_notes(
+        self,
+        context,
+        called_path: str,
+        params: dict,
+        *,
+        policy_turn: MutableMapping[str, Any] | None = None,
+    ) -> str:
+        notes: list[str] = []
+        last_read = getattr(getattr(self, "knowledge", None), "last_read", None)
+        last_count = last_read.get("count") if isinstance(last_read, dict) else None
+        obs = getattr(context, "obs", None)
+        page_read = getattr(obs, "page_read", None) if obs is not None else None
+        page_query = getattr(obs, "page_query", None) if obs is not None else None
+        api_norm = _normalized_query_filters(params)
+        same_page_path = (
+            isinstance(page_read, dict)
+            and isinstance(page_query, dict)
+            and _norm_api_path(page_read.get("path")) == called_path
+            and _norm_api_path(page_query.get("path")) == called_path
+        )
+        pq_norm = _normalized_query_filters(page_query.get("parameters")) if same_page_path else {}
+        if (
+            last_count == 0
+            and same_page_path
+            and isinstance(page_read.get("total"), int)
+            and page_read["total"] > 0
+            and pq_norm
+            and api_norm != pq_norm
+        ):
+            pq_filters = {
+                k: v for k, v in (page_query.get("parameters") or {}).items()
+                if k not in {"pageNo", "pageSize"} and v not in (None, "")
+            }
+            api_filters = {
+                k: v for k, v in (params or {}).items()
+                if k not in {"pageNo", "pageSize"} and v not in (None, "")
+            }
+            if isinstance(policy_turn, MutableMapping):
+                policy_turn["page_vs_empty_api_conflict"] = {
+                    "path": called_path,
+                    "page_total": page_read["total"],
+                    "page_params": dict(pq_filters),
+                    "api_params": dict(api_filters),
+                }
+            notes.append(
+                f"【页面已生效筛选提示】当前页面接口 {called_path} 已带筛选条件"
+                f"（{json.dumps(pq_filters, ensure_ascii=False)}）返回 total={page_read['total']} 条，"
+                f"但本次 call_api 传参 {json.dumps(api_filters, ensure_ascii=False)} 返回 0 条；"
+                "请核对页面已生效参数或以页面筛选结果为准，切勿直接报 0 条。"
+            )
+        elif (
+            isinstance(policy_turn, MutableMapping)
+            and (policy_turn.get("page_vs_empty_api_conflict") or {}).get("path") == called_path
+            and ((isinstance(last_count, int) and last_count > 0) or (pq_norm and api_norm == pq_norm))
+        ):
+            policy_turn.pop("page_vs_empty_api_conflict", None)
+
+        bad_pcols = [
+            k for k, v in (params or {}).items()
+            if isinstance(k, str) and _VALIDITY_COL_RE.search(k) and v not in (None, "", [], ())
+        ]
+        combined_req = self._combined_request_text()
+        if bad_pcols and not _VALIDITY_PROMPT_CUE_RE.search(combined_req):
+            if isinstance(policy_turn, MutableMapping):
+                policy_turn["unrequested_validity_filter"] = (bad_pcols[0], called_path)
+            notes.append(
+                f"【隐式条件警示】用户未提及有效期、过期或时间限制，但本次查询附加了参数 {', '.join(bad_pcols)}；"
+                "请去掉该未请求过滤条件重查，以免遗漏记录。"
+            )
+        elif isinstance(policy_turn, MutableMapping):
+            prev_val = policy_turn.get("unrequested_validity_filter")
+            if isinstance(prev_val, tuple) and len(prev_val) >= 2 and prev_val[1] == called_path:
+                policy_turn.pop("unrequested_validity_filter", None)
+        return "\n".join(notes)
+
+    def _post_sql_guard_notes(
+        self,
+        store,
+        query_sql: str,
+        data: dict,
+        *,
+        policy_turn: MutableMapping[str, Any] | None = None,
+    ) -> str:
+        notes: list[str] = []
+        clean_sql = _strip_comments(query_sql or "")
+        qref = str(data.get("table_ref") or "")
+        if isinstance(policy_turn, MutableMapping) and qref and clean_sql:
+            policy_turn.setdefault("_sql_statements", []).append((qref, clean_sql))
+        tables = getattr(store, "tables", None) or {}
+        ref_tables = [t for t in tables if re.search(rf"\b{re.escape(t)}\b", clean_sql, re.I)]
+        table_units = getattr(store, "table_units", None) or {}
+        yuan_cols = sorted({
+            c for t in ref_tables for c in ((table_units.get(t) or {}).get("yuan_cols") or ())
+        })
+        bad_yuan: list[str] = []
+        for col in yuan_cols:
+            div_pat = (
+                rf"(?:(?:SUM|AVG|TOTAL|MAX|MIN|COALESCE|IFNULL|NULLIF|ABS|ROUND|CAST)\s*\(\s*)*"
+                rf"(?:[A-Za-z_]\w*\.)?\"?{re.escape(col)}\"?"
+                rf"(?:\s*\)*(?:\s*,\s*-?\d+(?:\.\d+)?|\s+AS\s+[A-Za-z]+)?)*"
+                rf"\s*(?:/\s*100(?:\.0+)?\b|\*\s*0\.01\b)"
+            )
+            if re.search(div_pat, clean_sql, re.I):
+                bad_yuan.append(col)
+        if bad_yuan:
+            if isinstance(policy_turn, MutableMapping):
+                policy_turn["sql_misdivided_yuan"] = (qref, tuple(bad_yuan), tuple(ref_tables))
+            notes.append(
+                f"【单位误除警告】字段 {', '.join(bad_yuan)} 在行表中已为「元」，不得再除以 100（或乘 0.01）；"
+                "请改用原值重算后再交付！"
+            )
+        elif isinstance(policy_turn, MutableMapping):
+            prev_div = policy_turn.get("sql_misdivided_yuan")
+            if (
+                isinstance(prev_div, tuple)
+                and len(prev_div) >= 3
+                and set(prev_div[2]) & set(ref_tables)
+                and any(re.search(rf"\b{re.escape(c)}\b", clean_sql, re.I) for c in prev_div[1])
+            ):
+                policy_turn.pop("sql_misdivided_yuan", None)
+
+        where_clauses = _SQL_WHERE_CLAUSE_RE.findall(clean_sql)
+        combined_req = self._combined_request_text()
+        m_val = next((_VALIDITY_COL_RE.search(w) for w in where_clauses if _VALIDITY_COL_RE.search(w)), None)
+        if m_val is not None and not _VALIDITY_PROMPT_CUE_RE.search(combined_req):
+            if isinstance(policy_turn, MutableMapping):
+                policy_turn["unrequested_validity_filter"] = (m_val.group(1), qref)
+            notes.append(
+                f"【隐式条件警示】用户未要求按有效期/过期筛选，但本次 SQL WHERE 附加了 `{m_val.group(1)}`；"
+                "请去掉该未请求过滤条件重算。"
+            )
+        elif isinstance(policy_turn, MutableMapping):
+            prev_val = policy_turn.get("unrequested_validity_filter")
+            if isinstance(prev_val, tuple) and len(prev_val) >= 2 and str(prev_val[1]).startswith("q"):
+                policy_turn.pop("unrequested_validity_filter", None)
+
+        outer_where = _outer_where_text(clean_sql).strip()
+        if len(ref_tables) == 1 and isinstance(policy_turn, MutableMapping):
+            tname = ref_tables[0]
+            has_agg = bool(_SQL_AGG_RE.search(clean_sql))
+            has_extremum = bool(_SQL_EXTREMUM_RE.search(clean_sql))
+            rows_out = data.get("rows") or ()
+            empty_agg = (not rows_out) or (
+                len(rows_out) == 1 and all(v in (0, None, "") for v in (rows_out[0] or ()))
+            )
+            hist = policy_turn.setdefault("sql_table_history", {}).setdefault(tname, [])
+            if (
+                has_extremum
+                and not outer_where
+                and not _OVERALL_EXTREMUM_CUE_RE.search(combined_req)
+            ):
+                last_agg = next(
+                    ((pq, pw) for pq, pw, p_agg, _p_ext in reversed(hist) if p_agg),
+                    None,
+                )
+                if last_agg is not None and last_agg[1]:
+                    policy_turn["unfiltered_extremum_subset"] = (tname, qref, last_agg[1][:120])
+                    notes.append(
+                        f"【子集口径警示】本轮先在 {tname} 上带 WHERE 条件（{last_agg[1][:80]}）做了统计，"
+                        "而本次极值/排序 SQL 未继承该 WHERE 条件；若用户询问的是该统计子集下的极值记录，"
+                        "须带上相同的过滤条件（并注意区分已付=0与部分付款等互斥口径）！"
+                    )
+            elif has_extremum and outer_where:
+                prev_sub = policy_turn.get("unfiltered_extremum_subset")
+                if isinstance(prev_sub, tuple) and prev_sub[0] == tname:
+                    policy_turn.pop("unfiltered_extremum_subset", None)
+            if not (has_agg and empty_agg):
+                hist.append((qref, outer_where, has_agg, has_extremum))
+        if not re.search(r"\bSELECT\s+(?:\w+\.)?\*", clean_sql, re.I):
+            current_req = str(getattr(self._ctx(), "current_request", "") or "")
+            if current_req:
+                omit_skip_cols = frozenset({
+                    "id", "name", "title", "code", "no", "status", "status_label",
+                    "sort", "createTime", "updateTime", "deleted", "tenantId", "creator", "updater",
+                })
+                table_rows = getattr(store, "table_rows", None) or {}
+                omitted: list[tuple[str, str, str, str]] = []
+                for tname in ref_tables:
+                    info = tables.get(tname) or {}
+                    col_labels = info.get("column_labels") or {}
+                    rows = table_rows.get(tname) or ()
+                    if not isinstance(col_labels, dict) or not rows:
+                        continue
+                    tpath = str(info.get("path") or tname)
+                    for col_name, raw_lbl in col_labels.items():
+                        if col_name in omit_skip_cols:
+                            continue
+                        lbl = str(raw_lbl or "").strip()
+                        if len(lbl) < 2 or not re.search(r"[\u4e00-\u9fff]{2,}", lbl) or lbl not in current_req:
+                            continue
+                        if re.search(rf"\b{re.escape(col_name)}\b", clean_sql, re.I):
+                            continue
+                        if any(isinstance(r, dict) and r.get(col_name) not in (None, "", [], {}) for r in rows):
+                            omitted.append((tname, tpath, col_name, lbl))
+                if omitted:
+                    notes.append(
+                        "【漏列提示】以下已读原表包含与用户提问相关的非空字段，但本次 SQL 未选取，答复中请勿遗漏或误称无值："
+                        + "；".join(f"{t}（{p}）的「{lbl}」（{col}）" for t, p, col, lbl in omitted[:6])
+                    )
+        return "\n".join(notes)
+
     def _writes_active(self, operation=None) -> bool:
         principal = getattr(operation, "principal", None)
         return bool(
@@ -1854,15 +2677,23 @@ class YudaoProceduresBase:
             return None
         lines: list[str] = []
         if pack is not None:
+            from ..writes.convention_writes import get_compiled_writes_mode
+
             for holder in (turn, self._ctx().executor_turn):
-                if isinstance(holder, dict):
+                if isinstance(holder, MutableMapping):
                     pinned = holder.setdefault("pinned_domains", [])
                     if pack.domain_id not in pinned:
                         pinned.append(pack.domain_id)
-            lines.append(
-                f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，请直接调用常驻工具 "
-                "create_record / update_record / toggle_record_status / assign_record_relations 或专用操作 propose_operation："
-            )
+            if get_compiled_writes_mode() == "skills_only":
+                lines.append(
+                    f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，"
+                    "命中专用操作时请调 propose_operation，未覆盖实体请直接打开目标页面原生表单预填并用 then_highlight 标出提交按钮："
+                )
+            else:
+                lines.append(
+                    f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，请直接调用常驻工具 "
+                    "create_record / update_record / toggle_record_status / assign_record_relations 或专用操作 propose_operation："
+                )
             lines.append(
                 format_domain_contract(
                     pack,
@@ -1903,7 +2734,10 @@ class YudaoProceduresBase:
             if data_client is not None and data_client is not client and hasattr(data_client, "read_window"):
                 stack.enter_context(data_client.read_window(bound._check))
             self.knowledge._load()
-            suggested = self.knowledge.suggest(prompt)
+            if isinstance(self.knowledge, ActorKnowledge):
+                suggested = self.knowledge.suggest(prompt, page_route=active_route)
+            else:
+                suggested = self.knowledge.suggest(prompt)
             fms_note = self._maybe_fms_dual_month_note(
                 context,
                 f"{prompt}\n{suggested}",
@@ -1925,7 +2759,7 @@ class YudaoProceduresBase:
                     resolution = None
                 active_conventions = resolution.active if resolution is not None else conventions
                 conventions_note = conventions_text(active_conventions).strip()
-                if isinstance(policy_turn, dict):
+                if isinstance(policy_turn, MutableMapping):
                     policy_turn["conventions_resolution"] = {
                         "source": resolution.source if resolution is not None else "fallback",
                         "target_entities": list(resolution.target_entities) if resolution is not None else [],
@@ -1944,7 +2778,7 @@ class YudaoProceduresBase:
         dates = _precomputed_dates(prompt, self._ctx().turn_tables)
         table_ctx = self._ctx().turn_tables
         policy_turn = self._ctx().executor_turn
-        if table_ctx is not None and isinstance(policy_turn, dict):
+        if table_ctx is not None and isinstance(policy_turn, MutableMapping):
             pre_vals = getattr(table_ctx[0], "precomputed_date_values", ()) or ()
             if pre_vals:
                 from web_operation_agent.execution.value_source import note_receipt
@@ -1983,7 +2817,7 @@ class YudaoProceduresBase:
                 f"{item.display}{id_part}。读详情、打开页面或提出写入提案时，必须严格针对该绑定记录；"
                 "不得擅自改换为列表中的其它行。"
             )
-            if isinstance(policy_turn, dict):
+            if isinstance(policy_turn, MutableMapping):
                 note_candidates(policy_turn, [(binding.delivered_list.entity if binding.delivered_list else "", v) for v in (item.display, item.record_id, *item.aliases) if v])
         for extra in (ordinal_note, dates, fms_note, domain_note, conventions_note):
             if extra:
@@ -2027,28 +2861,40 @@ class YudaoProceduresBase:
 
     def prepare_read(self, name: str, arguments: dict, *, observation=None, operation=None):
         """Pure-read worker preparation; never mutates `TurnTables`, `ActorKnowledge`, or `SlimTurnContext`."""
-        del observation
         if name == "load_domain_guide":
             from ..rules.skill_packages import domain_playbooks
             domain = str(arguments.get("domain") or "").strip()
             return {"domain": domain, "guide": domain_playbooks().get(domain)}
         with self._worker_read_scope(operation):
             if name == "search_api":
+                from .page_module_context import extract_clean_route
+
                 _docs, cat_src, cat_ui = self._compiled_catalog_inputs()
-                return {
-                    "keyword": arguments["keyword"],
-                    "text": self.knowledge.search_api(
+                if isinstance(self.knowledge, ActorKnowledge):
+                    api_txt = self.knowledge.search_api(
                         arguments["keyword"],
                         include_writes=self._writes_active(operation),
                         source=cat_src,
                         ui=cat_ui,
-                    ),
+                        page_route=extract_clean_route(observation),
+                        prompt=self._ctx().current_request or "",
+                    )
+                else:
+                    api_txt = self.knowledge.search_api(
+                        arguments["keyword"],
+                        include_writes=self._writes_active(operation),
+                        source=cat_src,
+                        ui=cat_ui,
+                    )
+                return {
+                    "keyword": arguments["keyword"],
+                    "text": api_txt,
                 }
             if name == "entity_rules":
                 return {
                     "target": arguments["target"],
                     "text": self._entity_rules(
-                        SimpleNamespace(operation=operation),
+                        SimpleNamespace(operation=operation, obs=observation),
                         arguments["target"],
                         arguments.get("operation", ""),
                     ),
@@ -2057,6 +2903,7 @@ class YudaoProceduresBase:
                 targets: list[AnswerTarget] = []
                 found: list = []
                 preview_commits: list = []
+                hub_options: list[dict[str, str]] = []
 
                 def checkpoint():
                     if operation is not None:
@@ -2064,6 +2911,7 @@ class YudaoProceduresBase:
 
                 worker_state = SimpleNamespace(
                     operation=operation,
+                    obs=observation,
                     measure=lambda _name: contextlib.nullcontext(),
                     page=SimpleNamespace(checkpoint=checkpoint),
                 )
@@ -2076,6 +2924,7 @@ class YudaoProceduresBase:
                         answer_targets=targets,
                         found_values=found,
                         preview_commits=preview_commits,
+                        hub_options_out=hub_options,
                     )
                 except QueryParametersError as exc:
                     return {"error": exc, "preview_commits": preview_commits}
@@ -2090,6 +2939,7 @@ class YudaoProceduresBase:
                     "found": found,
                     "preview_commits": preview_commits,
                     "ord_override": ord_override,
+                    "hub_options": hub_options,
                 }
             if name == "call_api":
                 params = json.loads(arguments.get("params", "{}"))
@@ -2139,13 +2989,6 @@ class YudaoProceduresBase:
             key: value for key, value in arguments.items()
             if isinstance(value, (str, int, float)) and not isinstance(value, bool)
         }
-        if name == "load_domain_guide":
-            domain = prepared["domain"]
-            self._note(context, stage="search", what="guide", term=domain, tool=name, arguments=said)
-            guide = prepared["guide"]
-            if not guide:
-                return LoopToolResult(f"未知业务域：{domain}", kind="read", state="refused", error_code="unknown_domain")
-            return LoopToolResult(guide, kind="read")
         if name == "search_api":
             self._note(context, stage="search", what="source", term=prepared["keyword"], tool=name, arguments=said)
             return LoopToolResult(prepared["text"])
@@ -2167,9 +3010,16 @@ class YudaoProceduresBase:
                     "查找未完成：" + str(exc) + "。用 search_api 核对接口，再用 call_api 读取。",
                     kind="read", state="refused", error_code="invalid_arguments",
                 )
+            hub_opts = prepared.get("hub_options") or ()
             if policy_turn is not None:
                 note_candidates(policy_turn, _found_candidate_pairs(prepared["found"]))
-            return LoopToolResult(prepared["text"], kind="read", answer_targets=tuple(prepared["targets"]))
+                if hub_opts:
+                    policy_turn["pending_tool_input_options"] = [dict(opt) for opt in hub_opts]
+            return LoopToolResult(
+                prepared["text"],
+                kind="read",
+                answer_targets=tuple(prepared["targets"]),
+            )
         if name == "call_api":
             know = self.knowledge
             called_path = prepared["called_path"]
@@ -2194,6 +3044,11 @@ class YudaoProceduresBase:
                         text += "\n" + _attach_fms_dual_month_receipt(
                             table_context[0], fms_note_raw, fms_vals, policy_turn=policy_turn
                         )
+                guard_note = self._post_call_api_guard_notes(
+                    context, called_path, params, policy_turn=policy_turn
+                )
+                if guard_note:
+                    text += "\n" + guard_note
             except TurnReadError as exc:
                 return LoopToolResult(str(exc), kind="read", state="unverified", error_code=exc.code)
             except SummaryRefused as exc:

@@ -13,6 +13,8 @@ from ..business.tools.registry import validate_input
 
 _QUOTED_TEXT = re.compile(r'''"([^"\n]*)"|(?<!\w)'([^'\n]*)'(?!\w)|“([^”]*)”|‘([^’]*)’|「([^」]*)」|『([^』]*)』|«([^»]*)»''')
 _LITERAL_TOKEN = re.compile(r"[A-Za-z0-9_]+(?:[.@+\-][A-Za-z0-9_]+)*")
+_PLAIN_LITERAL_SEP = re.compile(r"[\s,，.。;；:：、!！?？\"'“”‘’()（）\[\]【】《》<>「」『』«»-]+")
+_BARE_LITERAL_NUM = re.compile(r"-?\d+(?:\.\d+)?")
 
 
 def _spans(text):
@@ -37,6 +39,56 @@ def literal_supplied(value, user_texts):
             if not any(left < start < right or left < end < right for left, right in tokens):
                 return True
     return False
+
+
+def _segment_covered_by_plain(segment: str, plain_texts: tuple[str, ...], joined_plain: str) -> bool:
+    if not segment:
+        return True
+    if _BARE_LITERAL_NUM.fullmatch(segment):
+        return any(segment in pt for pt in plain_texts)
+    if len(segment) == 1:
+        return segment in joined_plain
+    if segment in joined_plain:
+        return True
+    pos = 0
+    n = len(segment)
+    while pos < n:
+        matched_end = 0
+        for end in range(n, pos + 1, -1):
+            if segment[pos:end] in joined_plain:
+                matched_end = end
+                break
+        if matched_end:
+            pos = matched_end
+            continue
+        return False
+    return True
+
+
+def composable_literal_supplied(value: str, user_texts) -> bool:
+    """Allow short headings composed verbatim from substrings of the user's messages."""
+    if literal_supplied(value, user_texts):
+        return True
+    val = str(value or "").strip()
+    if not val:
+        return False
+    plain_texts = tuple(
+        _PLAIN_LITERAL_SEP.sub("", t)
+        for t in user_texts
+        if isinstance(t, str) and t
+    )
+    plain_texts = tuple(p for p in plain_texts if p)
+    if not plain_texts:
+        return False
+    plain_val = _PLAIN_LITERAL_SEP.sub("", val)
+    if len(plain_val) >= 2 and not _BARE_LITERAL_NUM.fullmatch(plain_val):
+        if any(plain_val in pt for pt in plain_texts):
+            return True
+    joined_plain = "\n".join(plain_texts)
+    segments = [seg for seg in _PLAIN_LITERAL_SEP.split(val) if seg]
+    return bool(segments) and all(
+        _segment_covered_by_plain(seg, plain_texts, joined_plain) for seg in segments
+    )
 
 
 def user_texts(request, conversation=None):
@@ -102,7 +154,9 @@ def require_literal_inputs(
     empty string remains an explicit clearing and missing fields are left to the schema.
     """
     is_update = getattr(getattr(definition, "operation", None), "operation", "") == "update"
-    for path in definition.literal_inputs:
+    composable = set(getattr(definition, "composable_literal_inputs", ()) or ())
+    paths = tuple(dict.fromkeys((*definition.literal_inputs, *composable)))
+    for path in paths:
         target = inputs
         keys = path.split(".")
         for key in keys[:-1]:
@@ -110,7 +164,8 @@ def require_literal_inputs(
         if not isinstance(target, dict) or keys[-1] not in target:
             continue
         value = target[keys[-1]]
-        if isinstance(value, str) and value and not literal_supplied(value, texts):
+        supplied = composable_literal_supplied(value, texts) if path in composable else literal_supplied(value, texts)
+        if isinstance(value, str) and value and not supplied:
             if is_update and _existing_append_supplied(
                 value, texts, _field_existing_candidates(path, definition, existing_values)
             ):

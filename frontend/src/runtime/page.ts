@@ -17,7 +17,10 @@ import {
   type ElementReadFn, type FormHandoffField, type FormSubmitTarget,
 } from './pageForm'
 import {guideSubmitControl, highlightControl, type PageHighlight} from './pageHighlight'
-import {formControlScope, refIndex, revealable, type ElementLike, type ElementLookup} from './pageModel'
+import {
+  formControlScope, refIndex, revealable,
+  type ControlLabelReader, type ElementLike, type ElementLookup, type MultiSelectTagsReader,
+} from './pageModel'
 import {waitForPageSettle, type SettleOptions, type SettleResult} from './pageSettle'
 import {
   boundedFacetCandidates, describeBrowserState, elementFingerprint, readBrowserState,
@@ -56,6 +59,8 @@ interface PageControllerModule {
   readElementNavigation?: ElementNavigationReader
   readElementPageControl?: ElementNavigationReader
   readElementFormModel?: ElementNavigationReader
+  readElementControlLabel?: ControlLabelReader
+  readElementMultiSelectTags?: MultiSelectTagsReader
   restoreElementFormModel?: (element: unknown, request: unknown) => Promise<boolean>
   readElementRowRecord?: ElementNavigationReader
   openPage?: PageOpener
@@ -81,6 +86,8 @@ interface LoadedPageController {
   readElementNavigation?: ElementNavigationReader
   readElementPageControl?: ElementNavigationReader
   readElementFormModel?: ElementNavigationReader
+  readElementControlLabel?: ControlLabelReader
+  readElementMultiSelectTags?: MultiSelectTagsReader
   restoreElementFormModel?: (element: unknown, request: unknown) => Promise<boolean>
   readElementRowRecord?: ElementNavigationReader
   openPage?: PageOpener
@@ -389,6 +396,10 @@ export async function loadPageController(moduleUrl: string | undefined,
       ? {readElementPageControl: module.readElementPageControl} : {}),
     ...(typeof module.readElementFormModel === 'function'
       ? {readElementFormModel: module.readElementFormModel} : {}),
+    ...(typeof module.readElementControlLabel === 'function'
+      ? {readElementControlLabel: module.readElementControlLabel} : {}),
+    ...(typeof module.readElementMultiSelectTags === 'function'
+      ? {readElementMultiSelectTags: module.readElementMultiSelectTags} : {}),
     ...(typeof module.restoreElementFormModel === 'function'
       ? {restoreElementFormModel: module.restoreElementFormModel} : {}),
     ...(typeof module.readElementRowRecord === 'function'

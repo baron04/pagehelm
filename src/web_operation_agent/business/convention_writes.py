@@ -24,6 +24,7 @@ import hashlib
 import json
 import re
 from typing import Callable, Literal, Protocol
+import unicodedata
 
 from ..execution.submit_contract import same_value, scalar_text
 from ..execution.value_source import (
@@ -67,8 +68,17 @@ class WriteRouteCapability:
     """Declarative write-routing capability driving prompts and fallback errors."""
 
     compiled_api_writes: bool = False
+    compiled_create_update_writes: bool | None = None
     inline_row_status_submit: bool = False
     page_form_mode: Literal["prefill_handoff", "disabled"] = "prefill_handoff"
+
+    @property
+    def has_compiled_create_update(self) -> bool:
+        return (
+            self.compiled_api_writes
+            if self.compiled_create_update_writes is None
+            else bool(self.compiled_create_update_writes)
+        )
 
     def __post_init__(self) -> None:
         if self.page_form_mode not in {"prefill_handoff", "disabled"}:
@@ -486,7 +496,7 @@ def _sortable_date_value(val: object) -> tuple[int, int | str] | None:
     if isinstance(val, (int, float)):
         return (0, int(val))
     if isinstance(val, str):
-        cleaned = val.strip()
+        cleaned = re.sub(r"\.0+$", "", re.sub(r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2})", r"\1 \2", val.strip()))
         if not cleaned:
             return None
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
@@ -1341,6 +1351,27 @@ def validate_single_field_provenance(
                     accepted_list.extend(synonyms.get(tok_s, ()))
         accepted = tuple(dict.fromkeys(accepted_list))
         if any(literal_supplied(w, texts) for w in accepted) or any(w in field_cands for w in accepted):
+            return
+        ortho_table = str.maketrans({"劵": "券", "帐": "账"})
+        elide_re = re.compile(r"之([前后内中外])")
+
+        def _variants(val_text: str) -> tuple[str, ...]:
+            folded = unicodedata.normalize("NFKC", val_text).translate(ortho_table)
+            elided = elide_re.sub(r"\1", folded)
+            return tuple(dict.fromkeys(v for v in (val_text, folded, elided) if v))
+
+        folded_texts = tuple(
+            var
+            for t in texts
+            if isinstance(t, str) and t
+            for var in _variants(t)
+        )
+        folded_cands = {var for c in field_cands if isinstance(c, str) and c for var in _variants(c)}
+        if any(
+            literal_supplied(w_var, folded_texts) or w_var in folded_cands
+            for w in accepted
+            for w_var in _variants(w)
+        ):
             return
         raise BusinessToolRequestError(
             f"枚举字段「{label}」的选项「{s_tok[:60]}」未在用户原话中找到依据。"

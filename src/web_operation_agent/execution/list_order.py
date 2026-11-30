@@ -1,10 +1,20 @@
 """Application-neutral list default-order enforcement and ordinal reference binding."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import json
 import re
 from typing import Any
+
+from ..privacy import (
+    BASELINE_SESSION_HANDOFFS,
+    SessionHandoffPolicy,
+    redact_sensitive_assignments,
+)
+
+_BEGIN_UNTRUSTED = "BEGIN_UNTRUSTED_APPLICATION_DATA"
+_END_UNTRUSTED = "END_UNTRUSTED_APPLICATION_DATA"
 
 
 #: Query parameter names that override an endpoint's default sort order.
@@ -33,7 +43,7 @@ _SORT_PARAM_PREFIXES: tuple[str, ...] = (
 )
 
 #: Unit nouns commonly used for items in a delivered list.
-_ITEM_UNIT = r"(?:个|条|位|台|辆|单|笔|份|家|张|件|行|项|名|人|款|批|套|组)"
+_ITEM_UNIT = r"(?:个|条|位|台|辆|单|笔|份|家|张|件|行|项|名|人|组)"
 
 #: Explicit user requests to sort, rank by metric, or pick newest/extremum rows.
 _EXPLICIT_SORT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -76,8 +86,12 @@ _FIRST_ORDINAL_RE = re.compile(
 #: Nouns immediately following "第 N" that are NOT list-item ordinal references.
 _NON_LIST_ORDINAL_FOLLOW = re.compile(
     r"^\s*(?:季度?|季|周|星期|天|日|月|年|小时|分钟|秒|页|步|阶段|期|轮|级|层|次|遍|回|天内|版|节|章|题"
-    r"|车间|部门|分部|事业部|工厂|仓库|分厂|分店|门店|医院|中学|小学|大学|楼|栋|号楼)"
+    r"|号|卷|册|款|档|套|批|类|车间|部门|分部|事业部|工厂|仓库|分厂|分店|门店|医院|中学|小学|大学|楼|栋|号楼)"
 )
+
+#: Preceding cues indicating "第 N" is part of a document/voucher serial (e.g. "记字第2号").
+_DOC_SERIAL_PRECEDING_RE = re.compile(r"(?:字|编号|流水)\s*$")
+_DOC_NOUN_PRECEDING_RE = re.compile(r"(?:凭证|单据|发票|合同|文件|通知|公告|卷|册)\s*$")
 
 #: Preceding cues indicating "第 N" expresses a metric ranking rather than an ordinal in the prior list.
 _RANKING_PRECEDING_RE = re.compile(
@@ -93,8 +107,10 @@ _SQL_AGGREGATE_CALL_RE = re.compile(
     r"\b(?:COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT)\s*\(", re.IGNORECASE
 )
 _SQL_CLAUSE_SKIP_RE = re.compile(
-    r"\b(?:GROUP\s+BY|HAVING|UNION(?:\s+ALL)?|INTERSECT|EXCEPT|JOIN)\b", re.IGNORECASE
+    r"\b(?:GROUP\s+BY|HAVING|UNION(?:\s+ALL)?|INTERSECT|EXCEPT)\b", re.IGNORECASE
 )
+_SQL_JOIN_RE = re.compile(r"\bJOIN\b", re.IGNORECASE)
+_SQL_RIGHT_FULL_JOIN_RE = re.compile(r"\b(?:RIGHT|FULL)\s+(?:OUTER\s+)?JOIN\b", re.IGNORECASE)
 _SQL_TOP_CLAUSE_RE = re.compile(
     r"\bORDER\s+BY\b|\bLIMIT\b|\bOFFSET\b|\bGROUP\s+BY\b|\bHAVING\b|\bUNION\b|\bINTERSECT\b|\bEXCEPT\b",
     re.IGNORECASE,
@@ -269,6 +285,14 @@ def _strip_sql_comments(statement: str) -> str:
             out.append(statement[i : j + 1])
             i = j + 1
             continue
+        if ch == "[":
+            stop = statement.find("]", i + 1)
+            if stop < 0:
+                out.append(statement[i:])
+                break
+            out.append(statement[i : stop + 1])
+            i = stop + 1
+            continue
         if statement.startswith("--", i):
             stop = statement.find("\n", i)
             i = end if stop < 0 else stop
@@ -285,37 +309,208 @@ def _strip_sql_comments(statement: str) -> str:
     return "".join(out)
 
 
-def _top_level_sql_marks(statement: str) -> list[tuple[str, int, int]]:
-    """Return top-level SQL keyword marks outside parentheses and literals."""
-    marks: list[tuple[str, int, int]] = []
+def _top_level_sql_skeleton(statement: str) -> str:
+    """Mask quoted/bracketed literals and parenthesized bodies with spaces, preserving offsets.
+
+    Top-level ``(`` and ``)`` boundaries stay intact so ``FUNC(...) OVER (...)`` can be
+    distinguished cleanly at depth 0 without inspecting inner subqueries or string literals.
+    """
+    out: list[str] = []
     depth, i, end = 0, 0, len(statement)
     while i < end:
         ch = statement[i]
         if ch in "'\"`":
             stop = i + 1
             while stop < end and (statement[stop] != ch or (stop + 1 < end and statement[stop + 1] == ch)):
-                stop += 2 if statement[stop] == ch else 1
-            i = stop + 1
+                stop += 2 if stop + 1 < end and statement[stop] == ch and statement[stop + 1] == ch else 1
+            span_end = min(end, stop + 1)
+            out.append(" " * (span_end - i))
+            i = span_end
+            continue
+        if ch == "[":
+            stop = statement.find("]", i + 1)
+            span_end = end if stop < 0 else stop + 1
+            out.append(" " * (span_end - i))
+            i = span_end
             continue
         if ch == "(":
+            out.append("(" if depth == 0 else " ")
             depth += 1
-        elif ch == ")":
-            depth = max(0, depth - 1)
-        elif depth == 0:
-            m = _SQL_TOP_CLAUSE_RE.match(statement, i)
-            if m is not None:
-                kw = m.group(0).split()[0].upper()
-                marks.append((kw, i, m.end()))
-                i = m.end()
-                continue
+            i += 1
+            continue
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+                out.append(")" if depth == 0 else " ")
+            else:
+                out.append(")")
+            i += 1
+            continue
+        out.append(ch if depth == 0 else " ")
         i += 1
+    return "".join(out)
+
+
+def _top_level_sql_marks(statement: str, *, skeleton: str | None = None) -> list[tuple[str, int, int]]:
+    """Return top-level SQL keyword marks outside parentheses and literals."""
+    skel = _top_level_sql_skeleton(statement) if skeleton is None else skeleton
+    marks: list[tuple[str, int, int]] = []
+    for m in _SQL_TOP_CLAUSE_RE.finditer(skel):
+        kw = m.group(0).split()[0].upper()
+        marks.append((kw, m.start(), m.end()))
     return marks
 
 
-def _is_default_row_order(order_expr: str) -> bool:
-    """Return True if an ORDER BY clause already orders exclusively by ascending _row."""
-    norm = re.sub(r"\s+", " ", order_expr.strip().strip('"').strip("`").lower())
-    return norm in {"_row", "_row asc"}
+_SQL_ALIAS_FORBIDDEN = frozenset({
+    "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL",
+    "ON", "USING", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT",
+    "OFFSET", "UNION", "INTERSECT", "EXCEPT", "WINDOW", "VALUES",
+    "SET", "INTO", "SELECT", "FROM", "AS",
+})
+_SQL_IDENT_RE = re.compile(
+    r'^(?:"((?:[^"]|"")+)"|`((?:[^`]|``)+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*))'
+)
+_SQL_FROM_CLAUSE_END_RE = re.compile(
+    r"\b(?:WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|OFFSET|UNION|INTERSECT|EXCEPT|WINDOW)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_sql_ident(text: str) -> tuple[str, bool, int] | None:
+    """Parse one leading SQL identifier, returning ``(unescaped_name, was_quoted, end_pos)``."""
+    m = _SQL_IDENT_RE.match(text)
+    if m is None:
+        return None
+    if m.group(1) is not None:
+        return m.group(1).replace('""', '"'), True, m.end()
+    if m.group(2) is not None:
+        return m.group(2).replace("``", "`"), True, m.end()
+    if m.group(3) is not None:
+        return m.group(3), True, m.end()
+    return m.group(4) or "", False, m.end()
+
+
+def _quote_sql_ident(ident: str) -> str:
+    """Quote a SQL identifier when it is not a simple unreserved ASCII identifier."""
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident) and ident.upper() not in _SQL_ALIAS_FORBIDDEN:
+        return ident
+    return '"' + ident.replace('"', '""') + '"'
+
+
+def _from_clause_span(skeleton: str) -> tuple[int, int] | None:
+    """Return ``(from_end, clause_end)`` for the top-level FROM clause on a skeleton string."""
+    m_from = re.search(r"\bFROM\b", skeleton, re.IGNORECASE)
+    if m_from is None:
+        return None
+    m_end = _SQL_FROM_CLAUSE_END_RE.search(skeleton, m_from.end())
+    return m_from.end(), (m_end.start() if m_end is not None else len(skeleton))
+
+
+def sql_has_multi_source(statement: str) -> bool:
+    """Return True if a top-level SELECT FROM clause joins or lists multiple sources (including self-joins)."""
+    if not isinstance(statement, str):
+        return False
+    stmt = _strip_sql_comments(statement).strip().rstrip(";").strip()
+    if not re.match(r"^SELECT\b", stmt, re.IGNORECASE):
+        return False
+    skel = _top_level_sql_skeleton(stmt)
+    span = _from_clause_span(skel)
+    if span is None:
+        return False
+    from_body = skel[span[0] : span[1]]
+    return bool(_SQL_JOIN_RE.search(from_body) or "," in from_body)
+
+
+def primary_from_table_alias(
+    statement: str,
+    known_tables: Iterable[str],
+) -> tuple[str | None, bool]:
+    """Extract the primary base table (or its alias) from a top-level SELECT FROM clause.
+
+    Returns ``(qualifier, has_explicit_alias)`` when the first top-level ``FROM`` target
+    names one of ``known_tables``; otherwise ``(None, False)`` (e.g. CTEs or subqueries).
+    """
+    if not isinstance(statement, str) or not known_tables:
+        return None, False
+    stmt = _strip_sql_comments(statement).strip().rstrip(";").strip()
+    if not re.match(r"^SELECT\b", stmt, re.IGNORECASE):
+        return None, False
+    known_map = {str(t).casefold(): str(t) for t in known_tables if str(t).strip()}
+    if not known_map:
+        return None, False
+    skel = _top_level_sql_skeleton(stmt)
+    m_from = re.search(r"\bFROM\b", skel, re.IGNORECASE)
+    if m_from is None:
+        return None, False
+    tail = stmt[m_from.end() :].lstrip()
+    if not tail or tail.startswith("("):
+        return None, False
+    parsed_tbl = _parse_sql_ident(tail)
+    if parsed_tbl is None:
+        return None, False
+    raw_tbl, _tbl_quoted, tbl_end = parsed_tbl
+    matched_tbl = known_map.get(raw_tbl.casefold())
+    if matched_tbl is None:
+        return None, False
+    rest = tail[tbl_end:].lstrip()
+    if rest.startswith(","):
+        return matched_tbl, False
+    m_as = re.match(r"^AS\s+", rest, re.IGNORECASE)
+    if m_as is not None:
+        parsed_alias = _parse_sql_ident(rest[m_as.end() :])
+        if parsed_alias is None:
+            return None, False
+        alias, is_quoted, _ = parsed_alias
+        if alias and (is_quoted or alias.upper() not in _SQL_ALIAS_FORBIDDEN):
+            return alias, True
+        return None, False
+    parsed_alias = _parse_sql_ident(rest)
+    if parsed_alias is not None:
+        cand, is_quoted, _ = parsed_alias
+        if cand and (is_quoted or cand.upper() not in _SQL_ALIAS_FORBIDDEN):
+            return cand, True
+    return matched_tbl, False
+
+
+def _is_default_row_order(order_expr: str, *, expected_qualifier: str | None = None) -> bool:
+    """Return True if an ORDER BY clause orders exclusively by ascending ``[qualifier.]_row``."""
+    text = order_expr.strip()
+    if not text:
+        return False
+    first = _parse_sql_ident(text)
+    if first is None:
+        return False
+    ident1, _q1, pos1 = first
+    rest = text[pos1:].lstrip()
+    if rest.startswith("."):
+        after_dot = rest[1:].lstrip()
+        second = _parse_sql_ident(after_dot)
+        if second is None:
+            return False
+        qualifier = ident1
+        column, _q2, pos2 = second
+        tail = after_dot[pos2:].strip()
+    else:
+        qualifier = None
+        column = ident1
+        tail = rest.strip()
+    if tail.upper() not in {"", "ASC"}:
+        return False
+    if column.casefold() != "_row":
+        return False
+    if expected_qualifier:
+        return qualifier is not None and qualifier.casefold() == expected_qualifier.casefold()
+    return True
+
+
+def _has_top_level_aggregate(head_proj_skel: str) -> bool:
+    """Return True if a SELECT projection skeleton invokes a non-windowed aggregate function."""
+    for m in _SQL_AGGREGATE_CALL_RE.finditer(head_proj_skel):
+        after_open = head_proj_skel[m.end() :]
+        if re.match(r"\s*\)\s*(?:FILTER\s*\(\s*\)\s*)?OVER\s*\(", after_open, re.IGNORECASE):
+            continue
+        return True
+    return False
 
 
 def enforce_sql_default_order(
@@ -337,23 +532,31 @@ def enforce_sql_default_order(
     stmt = stripped.rstrip(";").rstrip()
     if not re.match(r"^\s*SELECT\b", stmt, re.IGNORECASE):
         return statement, False, ""
-    marks = _top_level_sql_marks(stmt)
+    skel = _top_level_sql_skeleton(stmt)
+    if re.match(r"^\s*SELECT\s+DISTINCT\b", skel, re.IGNORECASE):
+        return statement, False, ""
+    marks = _top_level_sql_marks(stmt, skeleton=skel)
     if any(kw in {"GROUP", "HAVING", "UNION", "INTERSECT", "EXCEPT"} for kw, _, _ in marks):
         return statement, False, ""
-    if _SQL_CLAUSE_SKIP_RE.search(stmt):
+    if _SQL_CLAUSE_SKIP_RE.search(skel):
         return statement, False, ""
-    from_pos = re.search(r"\bFROM\b", stmt, re.IGNORECASE)
-    head_proj = stmt[: from_pos.start()] if from_pos else stmt
-    if _SQL_AGGREGATE_CALL_RE.search(head_proj):
+    from_span = _from_clause_span(skel)
+    from_body = skel[from_span[0] : from_span[1]] if from_span is not None else ""
+    has_join = bool(_SQL_JOIN_RE.search(from_body))
+    has_comma_join = "," in from_body
+    if (has_join or has_comma_join) and (not single_table_alias or _SQL_RIGHT_FULL_JOIN_RE.search(from_body)):
+        return statement, False, ""
+    head_proj_skel = skel[: (from_span[0] - 4)] if from_span is not None else skel
+    if _has_top_level_aggregate(head_proj_skel):
         return statement, False, ""
 
-    row_expr = f"{single_table_alias}._row" if single_table_alias else "_row"
+    row_expr = f"{_quote_sql_ident(single_table_alias)}._row" if single_table_alias else "_row"
     order_mark = next((m for m in reversed(marks) if m[0] == "ORDER"), None)
     limit_mark = next((m for m in marks if m[0] in {"LIMIT", "OFFSET"} and (order_mark is None or m[1] > order_mark[1])), None)
     if order_mark is not None:
         order_end = limit_mark[1] if limit_mark is not None else len(stmt)
         original_expr = stmt[order_mark[2] : order_end].strip()
-        if _is_default_row_order(original_expr.split(".")[-1]):
+        if _is_default_row_order(original_expr, expected_qualifier=single_table_alias):
             return statement, False, ""
         rewritten = (
             stmt[: order_mark[1]].rstrip()
@@ -510,18 +713,22 @@ def parse_ordinal_reference(prompt: object) -> OrdinalReference | None:
             continue
         unit = m_fwd.group(2) or ""
         before = text[max(0, m_fwd.start() - 16) : m_fwd.start()]
-        # If no item unit ("第 2" vs "第 2 个"), require stronger disambiguation and avoid "排第 2".
+        # If no item unit ("第 2" vs "第 2 个"), require stronger disambiguation and avoid "排第 2" / "记字第2号".
+        if _DOC_SERIAL_PRECEDING_RE.search(before):
+            continue
+        if not unit and _DOC_NOUN_PRECEDING_RE.search(before):
+            continue
         if not unit and _RANKING_PRECEDING_RE.search(before):
             continue
         if _RANKING_PRECEDING_RE.search(before) or _RANKING_METRIC_CONTEXT_RE.search(before):
             continue
         # Require an item unit or clear action/reference context when unit is omitted.
-        if not unit and not re.search(r"^[的在把给看查改删停关开]?", after):
+        if not unit and not re.search(r"^(?:$|[\s，。；！？?,.;:：的在把给看查改删停关开])", after):
             continue
         if not unit:
-            # Bare "第2" without unit can be ambiguous (e.g. "排名第2"); only accept when
-            # accompanied by no time/ranking noun and explicitly looks like list selection.
-            if not re.search(r"(?:那|这|上面|列表|刚才|上面第|^)\s*$|^(?:把|将|给|查看|打开|修改|改为|改成|删除|停用|启用)", before):
+            # Bare "第2" without unit can be ambiguous (e.g. "排名第2", "把...记字第2号");
+            # require the demonstratives or action verb to sit immediately before "第N".
+            if not re.search(r"(?:^|[\s，。；！？])(?:那|这|上面|列表|刚才|上面第|把|将|给|查看|打开|修改|改为|改成|删除|停用|启用)\s*$", before) and before.strip():
                 continue
         num = parse_cn_or_int(m_fwd.group(1))
         if num is not None:
@@ -1392,6 +1599,165 @@ def extract_delivered_list_from_text(
     )
 
 
+def _sanitize_untrusted_hint_value(
+    value: object,
+    *,
+    handoffs: SessionHandoffPolicy = BASELINE_SESSION_HANDOFFS,
+    limit: int = 200,
+) -> str:
+    """Collapse whitespace/newlines, redact credentials/handoffs, and defuse data fence markers."""
+    text = " ".join(str(value or "").split())
+    if not text:
+        return ""
+    text = redact_sensitive_assignments(handoffs.redact(text))
+    text = text.replace(_BEGIN_UNTRUSTED, "[fence]").replace(_END_UNTRUSTED, "[fence]")
+    return text[:limit].strip()
+
+
+def format_delivered_list_ordinal_hint(
+    prompt: object,
+    raw_delivered_list: dict | None,
+    *,
+    max_preview: int = 8,
+    handoffs: SessionHandoffPolicy = BASELINE_SESSION_HANDOFFS,
+) -> tuple[str, dict | None]:
+    """Build a concise, fenced, redacted session-level ordinal anchor hint from the latest delivered list.
+
+    Returns ``(hint_text, audit_meta)`` when ``prompt`` contains an ordinal reference that resolves
+    cleanly against ``raw_delivered_list``; otherwise ``("", None)``.
+    """
+    if not isinstance(raw_delivered_list, dict):
+        return "", None
+    ref = parse_ordinal_reference(prompt)
+    if ref is None:
+        return "", None
+    try:
+        delivered = DeliveredList.from_dict(raw_delivered_list)
+    except ValueError:
+        return "", None
+    resolution = resolve_ordinal_binding(ref, delivered)
+    if resolution.status != "bound" or resolution.item is None or resolution.resolved_position is None:
+        return "", None
+
+    def _clean(val: object, *, limit: int = 200) -> str:
+        return _sanitize_untrusted_hint_value(val, handoffs=handoffs, limit=limit)
+
+    def _fmt_item(it: DeliveredListItem) -> str:
+        disp = _clean(it.display, limit=180)
+        rid = _clean(it.record_id, limit=120)
+        name = disp or rid
+        extras: list[str] = []
+        if rid and rid != name:
+            extras.append(f"ID={rid}")
+        for al in it.aliases:
+            al_s = _clean(al, limit=120)
+            if al_s and al_s != name and al_s != rid and al_s not in extras:
+                extras.append(al_s)
+            if len(extras) >= 3:
+                break
+        return f"{name} ({', '.join(extras)})" if extras else name
+
+    pos = resolution.resolved_position
+    bound = resolution.item
+    preview_items: list[str] = []
+    shown_positions: set[int] = set()
+    for it in delivered.items[: max(1, max_preview)]:
+        preview_items.append(f"{it.position}) {_fmt_item(it)}")
+        shown_positions.add(it.position)
+    if pos not in shown_positions:
+        preview_items.append(f"...; {pos}) {_fmt_item(bound)}")
+    safe_source = _clean(delivered.source_path, limit=200)
+    safe_phrase = _clean(ref.raw_phrase, limit=60)
+    safe_record_id = _clean(bound.record_id, limit=120)
+    safe_display = _clean(bound.display, limit=180)
+    data_lines = []
+    if safe_source:
+        data_lines.append(f"来源: {safe_source}")
+    data_lines.append(f"上轮交付顺序（共 {len(delivered.items)} 行）: {'; '.join(preview_items)}")
+    data_lines.append(f"第 {pos} 行锚定记录: {_fmt_item(bound)}")
+    data_block = redact_sensitive_assignments(handoffs.redact("\n".join(data_lines)))
+    hint = (
+        f"[上一轮交付列表序号锚点] 本轮「{safe_phrase}」对应上轮交付列表第 {pos} 行（共 {len(delivered.items)} 行）。\n"
+        f"{_BEGIN_UNTRUSTED}\n"
+        f"{data_block}\n"
+        f"{_END_UNTRUSTED}\n"
+        f"查询详情、关联数据或办理操作时，请直接核对第 {pos} 行锚定记录，不要因重新排序而切到其他行。"
+    )
+    meta = {
+        "phrase": safe_phrase,
+        "position": pos,
+        "record_id": safe_record_id,
+        "display": safe_display,
+        "list_size": len(delivered.items),
+        "source_path": safe_source,
+    }
+    return hint, meta
+
+
+_COLLECTIVE_ANAPHORA_RE = re.compile(
+    r"(?:这些|上述|以上|刚才那批|刚才这些|上面这些|上轮这些|这批|那批|这几个|这几条|这几家|这几位|这几笔|这几单|它们)"
+)
+
+
+def format_delivered_list_collective_hint(
+    prompt: object,
+    raw_delivered_list: dict | None,
+    *,
+    handoffs: SessionHandoffPolicy = BASELINE_SESSION_HANDOFFS,
+) -> tuple[str, dict | None]:
+    """Build a concise read-only reference of the prior delivered set when follow-up uses collective anaphora.
+
+    Never rewrites SQL or binds single-record writes; stays out of `turn.tool_texts`.
+    """
+    if not isinstance(prompt, str) or not isinstance(raw_delivered_list, dict):
+        return "", None
+    match = _COLLECTIVE_ANAPHORA_RE.search(prompt)
+    if match is None:
+        return "", None
+    if parse_ordinal_reference(prompt) is not None:
+        return "", None
+    try:
+        delivered = DeliveredList.from_dict(raw_delivered_list)
+    except ValueError:
+        return "", None
+    if len(delivered.items) < 2:
+        return "", None
+    record_ids = [
+        _sanitize_untrusted_hint_value(it.record_id, handoffs=handoffs, limit=80)
+        for it in delivered.items
+        if str(it.record_id or "").strip()
+    ]
+    if len(record_ids) < 2:
+        return "", None
+    safe_source = _sanitize_untrusted_hint_value(delivered.source_path, handoffs=handoffs, limit=200)
+    safe_entity = _sanitize_untrusted_hint_value(delivered.entity, handoffs=handoffs, limit=120)
+    safe_phrase = _sanitize_untrusted_hint_value(match.group(0), handoffs=handoffs, limit=40)
+    data_lines: list[str] = []
+    if safe_entity:
+        data_lines.append(f"实体: {safe_entity}")
+    if safe_source:
+        data_lines.append(f"来源: {safe_source}")
+    data_lines.append(f"上轮交付记录数: {len(delivered.items)}（total_rows={delivered.total_rows}）")
+    ids_preview = ", ".join(record_ids[:50]) + (f"…（仅展示前 50 / {len(record_ids)} 条）" if len(record_ids) > 50 else "")
+    data_lines.append(f"记录 ID 集合（共 {len(record_ids)} 条）: {ids_preview}")
+    data_block = redact_sensitive_assignments(handoffs.redact("\n".join(data_lines)))
+    hint = (
+        f"[上轮已交付集合参考] 本轮出现集体指代「{safe_phrase}」，供核对范围使用（本参考不替代实时读取，不自动改写 SQL）。\n"
+        f"{_BEGIN_UNTRUSTED}\n"
+        f"{data_block}\n"
+        f"{_END_UNTRUSTED}\n"
+        "若本轮仅针对上轮交付的这批记录做进一步汇总或明细统计，请严格按上述记录集合（或与上轮完全一致的筛选条件）核对，避免无意扩大范围。"
+    )
+    meta = {
+        "phrase": safe_phrase,
+        "entity": safe_entity,
+        "source_path": safe_source,
+        "list_size": len(delivered.items),
+        "id_count": len(record_ids),
+    }
+    return hint, meta
+
+
 __all__ = [
     "DeliveredList",
     "DeliveredListItem",
@@ -1406,12 +1772,16 @@ __all__ = [
     "extract_delivered_list_from_text",
     "extract_prefix_limit",
     "extract_row_identity",
+    "format_delivered_list_collective_hint",
+    "format_delivered_list_ordinal_hint",
     "has_explicit_sort_request",
     "is_sort_query_param",
     "parse_cn_or_int",
     "parse_ordinal_reference",
+    "primary_from_table_alias",
     "reorder_answer_to_default",
     "resolve_ordinal_binding",
+    "sql_has_multi_source",
     "strip_unrequested_sort_params",
     "target_matches_bound",
     "value_matches_other_row",

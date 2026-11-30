@@ -76,4 +76,22 @@ describe('the markdown grammar is closed', () => {
     expect(parseInline('a **b** c `d` [e](/f)').map(node => node.type))
       .toEqual(['text', 'strong', 'text', 'code', 'text', 'link'])
   })
+
+  it('preserves CRON asterisks, arithmetic, and whitespace-flanked delimiters literally', () => {
+    expect(parseInline('执行周期：0 10 0 * * ?')).toEqual([
+      {type: 'text', value: '执行周期：0 10 0 * * ?'},
+    ])
+    expect(parseInline('cron 0 0/5 * * * ? | 2 * 3 * 4 | * a * | ** ** | **a **')).toEqual([
+      {type: 'text', value: 'cron 0 0/5 * * * ? | 2 * 3 * 4 | * a * | ** ** | **a **'},
+    ])
+    expect(parseInline('合计 **3375.00 元** (*a* 与 *hello world*)')).toEqual([
+      {type: 'text', value: '合计 '},
+      {type: 'strong', children: [{type: 'text', value: '3375.00 元'}]},
+      {type: 'text', value: ' ('},
+      {type: 'em', children: [{type: 'text', value: 'a'}]},
+      {type: 'text', value: ' 与 '},
+      {type: 'em', children: [{type: 'text', value: 'hello world'}]},
+      {type: 'text', value: ')'},
+    ])
+  })
 })

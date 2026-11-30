@@ -78,9 +78,10 @@ export interface DataTableProps {
   labels: Labels
   allow: (href: string) => boolean
   totalRows?: number | undefined
+  pageSize?: number | undefined
 }
 
-export function DataTable({block, labels, allow, totalRows}: DataTableProps): React.JSX.Element {
+export function DataTable({block, labels, allow, totalRows, pageSize}: DataTableProps): React.JSX.Element {
   const [sort, setSort] = useState<SortState>(null)
   const [page, setPage] = useState(1)
   const [canScrollRight, setCanScrollRight] = useState(false)
@@ -130,7 +131,10 @@ export function DataTable({block, labels, allow, totalRows}: DataTableProps): Re
     return sawLongText ? 'wrap' : 'nowrap'
   }), [columnCount, columnNumeric, indexedRows])
 
-  const paginated = block.rows.length > PAGE_SIZE
+  const effectivePageSize = typeof pageSize === 'number' && Number.isInteger(pageSize) && pageSize > 0
+    ? pageSize
+    : PAGE_SIZE
+  const paginated = block.rows.length > effectivePageSize
 
   const sorted = useMemo(() => {
     if (!sort) return indexedRows
@@ -156,14 +160,14 @@ export function DataTable({block, labels, allow, totalRows}: DataTableProps): Re
     return copy
   }, [indexedRows, labels.locale, sort])
 
-  const totalPages = paginated ? Math.max(1, Math.ceil(sorted.length / PAGE_SIZE)) : 1
+  const totalPages = paginated ? Math.max(1, Math.ceil(sorted.length / effectivePageSize)) : 1
   const safePage = Math.min(page, totalPages)
 
   const visibleRows = useMemo(() => {
     if (!paginated) return sorted
-    const start = (safePage - 1) * PAGE_SIZE
-    return sorted.slice(start, start + PAGE_SIZE)
-  }, [paginated, safePage, sorted])
+    const start = (safePage - 1) * effectivePageSize
+    return sorted.slice(start, start + effectivePageSize)
+  }, [effectivePageSize, paginated, safePage, sorted])
 
   const pageItems = useMemo(
     () => (totalPages > 1 ? buildPageItems(safePage, totalPages) : []),

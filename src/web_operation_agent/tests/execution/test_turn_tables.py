@@ -144,6 +144,52 @@ class CoreTurnTablesTests(unittest.TestCase):
         with self.assertRaises(TurnReadError):
             self.tables.query("SELECT * FROM json_each('[1,2]')")
 
+    def test_d7_epoch_ms_vs_iso_string_comparison_guard(self):
+        self.tables.add(
+            path="/api/projects/page",
+            params={},
+            rows=[
+                {"id": 1, "name": "P1", "endTime": 1792000000000, "voucherTime": "2026-10-15"},
+                {"id": 2, "name": "P2", "endTime": 1793500000000, "voucherTime": "2026-10-28"},
+            ],
+            total=2,
+            complete=True,
+        )
+        # Bare epoch-ms integer column compared to ISO date string must fail fast with sql_type_mismatch
+        with self.assertRaises(TurnReadError) as ctx:
+            self.tables.query("SELECT COUNT(*) FROM t1 WHERE endTime < '2026-10-25 00:00:00'")
+        self.assertEqual(ctx.exception.code, "sql_type_mismatch")
+
+        # Integer epoch-ms comparison succeeds
+        ok_int = self.tables.query("SELECT id FROM t1 WHERE endTime < 1792857600000")
+        self.assertEqual(ok_int["rows"], [[1]])
+
+        # datetime(endTime/1000, ...) conversion comparison succeeds
+        ok_dt = self.tables.query(
+            "SELECT id FROM t1 WHERE datetime(endTime/1000, 'unixepoch', '+8 hours') < '2026-10-25 00:00:00'"
+        )
+        self.assertEqual(ok_dt["rows"], [[1]])
+
+        # Parenthesized comparison on epoch-ms column must also raise sql_type_mismatch
+        with self.assertRaises(TurnReadError) as ctx_paren:
+            self.tables.query("SELECT id FROM t1 WHERE (endTime < '2026-10-25 00:00:00')")
+        self.assertEqual(ctx_paren.exception.code, "sql_type_mismatch")
+
+        # Cross-table isolation: a genuine ISO-string column in t2 sharing the same name as t1's epoch-ms column must NOT falsely raise
+        self.tables.add(
+            path="/api/vouchers/page",
+            params={},
+            rows=[{"id": 10, "endTime": "2026-10-15"}],
+            total=1,
+            complete=True,
+        )
+        ok_t2_str = self.tables.query("SELECT id FROM t2 WHERE endTime < '2026-10-20'")
+        self.assertEqual(ok_t2_str["rows"], [[10]])
+
+        # Genuine ISO string date column comparison is unaffected
+        ok_str = self.tables.query("SELECT id FROM t1 WHERE voucherTime < '2026-10-20'")
+        self.assertEqual(ok_str["rows"], [[1]])
+
 
 if __name__ == "__main__":
     unittest.main()

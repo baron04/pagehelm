@@ -113,6 +113,7 @@ class LoopTests(unittest.TestCase):
         executor._tool = typed
         def offered(turn):
             if slim:
+                executor.verify = True
                 with patch.object(ModelDrivenTurnExecutor, "_tools", return_value=TOOLS):
                     return SlimTurnExecutor._tools(executor, turn)
             return TOOLS
@@ -168,12 +169,8 @@ class LoopTests(unittest.TestCase):
             return "已打开。", True
         _, state, answer = self.loop(
             reply(call("goto", path="/orders")),
-            reply(call("finish", status="done", answer="已打开列表。", items=[
-                {"item": "打开订单列表", "kind": "page", "status": "delivered", "receipts": []},
-            ])),
-            reply(call("finish", status="cannot", answer="尚未完成目标审批的交接。", items=[
-                {"item": "审批指定订单", "kind": "page", "status": "undelivered", "receipts": []},
-            ])),
+            reply(call("finish", status="done", answer="已打开列表。")),
+            reply(call("finish", status="cannot", answer="尚未完成目标审批的交接。")),
             slim=True, tool=opened, asked="请审批指定订单", problems=[("只打开列表，未交接目标审批按钮",)],
             write_intent=WriteIntent("save", "审批"))
         self.assertEqual(self.checked, ["已打开列表。"])
@@ -182,12 +179,8 @@ class LoopTests(unittest.TestCase):
 
     def test_literal_draft_values_still_review_omitted_fields_and_cannot_bypass_with_finish(self):
         _, state, answer = self.loop(
-            reply(call("finish",status="done",answer="已填好。",items=[
-                {"item": "表单预填", "kind": "page", "status": "delivered", "receipts": []},
-            ])),
-            reply(call("finish",status="done",answer="已填好。",items=[
-                {"item": "表单预填", "kind": "page", "status": "delivered", "receipts": []},
-            ])),
+            reply(call("finish",status="done",answer="已填好。")),
+            reply(call("finish",status="done",answer="已填好。")),
             slim=True,asked="名称甲，备注乙，先别保存",touched=[("名称","甲")],
             problems=[("备注未填",),("备注仍未填",)],
             write_intent=WriteIntent("draft"))
@@ -198,11 +191,8 @@ class LoopTests(unittest.TestCase):
     def test_plain_read_in_slim_keeps_the_existing_no_extra_review_path(self):
         tables = TurnTables(BASELINE_SESSION_HANDOFFS)
         self.addCleanup(tables.close)
-        receipt = tables.issue_receipt()
         self.loop(
-            reply(call("finish",status="done",answer="共3条",items=[
-                {"item": "总条数", "kind": "data", "status": "delivered", "receipts": [receipt]},
-            ])),
+            reply(call("finish",status="done",answer="共3条")),
             slim=True,asked="总共有多少条",turn_tables=tables,
             write_intent=WriteIntent("neutral"))
         self.assertEqual(self.checked,[])

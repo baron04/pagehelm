@@ -12,13 +12,28 @@ CUSTOMER_DICTIONARIES = {"industryId": "crm_customer_industry",
 CONTACT_DICTIONARIES = {"sex": "system_user_sex"}
 
 
+def normalize_local_datetime(value: str, *, error_message: str = "contact time must be YYYY-MM-DD HH:MM:SS") -> str:
+    raw = str(value or "").strip()
+    raw = re.sub(r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2})", r"\1 \2", raw)
+    raw = re.sub(r"\.0+$", "", raw)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        raw = raw + " 00:00:00"
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}", raw):
+        raw = re.sub(r"\s+", " ", raw) + ":00"
+    else:
+        raw = re.sub(r"\s+", " ", raw)
+    try:
+        parsed = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+    except ValueError as exc:
+        raise BusinessToolRequestError(error_message) from exc
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def epoch(value, goal_data):
     zone = getattr(goal_data, "time_zone", "Asia/Shanghai")
     zone = zone() if callable(zone) else zone
-    try:
-        date = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo(zone))
-    except ValueError as exc:
-        raise BusinessToolRequestError("contact time must be YYYY-MM-DD HH:MM:SS") from exc
+    normalized = normalize_local_datetime(value)
+    date = datetime.strptime(normalized, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo(zone))
     return int(date.timestamp() * 1000)
 
 
@@ -126,8 +141,9 @@ def encode(client, goal_data, values, *, dictionaries=(), numeric_qq=False):
         body["areaId"] = _area(client, label)
         choices.append({"field": "areaId", "type": "area", "label": label, "code": body["areaId"]})
     if "contactNextTime" in body:
-        details.append(ApprovalDetail("change", "contactNextTime", body["contactNextTime"]))
-        body["contactNextTime"] = epoch(body["contactNextTime"], goal_data)
+        canonical_time = normalize_local_datetime(body["contactNextTime"])
+        details.append(ApprovalDetail("change", "contactNextTime", canonical_time))
+        body["contactNextTime"] = epoch(canonical_time, goal_data)
     if numeric_qq and "qq" in body:
         if not re.fullmatch(r"0|[1-9]\d{0,18}", body["qq"]) or int(body["qq"]) > 2**63-1:
             raise BusinessToolRequestError("contact QQ must be a canonical nonnegative 64-bit number")

@@ -532,6 +532,9 @@ describe('native Yudao record and read completion facts', () => {
     facts.begin('/admin-api/member/user/get?id=105')!(200, {code: 0, data: {id: 105, nickname: 'Member 105'}})
     facts.begin('/admin-api/member/level/list-all-simple')!(403, null)
     expect(facts.readPageBlocker()).toBe(false)
+    // Http-level 403 toast emitted on auxiliary subcard/tab requests is also isolated once primary detail succeeds
+    document.body.querySelector('.el-message--error')!.textContent = '请求出错，请稍候重试403'
+    expect(facts.readPageBlocker()).toBe(false)
     // Non-permission error toast still blocks immediately
     document.body.insertAdjacentHTML('beforeend', '<div class="el-message--error">系统内部异常</div>')
     for (const el of document.querySelectorAll('.el-message--error')) {
@@ -1782,5 +1785,50 @@ describe('native editor mode is current application state', () => {
     popover.remove()
     strayPopover.remove()
     dialog.remove()
+  })
+
+  it('keeps early aux 403 pending until primary detail finishes and exempts fading permission toast', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-29T00:00:00Z'))
+      window.history.replaceState({}, '', '/member/user/detail/230130106')
+      document.body.innerHTML = '<div role="tab" aria-selected="true" aria-controls="panel-basic">基本信息</div><div role="tabpanel" id="panel-basic"></div>'
+      for (const el of document.querySelectorAll('*')) {
+        el.getBoundingClientRect = () => ({width: 50, height: 20} as DOMRect)
+      }
+      const facts = createPageFacts()
+      const finishPrimary = facts.begin('/admin-api/member/user/get?id=230130106')!
+      const finishWallet = facts.begin('/admin-api/pay/wallet/get?userId=230130106')!
+      const finishGeneric = facts.begin('/admin-api/trade/after-sale/page?userId=230130106&pageNo=1&pageSize=10')!
+      await finishWallet(200, {code: 403, msg: '没有权限'})
+      const toast = document.createElement('div')
+      toast.className = 'el-message el-message--error'
+      toast.textContent = '请求出错，请稍候重试403'
+      toast.getBoundingClientRect = () => ({width: 120, height: 32} as DOMRect)
+      document.body.append(toast)
+      // Primary GET is still pending: aux 403 must keep state pending, not fail early!
+      expect(facts.readPageBlocker()).toBe('pending')
+
+      await finishPrimary(200, {code: 0, data: {id: 230130106, name: 'Test'}})
+      await finishGeneric(200, {code: 0, data: {list: [], total: 0}})
+      expect(facts.readPageBlocker()).toBe(false)
+
+      // Even after navigating back to list within 4s, the fading permission toast stays exempt,
+      // while non-permission error toasts still block.
+      window.history.replaceState({}, '', '/member/user')
+      const finishList = facts.begin('/admin-api/member/user/page?pageNo=1&pageSize=10')!
+      expect(facts.readPageBlocker()).toBe('pending')
+      await finishList(200, {code: 0, data: {list: [], total: 0}})
+      const otherErr = document.createElement('div')
+      otherErr.className = 'el-message el-message--error'
+      otherErr.textContent = '系统内部错误'
+      otherErr.getBoundingClientRect = () => ({width: 120, height: 32} as DOMRect)
+      document.body.append(otherErr)
+      expect(facts.readPageBlocker()).toBe(true)
+      otherErr.remove()
+      toast.remove()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

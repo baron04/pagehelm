@@ -43,8 +43,20 @@ class MethodFencedPageReview(NativePageReview):
 
 def _write_control(element):
     attrs = element.attrs
-    if attrs.get("native_submit") == "true" or attrs.get("type") in {"submit", "image"} or element.role == "switch":
+    if attrs.get("native_submit") == "true" or attrs.get("type") in {"submit", "image"}:
         return True
+    if element.role == "switch":
+        return not (
+            str(attrs.get("form_scope", "")).startswith("dialog")
+            and not (attrs.get("row_id") or attrs.get("record_id") or attrs.get("record_table"))
+        )
+    if element.tag == "button" and attrs.get("picker_confirm") == "true":
+        return False
+    if element.tag == "button" and attrs.get("page_control") == "query":
+        if (attrs.get("native_submit") != "true"
+                and attrs.get("type") not in {"submit", "image"}
+                and (not _unsafe_button(element) or plain(element.name) in {"确定", "确认"})):
+            return False
     if element.role in {"tab", "treeitem"} or attrs.get("navigation_kind") in {"page", "branch"}:
         return False  # These continue through the application's structural checks.
     return ((element.tag in {"button", "a"} or element.role in {"button", "link", "menuitem"})

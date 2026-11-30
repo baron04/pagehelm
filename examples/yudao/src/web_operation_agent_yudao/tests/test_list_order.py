@@ -288,6 +288,56 @@ class YudaoListOrderTests(unittest.TestCase):
         finally:
             tables.close()
 
+    def test_write_turn_simple_list_lookup_does_not_bounce_on_finish(self):
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        executor = YudaoTurnExecutor.__new__(YudaoTurnExecutor)
+        tables = TurnTables(BASELINE_SESSION_HANDOFFS)
+        self.addCleanup(tables.close)
+        tables.add(
+            path="demo/items/simple-list",
+            params={},
+            rows=[
+                {"id": 1, "name": "560201 办公费"},
+                {"id": 2, "name": "1002 银行存款"},
+            ],
+            total=2,
+            complete=True,
+        )
+        receipt = tables.issue_receipt()
+        executor.turn_context = SlimTurnContext(
+            current_request="录一张凭证",
+            explicit_sort=False,
+            write_intent=WriteIntent("draft"),
+            turn_tables=(tables, "2026-10-19", "Asia/Shanghai"),
+        )
+        executor.knowledge = NS(handoffs=BASELINE_SESSION_HANDOFFS)
+        executor.procedures = NS(form_fill=None)
+        executor.config = NS(disabled_actions=frozenset(), max_user_answer_chars=4000)
+
+        s = NS(
+            obs=NS(url="https://synthetic.test/fms/voucher/create", page_route="/fms/voucher/create", elements=()),
+            ledger=Ledger(),
+            delivered_list=None,
+            mutation_outcomes=[],
+        )
+        turn = {
+            "reads": [],
+            "written": [],
+            "trace": [],
+            "touched": [],
+            "simple_list_substitutes": {"/admin-api/demo/items/simple-list": "/admin-api/demo/items/page"},
+        }
+        args_done = {
+            "status": "done",
+            "answer": "已在页面预填：560201 办公费 与 1002 银行存款，请核对后点击保存。",
+            "items": [{"item": "科目", "kind": "data", "status": "delivered", "receipts": [receipt]}],
+        }
+        with patch.object(ModelDrivenTurnExecutor, "_finish_feedback", return_value=""):
+            fb = YudaoTurnExecutor._finish_feedback(executor, s, turn, args_done)
+        self.assertEqual(fb, "")
+        self.assertNotIn("list_order_enforced", [ev for ev, _ in s.ledger.events])
+
     def test_turn_start_ordinal_missing_and_out_of_range_return_needs_input_with_zero_model_calls(self):
         class _NeverCallChat:
             def complete(self, *args, **kwargs):
@@ -572,6 +622,53 @@ class YudaoListOrderTests(unittest.TestCase):
         self.assertEqual(res_bad.state, "refused")
         self.assertIn("不一致", res_bad.feedback)
         self.assertIn("list_ordinal_mismatch_refused", [ev for ev, _ in ledger.events])
+
+    def test_finish_feedback_skips_list_order_bounce_after_write_handoff_or_cannot(self):
+        from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
+        from web_operation_agent_yudao.reads.turn_tables import TurnTables
+        from web_operation_agent_yudao.writes.write_intent import classify_write_intent
+
+        tables = TurnTables(BASELINE_SESSION_HANDOFFS)
+        self.addCleanup(tables.close)
+        tables.add(
+            path="erp/product/page",
+            params={"pageNo": 1},
+            rows=[
+                {"id": 1, "name": "首行螺栓", "status": 0},
+                {"id": 2, "name": "次行气缸", "status": 0},
+            ],
+            total=2,
+            complete=True,
+        )
+        executor = YudaoTurnExecutor.__new__(YudaoTurnExecutor)
+        executor.profile = NS(untraced_numbers=lambda *_a, **_kw: ())
+        executor.config = NS(disabled_actions=frozenset(), max_user_answer_chars=4000)
+        executor.knowledge = NS(handoffs=BASELINE_SESSION_HANDOFFS)
+        executor.procedures = NS(form_fill=None)
+        executor._tool_receipts = []
+        executor._earlier_words = ()
+        prompt = "列出所有采购产品名称"
+        executor.turn_context = SlimTurnContext(
+            current_request=prompt,
+            explicit_sort=False,
+            write_intent=classify_write_intent(prompt),
+            turn_tables=(tables, "2026-10-25", "Asia/Shanghai"),
+        )
+        obs = NS(url="https://synthetic.test/erp/purchase/order", page_route="/erp/purchase/order", elements=(),
+                 to_json=lambda: {"url": "https://synthetic.test/erp/purchase/order", "epoch": 1, "content": "Order", "elements": []})
+        s = NS(obs=obs, ledger=Ledger(), message=NS(text=prompt))
+        out_of_order = {"status": "done", "answer": "已处理：\n1. 次行气缸\n2. 首行螺栓"}
+
+        # Pure read status=done without table_ref still enforces default list order.
+        read_turn = {}
+        fb = executor._finish_feedback(s, read_turn, out_of_order)
+        self.assertNotEqual(fb, "")
+        self.assertEqual(fb.code, "list_delivery_order_mismatch")
+
+        # Written, handoff, or non-done turns must not be bounced by list_order_enforced.
+        self.assertEqual(executor._finish_feedback(s, {"written": ["op-1"]}, out_of_order), "")
+        self.assertEqual(executor._finish_feedback(s, {"handoff": ("fp", "确 定")}, out_of_order), "")
+        self.assertEqual(executor._finish_feedback(s, {}, {"status": "cannot", "answer": out_of_order["answer"]}), "")
 
     def test_closing_records_delivered_list_from_page_table_and_text_list(self):
         executor = YudaoTurnExecutor.__new__(YudaoTurnExecutor)

@@ -6,6 +6,7 @@ from web_operation_agent.business.effects import RequestedEffect, EffectProjecti
 from web_operation_agent.business.errors import BusinessToolRequestError
 from .write_definitions import RECORD_OPERATIONS
 from .write_follow_up import follow_up_target
+from .write_inputs import normalize_local_datetime
 
 
 class NativeEffects:
@@ -19,10 +20,14 @@ class NativeEffects:
             values = dict(inputs["changes"] if update else inputs)
             aliases = {"owner": "ownerUserId", "customer": "customerId", **{r.input: r.field for r in contract.relations}}
             values = {aliases.get(k, k): v for k, v in values.items()}
+            if isinstance(values.get("contactNextTime"), str):
+                values["contactNextTime"] = normalize_local_datetime(values["contactNextTime"])
             return RequestedEffect(contract.entity, "update" if update else "create",
                 contract.entity if update else "", inputs["target"] if update else "", canonical(values))
         follow_up_target(inputs["entity"])
         values = {k: inputs[k] for k in ("type", "content", "nextTime")}
+        if isinstance(values.get("nextTime"), str):
+            values["nextTime"] = normalize_local_datetime(values["nextTime"])
         for path, field in (("contacts", "contactIds"), ("businesses", "businessIds")):
             if path in inputs:
                 values[field] = inputs[path]

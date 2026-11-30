@@ -34,7 +34,7 @@ import {
   type PageQueryReader, type PageRecordRouteReader, type PageRouteReader,
 } from './page'
 import {readPageFormModel} from './pageForm'
-import type {ElementLookup} from './pageModel'
+import {registerControlLabelReader, registerMultiSelectTagsReader, type ElementLookup} from './pageModel'
 import type {PanelHost, TransportVerdict} from './panelHost'
 import {createRedactor, type Redactor} from './redaction'
 import type {PendingView} from './renderState'
@@ -458,7 +458,8 @@ export class EmbeddedWebRuntime {
   async start(): Promise<this> {
     const {controller, lookup, readPageFacets, readFacetCandidates, applyPageFacet,
       readPageRecordRoute, readPageBlocker, readActiveView, readPageRoute, readPageQuery,
-      readElementNavigation, readPageRead, readElementPageControl, readElementFormModel, readElementRowRecord, restoreElementFormModel,
+      readElementNavigation, readPageRead, readElementPageControl, readElementFormModel,
+      readElementControlLabel, readElementMultiSelectTags, readElementRowRecord, restoreElementFormModel,
       openPage, acceptReadSource, readConfirmBox: confirmBoxReader, pressConfirmButton: confirmButtonPresser,
       readSubmitBusy: submitBusyReader} = await loadPageController(
       this.config.pageControllerModule, this.panelContainer ? [this.panelContainer] : [])
@@ -476,6 +477,16 @@ export class EmbeddedWebRuntime {
     this.readPageRead = readPageRead
     this.readElementPageControl = readElementPageControl
     this.readElementFormModel = readElementFormModel
+    if (readElementControlLabel) {
+      const stopLabelReader = registerControlLabelReader(document, readElementControlLabel)
+      if (!this.stopListening) this.stopListening = []
+      this.stopListening.push(stopLabelReader)
+    }
+    if (readElementMultiSelectTags) {
+      const stopTagsReader = registerMultiSelectTagsReader(document, readElementMultiSelectTags)
+      if (!this.stopListening) this.stopListening = []
+      this.stopListening.push(stopTagsReader)
+    }
     this.restoreElementFormModel = restoreElementFormModel
     this.readElementRowRecord = readElementRowRecord
     this.openPage = openPage

@@ -365,7 +365,7 @@ def _write_ids(request_body, payload, request_path) -> tuple[str, str]:
             and not isinstance(body.get("id"), bool):
         wanted = str(body["id"])
     if not wanted:
-        match = re.search(r"(?:^|[?&])id=(\d{1,19})(?:&|$)", request_path)
+        match = re.search(r"(?:^|[?&])ids?=(\d{1,19})(?:&|$)", request_path)
         if match:
             wanted = match.group(1)
     try:

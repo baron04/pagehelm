@@ -11,7 +11,8 @@ from web_operation_agent.goal.domain_packs import (
     select_active_domains,
 )
 
-from ..writes.convention_writes import build_yudao_write_directory
+from ..writes.convention_writes import build_yudao_write_directory, get_compiled_writes_mode
+from .page_module_context import entity_module, resolve_effective_module
 
 YUDAO_ACTIVE_DOMAIN_HEADER = "当前激活业务域契约（仅覆盖本轮命中域；跨域时可调 switch_domain 追加）："
 YUDAO_DEFERRED_DOM_TOOLS = frozenset({
@@ -76,7 +77,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
             "计量单位", "单位", "供应商", "结算账户", "货位", "库位", "货架", "拣货", "波次",
         ),
         route_prefixes=("/erp", "/wms"),
-        write_contract_text="ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；计量单位与主数据按契约工具办理。",
+        write_contract_text="ERP 单据审批/反审批与采购/销售/采购入库新建优先用专用 propose_operation（erp_document_status / erp_purchase_order_create / erp_sale_order_create / erp_purchase_in_create）；计量单位与主数据按契约工具办理。",
         read_contract_text="/erp/{product(含standard/unitName),warehouse(同名取defaultStatus=true默认仓并注非默认),account,supplier,customer(往来同名双查supplier+customer),stock*,{purchase,sale,finance}-*}/{page,get},stock-record/page(createTime异于inTime/outTime),*-statistics/*。/wms/{inventory/{page(必type),list(必warehouseId)},{receipt,shipment,movement,check}-order/{page,get}}。10/20,0/4/5。",
         default_priority=2,
     ),
@@ -89,7 +90,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
             "商品", "品牌", "类目", "分类", "规格", "订单", "售后", "退款", "营销", "优惠券", "秒杀", "拼团", "砍价", "商城", "会员", "等级", "标签", "积分",
         ),
         route_prefixes=("/mall", "/product", "/trade", "/promotion", "/member", "/statistics"),
-        write_contract_text="已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/营销状态用契约专用操作或编译写。",
+        write_contract_text="已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/商品 SPU 顶层修改（product_spu_update，无损保全 skus）/优惠券模板状态与发券（promotion_coupon_send）/评价回复（product_comment_reply）/会员更新（member_user_update）等用契约专用操作或编译写。",
         read_contract_text="/product/spu/{page(必tabType:0售1仓2空3警4回收),get-detail};/trade/{order,after-sale}/{page,get-detail},brokerage-*/{page,get};/promotion/{coupon,coupon-template(开启即status=0勿自加validEndTime,剩余totalCount-takeCount),*-activity}/{page,get};/member/user/{page,get};/statistics/{trade,member,product}/*(order-count-trend必type,汇总0勿覆盖)。分(/100),单0-40。",
         default_priority=1,
     ),
@@ -98,7 +99,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="财务会计与支付结算",
         aliases=("fms_pay", "fms", "pay", "fms-accounting", "财务", "会计", "凭证", "账套", "科目", "资产负债", "利润表", "现金流", "结账", "支付", "商户", "渠道", "钱包"),
         route_prefixes=("/fms", "/pay"),
-        write_contract_text="fms/voucher 等明细修改用 update_record；注意区分日历月与账套当前会计期（year/period）。",
+        write_contract_text="常用摘要/科目/凭证录入优先用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create），fms/voucher 修改走页面表单或 update_record；注意区分日历月与账套当前会计期（year/period）。",
         read_contract_text="FMS(除account-set/list)全必accountSetId:/fms/{voucher/{page(含voucherWordName/voucherNumber/voucherTime/total/creatorUserName/reviewerUserName),get},home/*,closing/*,config/*,{ledger/*/list,report/*/{get,check}}(必startMonth,endMonth;auxiliary-*必auxiliaryTypeId)}。元,0-8。Pay:/pay/{order,notify}/{page,get-detail},{refund,transfer,wallet}/*。分(/100)。",
         default_priority=1,
         co_activate_domains=("erp_wms",),
@@ -124,7 +125,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="OA 办公协作与 BPM 审批流",
         aliases=("oa_bpm", "bpm_oa", "oa", "bpm", "pms", "im", "oa-bpm-system", "审批", "流程", "报销", "用车", "出差", "外出", "印章", "公告", "日程", "公文", "督办", "会议", "任务", "工作流", "项目", "驳回", "已办", "待办"),
         route_prefixes=("/oa", "/bpm", "/pms", "/im"),
-        write_contract_text="未入审批流扁平记录可用 create_record/update_record；流程发起与多行申请草稿走页面表单预填交接。",
+        write_contract_text="办公用品领用与日程管理可用专用 propose_operation（oa_supply_apply_create / oa_schedule_*），未入审批流扁平记录可用 create_record/update_record；流程发起与多行申请草稿走页面表单预填交接。",
         read_contract_text="BPM:task/done-page已含processInstance.name/startUser.nickname/durationInMillis(耗时ms,纯查看直接读API)；task含todo/done/manager-page(无my-todo)，id/processInstanceId为String；status在instance(-1,1-4)与task(-2..7)不同；list-by-return绑id。OA:报销元，file-node必scope；oa/attendance仅个人打卡(按部门查迟到/早退汇总用/hrm/attendance/statistics/month-record-page)。PMS:必projectId。IM:游标分页。",
         default_priority=1,
         co_activate_domains=("hrm", "system_infra"),
@@ -143,7 +144,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="系统组织权限与基础设施",
         aliases=("system_infra", "system", "infra", "ai", "mp", "系统", "部门", "岗位", "用户", "角色", "菜单", "字典", "通知", "日志", "定时任务", "租户", "配置", "公众号", "站内信", "消息", "公告"),
         route_prefixes=("/system", "/infra", "/ai", "/mp"),
-        write_contract_text="system/user 新建含密码硬排除（direct=cannot；仅草稿预填可填非密码项），用户分配角色用 assign_record_relations。",
+        write_contract_text="system/user 新建含密码硬排除（direct=cannot；仅草稿预填可填非密码项）；已有系统用户档案修改可用专用 propose_operation(system_user_update，去密码保留 postIds 等字段)；用户分配角色用 assign_record_relations。",
         read_contract_text="system:user/page筛username/mobile/deptId，昵称list-by-nickname；dept/list无分页(同名双查dept/user)；system/notice/page仅系统公告无发送人字段，按发送人查通知/公告/消息须查站内信/system/notify-message/page(发送人templateNickname、内容templateContent)；login/operate-log的username按账号非姓名(先查user/page)，login-log.status布尔。infra:get_next_times，duration毫秒。mp:余必accountId。ai:必knowledgeId+content。",
         default_priority=2,
     ),
@@ -233,12 +234,28 @@ def search_write_directory(
     source=None,
     ui=None,
     limit: int = 6,
+    page_route: str = "",
+    prompt: str = "",
 ) -> list[dict]:
-    """Rank programmatic write directory entries by subject keyword and write intent."""
+    """Rank programmatic write directory entries by subject keyword, write intent, and page module."""
     subject_tokens, intent = _terms_from_query(query)
     if not subject_tokens and not intent:
         return []
     directory = build_yudao_write_directory(docs=docs, source=source, ui=ui)
+    cand_modules = {
+        entity_module(str(e.get("entity") or ""))
+        for e in directory
+        if entity_module(str(e.get("entity") or ""))
+    }
+    eff_mod, _ = (
+        resolve_effective_module(
+            obs_or_route=page_route,
+            prompt=prompt or query,
+            candidate_modules=cand_modules,
+        )
+        if (page_route or prompt)
+        else ("", "")
+    )
     needed_bigrams = {bg for tok in subject_tokens if re.fullmatch(r"[\u4e00-\u9fff]{3,}", tok) for bg in _cjk_bigrams(tok)}
     bigram_entities: dict[str, set[str]] = {}
     if needed_bigrams:
@@ -297,6 +314,8 @@ def search_write_directory(
             score += 4.0
         if entry.get("mode") == "propose_operation":
             score += 0.5
+        if eff_mod and entity_module(ent) == eff_mod:
+            score += 8.0
         scored.append((score, entry))
     scored.sort(key=lambda item: (-item[0], str(item[1].get("entity")), str(item[1].get("tool"))))
     return [entry for _sc, entry in scored[:limit]]
@@ -374,6 +393,7 @@ def _compact_domain_writes(
     relations = [e for e in entries if e["kind"] == "compiled_relation"]
     excluded = [e for e in entries if e["kind"] == "excluded_create"]
 
+    mode = get_compiled_writes_mode()
     prompt_cf = str(prompt or "").casefold()
     segments: list[str] = []
     if dedicated:
@@ -407,7 +427,7 @@ def _compact_domain_writes(
     def _summarize_list(tag: str, items: list[dict], *, show_req: bool = False) -> None:
         if not items:
             return
-        if len(items) <= 20:
+        if mode != "clean_flat" and len(items) <= 20:
             segments.append(f"{tag}[" + "、".join(_format_item(e, show_req=show_req) for e in items) + "]")
             return
         prioritized: list[dict] = []
@@ -420,7 +440,13 @@ def _compact_domain_writes(
             if e.get("kind") == "compiled_aggregate_update" and e["entity"] not in seen_ents:
                 seen_ents.add(e["entity"])
                 prioritized.append(e)
-        if prioritized:
+        if mode == "clean_flat":
+            if prioritized:
+                shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:4])
+                segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，按需调search_api查精确实体)")
+            else:
+                segments.append(f"{tag}(全域共{len(items)}项；按需调search_api查精确实体)")
+        elif prioritized:
             shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:8])
             segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，调search_api查全量)")
         else:
@@ -465,6 +491,76 @@ def resolve_yudao_domain_fuzzy(token: str) -> DomainToolpack | None:
     return best[1] if best is not None else None
 
 
+def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
+    if mode == "full":
+        return pack.write_contract_text
+    if mode == "skills_only":
+        overrides = {
+            "crm": (
+                "客户/联系人/线索/跟进/回款计划用专用 propose_operation；"
+                "实际回款登记等非专用实体打开目标页面原生表单预填并用 then_highlight 标出提交按钮交接（修改既有记录前先核对精确名称与编号；若指定回款计划无权或已用，如实说明或追问，严禁擅自调 crm_receivable_plan_create 代建计划）。"
+            ),
+            "erp_wms": (
+                "ERP 单据审批/反审批用 propose_operation('erp_document_status', {document_type,no,action})；"
+                "ERP 供应商/客户/仓库/产品/计量单位/账户与采购订单/销售订单/采购入库单新建用专用 propose_operation；"
+                "其余实体（如 WMS 仓库、其它出入库单据、结算账户开关等）：无表单弹窗的行内状态开关用 request_submit(index=...)，表单/弹窗新建修改先核对精确记录再预填并用 then_highlight 交接。"
+            ),
+            "mall_promotion": (
+                "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员档案更新/会员标签分组/商品评价回复用专用 propose_operation；"
+                "行内上下架/启停开关用 request_submit(index=...)；其余商品新建修改打开目标页核对记录后原生表单预填交接。"
+            ),
+            "fms_pay": (
+                "常用摘要/科目增改与凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create）；"
+                "其余凭证修改或未覆盖财务实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（无表单行内启停按钮用 request_submit）；"
+                "注意区分日历月与账套当前会计期（year/period）。"
+            ),
+            "hrm": (
+                "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认（无表单行内按钮用 request_submit）。"
+            ),
+            "oa_bpm": (
+                "OA 公告发布（oa_announcement_create）、办公用品领用（oa_supply_apply_create）、日程增改（oa_schedule_*）与流程分类（bpm_category_create）用专用 propose_operation；"
+                "无表单行内启停开关用 request_submit(index=...)；其余会议室与审批流申请走页面原生表单预填交接。"
+            ),
+            "mes_iot": (
+                "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面核对精确记录后预填原生表单并用 then_highlight 标出保存按钮交接（行内无表单启停按钮用 request_submit）。"
+            ),
+            "system_infra": (
+                "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；"
+                "行内状态开关用 request_submit(index=...)；分配角色/菜单权限及用户/角色表单修改统一打开对应页面目标行弹窗勾选/预填并用 then_highlight 标出确定按钮交接。"
+            ),
+        }
+        return overrides.get(pack.domain_id, pack.write_contract_text)
+    if mode == "skills_plus_light":
+        overrides = {
+            "crm": (
+                "客户/联系人/线索/跟进/回款计划用专用 propose_operation；实际回款登记等非专用实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（若指定回款计划无权或已用，如实说明或追问，严禁擅自调 crm_receivable_plan_create 代建计划）。"
+            ),
+            "erp_wms": "ERP 单据审批/反审批优先用 propose_operation('erp_document_status', {document_type,no,action})；ERP 供应商/客户/仓库/产品/计量单位/账户与采购/销售/采购入库单新建用专用 propose_operation；两态启停开关可用 toggle_record_status；WMS 仓库与其它单据等非专用实体打开页面原生表单预填交接。",
+            "mall_promotion": "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员档案更新/会员标签分组/评价回复用专用 propose_operation；两态上下架/启停用 toggle_record_status；其余商品修改打开页面原生表单预填交接。",
+            "fms_pay": "常用摘要/科目增改与凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create）；其余凭证修改等打开目标页面原生表单预填并 then_highlight 保存按钮交接；两态开关可用 toggle_record_status；注意区分日历月与账套当前会计期（year/period）。",
+            "hrm": "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认；两态开关可用 toggle_record_status。",
+            "oa_bpm": "OA 公告发布（oa_announcement_create）、办公用品领用（oa_supply_apply_create）、日程增改（oa_schedule_*）与流程分类（bpm_category_create）用专用 propose_operation；两态开关/分类启停可用 toggle_record_status；其余会议室与审批流申请走页面原生表单预填交接。",
+            "mes_iot": "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面原生表单预填并用 then_highlight 标出保存按钮交接；两态开关可用 toggle_record_status。",
+            "system_infra": "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；两态启停用 toggle_record_status，角色/菜单分配用 assign_record_relations；用户/角色其它字段修改走页面表单预填交接。",
+        }
+        return overrides.get(pack.domain_id, pack.write_contract_text)
+    if mode == "clean_flat":
+        fallback = "若实体未纳入编译写或预检遇到字段/外键/明细结构不匹配，立即改走目标页面原生表单预填并用 then_highlight 交接。"
+        if pack.domain_id == "crm":
+            return f"{pack.write_contract_text} {fallback}"
+        if pack.domain_id == "fms_pay":
+            return f"常用摘要/科目/凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create），扁平配置/开关可用 clean_flat 编译写，fms/voucher 修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。{fallback}"
+        if pack.domain_id == "hrm":
+            return (
+                "扁平人事记录（如招聘岗位/候选人）可用 create_record/update_record；"
+                f"含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。{fallback}"
+            )
+        if pack.domain_id == "system_infra":
+            return f"system/user 新建含密码硬排除（仅草稿预填可填非密码项）；部门/岗位/通知公告等用专用 propose_operation 或干净扁平编译写，dict-data 与角色/权限弹窗分配等走原生表单或弹窗勾选交接。{fallback}"
+        return f"优先使用专用 propose_operation 与干净扁平编译写（create_record/update_record/toggle_record_status/assign_record_relations）；{fallback}"
+    return pack.write_contract_text
+
+
 def format_domain_contract(
     pack: DomainToolpack,
     *,
@@ -479,8 +575,10 @@ def format_domain_contract(
     if pack.read_contract_text:
         parts.append(pack.read_contract_text)
     if writes_enabled:
-        if pack.write_contract_text:
-            parts.append(pack.write_contract_text)
+        mode = get_compiled_writes_mode()
+        w_text = _effective_write_contract_text(pack, mode)
+        if w_text:
+            parts.append(w_text)
         prog_writes = _compact_domain_writes(pack.domain_id, docs=docs, source=source, ui=ui, prompt=prompt)
         if prog_writes:
             parts.append("可用写入：" + prog_writes)

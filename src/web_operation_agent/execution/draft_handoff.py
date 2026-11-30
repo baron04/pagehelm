@@ -24,7 +24,7 @@ def draft_fields(observation):
 
 
 def field_value(element):
-    return element.attrs.get("selected_option", element.attrs.get("value", ""))
+    return element.attrs.get("selected_option", element.attrs.get("selected_options", element.attrs.get("value", "")))
 
 
 def value_matches(element, value):
@@ -62,13 +62,23 @@ def add_draft_lines(context, button, count):
             return refused()
         target = buttons[0]
         scope, lifetime = target.attrs["form_scope"], target.attrs["form_lifetime"]
+        before_dialogs = {
+            e.attrs.get("form_scope")
+            for e in before.elements
+            if str(e.attrs.get("form_scope", "")).startswith("dialog")
+        }
+
         def snapshot(obs):
             fields = [e for e in draft_fields(obs) if e.attrs["form_scope"] == scope]
-            if any(e.attrs.get("form_lifetime") != lifetime for e in fields):
+            if any(not e.attrs.get("form_lifetime") for e in fields):
                 return None
-            # Instance changes on addition; semantic identities and values must not.
-            pairs = [(field_identity(e)[:1] + field_identity(e)[2:], field_value(e)) for e in fields]
+            # Instance changes on addition; each field's semantic identity, value, and lifetime must not.
+            pairs = [
+                (field_identity(e)[:1] + field_identity(e)[2:], (field_value(e), e.attrs["form_lifetime"]))
+                for e in fields
+            ]
             return dict(pairs) if len(dict(pairs)) == len(pairs) else None
+
         old = snapshot(before)
         if old is None:
             return refused()
@@ -76,11 +86,26 @@ def add_draft_lines(context, button, count):
         if outcome.state != "completed":
             return LoopToolResult("明细建行未完成，请核对当前观察。", kind="page", state=outcome.state,
                                   dispatch=outcome.dispatch, error_code=outcome.error_code)
-        after, current = context.obs, snapshot(context.obs)
+        after = context.obs
+        after_dialogs = {
+            e.attrs.get("form_scope")
+            for e in after.elements
+            if str(e.attrs.get("form_scope", "")).startswith("dialog")
+        }
+        if after_dialogs - before_dialogs:
+            return LoopToolResult(
+                "点击建行按钮后打开了选择弹窗（而非直接新增空行）；"
+                "请先在当前弹窗中筛选/勾选目标并点击确定，再继续填写明细。",
+                kind="page",
+                state="unverified",
+                error_code="picker_dialog_opened",
+            )
+        current = snapshot(after)
         anchors = [e for e in after.elements if e.attrs.get("form_scope") == scope
                    and e.attrs.get("form_lifetime") == lifetime]
-        if (old is None or current is None or not anchors or before.url != after.url
-                or before.page_route != after.page_route or not old.keys() < current.keys()
+        if (old is None or current is None or not anchors
+                or before.url != after.url or before.page_route != after.page_route
+                or not old.keys() < current.keys()
                 or any(current[key] != value for key, value in old.items())):
             return refused()
     return None
@@ -151,10 +176,13 @@ def handoff_draft(context, before, expected, submit_label, *, blocked=None):
     old = [e for e in initial if (e.attrs["form_scope"], e.attrs["form_instance"]) == (scope, instance)]
     now = [e for e in current if (e.attrs["form_scope"], e.attrs["form_instance"]) == (scope, instance)]
     def comparison_map(fields):
-        # DOM ids distinguish only untouched anonymous controls for before/after
-        # comparison. They never become a field binding or enter the Runtime command.
+        # DOM ids distinguish only untouched anonymous or composite-cell sibling controls
+        # for before/after comparison. They never become a field binding or enter Runtime.
         ids = {}
+        identity_counts = {}
         for element in fields:
+            key = field_identity(element)
+            identity_counts[key] = identity_counts.get(key, 0) + 1
             identifier = element.attrs.get("id")
             if isinstance(identifier, str) and identifier.strip():
                 group = (element.role, element.tag, identifier)
@@ -162,7 +190,7 @@ def handoff_draft(context, before, expected, submit_label, *, blocked=None):
         mapped = {}
         for element in fields:
             key = field_identity(element)
-            if not any(key[3:]):
+            if not any(key[3:]) or identity_counts[key] > 1:
                 identifier = element.attrs.get("id")
                 if (key in wanted or not isinstance(identifier, str) or not identifier.strip()
                         or ids.get((element.role, element.tag, identifier)) != 1):
@@ -174,11 +202,22 @@ def handoff_draft(context, before, expected, submit_label, *, blocked=None):
         return mapped
 
     old_map, now_map = comparison_map(old), comparison_map(now)
-    if (old_map is None or now_map is None
-            or old_map.keys() != now_map.keys() or not wanted.keys() <= now_map.keys()
-            or any(not value_matches(now_map[key], value) for key, value in wanted.items())
+    if old_map is None or now_map is None or not wanted.keys() <= now_map.keys():
+        return refused()
+    # Requested radio/combobox/switch controls may toggle conditional v-if form sections
+    # (e.g., hiding a member-picker when visibility changes from private to public).
+    # Only tolerate untouched key additions/removals when a requested choice/toggle changed;
+    # every untouched field that stays mounted must still keep its exact original value.
+    has_conditional_toggle = any(
+        now_map[key].role in {"radiogroup", "combobox", "switch"}
+        and (key not in old_map or field_value(now_map[key]) != field_value(old_map[key]))
+        for key in wanted
+    )
+    if not has_conditional_toggle and old_map.keys() != now_map.keys():
+        return refused()
+    if (any(not value_matches(now_map[key], value) for key, value in wanted.items())
             or any(field_value(now_map[key]) != field_value(element)
-                   for key, element in old_map.items() if key not in wanted)):
+                   for key, element in old_map.items() if key not in wanted and key in now_map)):
         return refused()
     plain_submit = "".join((submit_label or "").split())
     buttons = [e for e in after.elements if e.role == "button" and "".join((e.name or "").split()) == plain_submit

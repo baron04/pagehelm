@@ -454,12 +454,17 @@ class LiveFormPort:
                 continue
             if item is not None:
                 fields.append(item)
-        submits = [e for e in controls if e.role == "button" and plain(e.name) in SUBMIT_WORDS]
+        submits = [
+            e for e in controls
+            if e.role == "button"
+            and e.attrs.get("picker_confirm") != "true"
+            and plain(e.name) in SUBMIT_WORDS
+        ]
         # Page observations cover the viewport. A tall dialog can expose its fields
         # while its footer is below the fold. Individual guarded draft steps may
         # prepare those visible fields; a complete form handoff still needs the
         # observed submit control and never uses this exception.
-        if not fields or len(submits) > 1 or (not submits and not allow_unobserved_submit):
+        if not fields or (len(submits) > 1 and not allow_unobserved_submit) or (not submits and not allow_unobserved_submit):
             return None
         names = dict((key, names[0]) for key, names in bound.request.fields)
         found = {key: (label, tier) for label, (key, tier) in assigned.items()}
@@ -468,7 +473,7 @@ class LiveFormPort:
         form = ApplicationFormDescriptor(
             bound.reference, (bound.request.entity_label or "表单")[:200], bound.route, tuple(fields),
             scope=("new record" if bound.request.mode == "create" else "existing record"),
-            control_scope=bound.scope, submit_label=submits[0].name if submits else "")
+            control_scope=bound.scope, submit_label=submits[0].name if len(submits) == 1 else "")
         bound.described = form
         return form
 

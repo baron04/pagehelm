@@ -11,7 +11,7 @@ import type {Redactor} from './redaction'
 import type {ElementRef} from './types'
 import browserContract from '@contract/browser_contract.json'
 import {formLifetime, formInstance} from './formInstance'
-import {listboxCombobox, selectedComboboxOption, selectedTreeChoice} from './combobox'
+import {listboxCombobox, selectedComboboxOption, selectedMultiComboboxOptions, selectedTreeChoice} from './combobox'
 import {anyRadioGroup, observedSelectedRadio, radioChoices, radioLabel, radioEnabled, selectedRadio} from './radio'
 
 /** Maximum live controls one observation may expose across the browser boundary. */
@@ -112,6 +112,29 @@ function uniqueId(document: Document | null | undefined, id: string): Element | 
   return matches.length === 1 ? matches[0]! : null
 }
 
+export type ControlLabelReader = (element: ElementLike) => string | null
+const controlLabelReaders = new WeakMap<Document, ControlLabelReader>()
+export type MultiSelectTagsReader = (element: ElementLike) => string[]
+const multiSelectTagsReaders = new WeakMap<Document, MultiSelectTagsReader>()
+
+/** Register an optional document-scoped fallback label reader when standard DOM associations are absent. */
+export function registerControlLabelReader(doc: Document | null | undefined, reader: ControlLabelReader): () => void {
+  if (!doc) return () => {}
+  controlLabelReaders.set(doc, reader)
+  return () => {
+    if (controlLabelReaders.get(doc) === reader) controlLabelReaders.delete(doc)
+  }
+}
+
+/** Register an optional document-scoped reader for multi-select chip/tag labels. */
+export function registerMultiSelectTagsReader(doc: Document | null | undefined, reader: MultiSelectTagsReader): () => void {
+  if (!doc) return () => {}
+  multiSelectTagsReaders.set(doc, reader)
+  return () => {
+    if (multiSelectTagsReaders.get(doc) === reader) multiSelectTagsReaders.delete(doc)
+  }
+}
+
 /** Exactly one associated label, never a placeholder or arbitrary nearby text. */
 export function formControlLabel(element: ElementLike | null | undefined): string | null {
   if (!element) return null
@@ -130,10 +153,25 @@ export function formControlLabel(element: ElementLike | null | undefined): strin
   const ariaLabel = explicitAttribute(element, 'aria-label')
   if (ariaLabel !== null) names.push(ariaLabel)
   const normalized = names.map(name => name.replace(/\s+/g, ' ').trim())
-  if (!normalized.length || normalized.some(name => !name ||
-      name.length > browserContract.form_handoff.max_label_chars)
+  if (!normalized.length || normalized.every(name => !name)) {
+    let fallback: string | null | undefined = null
+    try {
+      fallback = element.ownerDocument ? controlLabelReaders.get(element.ownerDocument)?.(element) : null
+    } catch { return null }
+    if (typeof fallback !== 'string') return null
+    const clean = fallback.replace(/\s+/g, ' ').trim()
+    return clean && clean.length <= browserContract.form_handoff.max_label_chars ? clean : null
+  }
+  if (normalized.some(name => !name || name.length > browserContract.form_handoff.max_label_chars)
       || new Set(normalized).size !== 1) return null
   return normalized[0]!
+}
+
+export function isEditableControlRoot(element: ElementLike | null | undefined): element is HTMLElement {
+  return typeof HTMLElement !== 'undefined' && element instanceof HTMLElement && (
+    explicitAttribute(element, 'contenteditable') === 'true'
+    || (Boolean(element.isContentEditable) && !element.parentElement?.isContentEditable)
+  )
 }
 
 /** The one DOM-owned dialog/form identity; missing or duplicate IDs establish no scope. */
@@ -377,12 +415,14 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
   for (const item of elements) {
     try {
       let element = getByIndex(selectorMap, refIndex(item.ref))
-      const group = anyRadioGroup(element)
+      const inDialogTable = Boolean(element?.closest?.('table,[role="table"],[role="grid"]')
+        && element?.closest?.('[role="dialog"],dialog'))
+      const group = inDialogTable ? null : anyRadioGroup(element)
       // Scrub each alias before either radio grouping or control deduplication.
       // The parsed summary may lack a sensitive name that only the live DOM exposes.
       if (isSensitiveFormControl(element, redactor) ||
           (group && isSensitiveFormControl(group, redactor))) {
-        for (const key of ['value', 'form_scope', 'form_instance', 'form_lifetime', 'field_label', 'field', 'selected_option', 'radio_options', 'listbox_owner']) {
+        for (const key of ['value', 'form_scope', 'form_instance', 'form_lifetime', 'field_label', 'field', 'selected_option', 'selected_options', 'radio_options', 'listbox_owner', 'required']) {
           delete item.attrs[key]
         }
         item.name = ''
@@ -418,14 +458,22 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
             element.ownerDocument.querySelectorAll(`[id="${id}"]`).length === 1 &&
             redactor.redactString(id) === id) item.attrs.listbox_owner = id
       }
-      if (![...browserContract.form_handoff.input_controls, 'searchbox', 'button'].includes(item.role)) continue
+      const isEditableRoot = isEditableControlRoot(element)
+      if (isEditableRoot) {
+        item.role = 'textbox'
+      }
       delete item.attrs.form_scope
       delete item.attrs.form_instance
       delete item.attrs.form_lifetime
       delete item.attrs.field_label
       delete item.attrs.field
       delete item.attrs.selected_option
+      delete item.attrs.selected_options
       delete item.attrs.radio_options
+      const dialogCheckboxOrRadio = (item.role === 'checkbox' || item.role === 'radio')
+        && Boolean(element?.closest?.('[role="dialog"],dialog'))
+      if (![...browserContract.form_handoff.input_controls, 'searchbox', 'button', 'switch'].includes(item.role)
+          && !dialogCheckboxOrRadio) continue
       // Two indexed hit areas can resolve to one live control: a select's wrapper and the
       // input inside it. Only the first carries that control's form facts, so a field a
       // draft names is still exactly one control.
@@ -442,13 +490,22 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
       // available; Page.input still refuses typing and Page.select checks the live menu.
       delete item.attrs.readonly
       if (element?.readOnly && !listboxCombobox(element)) item.attrs.readonly = 'true'
+      const parsedRequired = item.attrs['aria-required'] === 'true' || item.attrs.required === 'true'
+      delete item.attrs.required
+      if (parsedRequired || Boolean(element && (
+        (element as {required?: unknown}).required === true
+        || explicitAttribute(element, 'required') !== null
+        || explicitAttribute(element, 'aria-required') === 'true'
+      ))) {
+        item.attrs.required = 'true'
+      }
       const scope = formControlScope(element)
       if (scope && !redactor.isSensitiveName(scope)) item.attrs.form_scope = scope
       const instance = scope ? formInstance(element as Element | null) : null
       if (instance) item.attrs.form_instance = instance
       const lifetime = scope ? formLifetime(element as Element | null) : null
       if (lifetime) item.attrs.form_lifetime = lifetime
-      if (item.role === 'button') continue
+      if (item.role === 'button' || item.role === 'checkbox' || item.role === 'radio') continue
       const rawField = formFieldName(element)
       const sensitive = isSensitiveFormControl(element, redactor)
       // Parsed summary attributes can predate a DOM change or omit a wrapper's name.
@@ -457,6 +514,7 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
         delete item.attrs.value
         delete item.attrs.field
         delete item.attrs.field_label
+        delete item.attrs.required
         item.name = ''
         continue
       }
@@ -470,6 +528,26 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
             redactor.redactString(treeChoice.path) === treeChoice.path) {
           item.attrs.selected_option_path = treeChoice.path
         }
+        if (!selected) {
+          let multiTags = selectedMultiComboboxOptions(
+            element,
+            20,
+            browserContract.form_handoff.max_label_chars,
+          )
+          if (!multiTags.length && element.ownerDocument) {
+            try {
+              const fromReader = multiSelectTagsReaders.get(element.ownerDocument)?.(element)
+              if (Array.isArray(fromReader)) multiTags = fromReader
+            } catch { /* ignore reader failure */ }
+          }
+          const cleanTags = multiTags
+            .map(t => String(t || '').trim())
+            .filter(t => t.length > 0 && t.length <= browserContract.form_handoff.max_label_chars
+              && redactor.redactString(t) === t)
+          if (cleanTags.length) {
+            item.attrs.selected_options = cleanTags.join('、').slice(0, 300)
+          }
+        }
       }
       const label = formControlLabel(element)
       if (scope && !rawField && label && redactor.redactString(label) === label) {
@@ -478,8 +556,26 @@ export function hydrateFormFacts(elements: ElementRef[], selectorMap: unknown,
       // What a text field currently shows, so the server can check a value it entered
       // before handing the form to the person. Redacted like any other observed text,
       // bounded, and never for a field whose name marks it sensitive.
-      if (item.role !== 'select' && typeof element?.value === 'string') {
+      if (item.role !== 'select' && item.role !== 'switch' && typeof element?.value === 'string') {
         item.attrs.value = redactor.redactString(element.value).slice(0, 120)
+      } else if (item.role === 'textbox' && typeof element?.value !== 'string' && isEditableRoot) {
+        item.attrs.value = redactor.redactString(
+          String(element?.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 120)
+      } else if (item.role === 'switch') {
+        const inner = (element as HTMLElement)?.querySelector?.('input[type="checkbox"]') as HTMLInputElement | null
+        const explicitOuter = explicitAttribute(element, 'aria-checked')
+        const explicitInner = inner ? explicitAttribute(inner, 'aria-checked') : null
+        const checked = explicitOuter === 'true'
+          ? true
+          : explicitOuter === 'false'
+            ? false
+            : explicitInner === 'true'
+              ? true
+              : explicitInner === 'false'
+                ? false
+                : Boolean((element as HTMLInputElement)?.checked === true || inner?.checked === true)
+        item.attrs['aria-checked'] = checked ? 'true' : 'false'
+        item.attrs.value = checked ? 'true' : 'false'
       }
       if (group) {
         delete item.attrs.value

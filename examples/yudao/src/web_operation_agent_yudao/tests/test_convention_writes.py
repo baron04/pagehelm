@@ -4605,6 +4605,186 @@ class YudaoConventionWritesTests(unittest.TestCase):
         self.assertEqual(prep.args["after_ids"], [302])
         self.assertTrue(any(c == {"projectId": 10, "type": 2} for c in client.status_list_calls))
 
+        # 5. ISO-8601 'T' separator, missing seconds, .000, and midnight date normalization
+        ts_field = ConventionFieldSpec(name="startTime", kind="integer", label="开始时间", date_kind="epoch_ms")
+        dt_field = ConventionFieldSpec(name="planDate", kind="string", label="计划日期", date_kind="date")
+        date_spec = ConventionUpdateSpec(entity="demo/rule", label="编码规则", fields=(ts_field, dt_field))
+        for variant in ("2026-10-25T14:30:00", "2026-10-25T14:30", "2026-10-25 14:30", "2026-10-25 14:30:00.000"):
+            ms_val, _, disp_val, _ = port.encode_field(date_spec, ts_field, variant, {})
+            self.assertEqual(disp_val, "2026-10-25 14:30:00")
+            self.assertIsInstance(ms_val, int)
+        for d_variant in ("2026-10-25", "2026-10-25 00:00:00", "2026-10-25T00:00"):
+            d_val, _, d_disp, _ = port.encode_field(date_spec, dt_field, d_variant, {})
+            self.assertEqual((d_val, d_disp), ("2026-10-25", "2026-10-25"))
+        with self.assertRaises(BusinessToolRequestError):
+            port.encode_field(date_spec, dt_field, "2026-10-25T14:30:00", {})
+        from web_operation_agent.business.convention_writes import ValidationRuleSpec, evaluate_validation_rules
+        order_rule = (ValidationRuleSpec(kind="date_order", fields=("s", "e"), message="起止顺序错误"),)
+        self.assertEqual(evaluate_validation_rules(order_rule, {"s": "2026-10-25T09:00", "e": "2026-10-25 18:00:00"}), [])
+        self.assertEqual(len(evaluate_validation_rules(order_rule, {"s": "2026-10-25T19:00", "e": "2026-10-25 18:00:00"})), 1)
+
+    def test_clean_flat_static_cleanups_subrows_and_vue_required_mismatches(self):
+        from web_operation_agent.business.compiled_writes import CompiledCreateSpec
+        from web_operation_agent.business.convention_writes import ConventionFieldSpec, ConventionUpdateSpec
+        from web_operation_agent_yudao.writes.convention_writes import _prune_catalog_for_mode
+
+        f_req_id = ConventionFieldSpec(name="dictType", kind="string", label="字典类型", required=True)
+        f_lbl = ConventionFieldSpec(name="label", kind="string", label="标签", required=True)
+        f_opt_openapi = ConventionFieldSpec(name="remark", kind="string", label="备注", required=True)
+        creates = {
+            "mes/dv/repair": CompiledCreateSpec(entity="mes/dv/repair", label="维修", fields=(f_lbl,), defaults=()),
+            "mes/dv/repair-line": CompiledCreateSpec(entity="mes/dv/repair-line", label="维修行", fields=(f_lbl,), defaults=()),
+            "mes/wm/item-receipt-detail": CompiledCreateSpec(entity="mes/wm/item-receipt-detail", label="明细", fields=(f_lbl,), defaults=()),
+            "mes/dv/repair/substep": CompiledCreateSpec(entity="mes/dv/repair/substep", label="子步", fields=(f_lbl,), defaults=()),
+            "system/dict-data": CompiledCreateSpec(entity="system/dict-data", label="字典数据", fields=(f_req_id, f_lbl), defaults=()),
+            "oa/meeting-room-booking": CompiledCreateSpec(entity="oa/meeting-room-booking", label="会议室预定", fields=(f_lbl, f_opt_openapi), defaults=()),
+        }
+        updates = {
+            "mes/dv/repair-line": ConventionUpdateSpec(entity="mes/dv/repair-line", label="维修行", fields=(f_lbl,)),
+            "system/dict-data": ConventionUpdateSpec(entity="system/dict-data", label="字典数据", fields=(f_req_id, f_lbl)),
+            "oa/meeting-room-booking": ConventionUpdateSpec(entity="oa/meeting-room-booking", label="会议室预定", fields=(f_lbl,)),
+        }
+        raw_cat = {
+            "creates": creates,
+            "excluded_create_reasons": {},
+            "updates": updates,
+            "aggregates": {},
+            "statuses": {},
+            "relations": {},
+            "immutable_fields": {},
+            "nonnull_refusals": {},
+            "vue_form_required": {
+                "system/dict-data": frozenset({"label"}),
+                "oa/meeting-room-booking": frozenset({"label"}),
+            },
+            "java_create_required": {
+                "system/dict-data": frozenset({"dictType", "label"}),
+                "oa/meeting-room-booking": frozenset({"label"}),
+            },
+            "standalone_view_entities": frozenset({"mes/dv/repair", "oa/meeting-room-booking", "system/dict-data"}),
+        }
+        pruned = _prune_catalog_for_mode(raw_cat, "clean_flat")
+        self.assertNotIn("mes/dv/repair-line", pruned["creates"])
+        self.assertNotIn("mes/dv/repair-line", pruned["updates"])
+        self.assertNotIn("mes/wm/item-receipt-detail", pruned["creates"])
+        self.assertNotIn("mes/dv/repair/substep", pruned["creates"])
+        self.assertNotIn("system/dict-data", pruned["creates"])
+        self.assertNotIn("system/dict-data", pruned["updates"])
+        self.assertIn("oa/meeting-room-booking", pruned["creates"])
+        remark_field = next(f for f in pruned["creates"]["oa/meeting-room-booking"].fields if f.name == "remark")
+        self.assertFalse(remark_field.required)
+
+        # When java_create_required lacks an entity (e.g. Java VO unavailable), do not downgrade OpenAPI required.
+        raw_cat_no_java = {**raw_cat, "java_create_required": {}}
+        pruned_no_java = _prune_catalog_for_mode(raw_cat_no_java, "clean_flat")
+        self.assertIn("system/dict-data", pruned_no_java["creates"])
+        self.assertTrue(
+            next(f for f in pruned_no_java["creates"]["oa/meeting-room-booking"].fields if f.name == "remark").required
+        )
+
+    def test_t12b_dict_vmodel_binding_and_access_time_volatile(self):
+        from web_operation_agent.business.convention_writes import ConventionUpdateHandler
+        from web_operation_agent.business.errors import BusinessMutationRefusedError
+        from web_operation_agent_yudao.writes import convention_writes as cw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            _write_synthetic_release(troot)
+            utils_dir = troot / "ui/src/utils"
+            views_dir = troot / "ui/src/views/hrm/recruit"
+            api_dir = troot / "ui/src/api/hrm/recruit"
+            utils_dir.mkdir(parents=True, exist_ok=True)
+            views_dir.mkdir(parents=True, exist_ok=True)
+            api_dir.mkdir(parents=True, exist_ok=True)
+            (utils_dir / "dict.ts").write_text(
+                "export enum DICT_TYPE {\n  HRM_RECRUIT_SALARY_UNIT = 'hrm_recruit_salary_unit'\n}\n",
+                encoding="utf-8",
+            )
+            (api_dir / "index.ts").write_text(
+                "export const updateRecruitPost = (data) => request.put({ url: '/hrm/recruit/post/update', data })\n",
+                encoding="utf-8",
+            )
+            (views_dir / "PostForm.vue").write_text(
+                "<script setup lang=\"ts\">\nimport { updateRecruitPost } from '@/api/hrm/recruit'\nconst save = () => updateRecruitPost(formData.value)\n</script>\n"
+                "<template><el-form>\n"
+                "  <el-form-item label=\"最低薪资\" prop=\"minSalary\">\n"
+                "    <el-input-number v-model=\"formData.minSalary\" />\n"
+                "    <el-select v-model=\"formData.salaryUnit\">\n"
+                "      <el-option v-for=\"dict in getIntDictOptions(DICT_TYPE.HRM_RECRUIT_SALARY_UNIT)\" :key=\"dict.value\" :value=\"dict.value\" />\n"
+                "    </el-select>\n"
+                "  </el-form-item>\n"
+                "</el-form></template>\n",
+                encoding="utf-8",
+            )
+            _labels, dicts, _scales = cw._compile_ui_metadata(YudaoSource(troot, release="v-t12b"), ui=None)
+            ent_dicts = dicts.get("hrm/recruit/post") or {}
+            self.assertEqual(ent_dicts.get("salaryUnit"), "hrm_recruit_salary_unit")
+            self.assertNotIn("minSalary", ent_dicts)
+
+        class AccessClient(FakeYudaoClient):
+            def __init__(self):
+                super().__init__()
+                self.access_seq = 0
+                self.stored = {"id": 43, "name": "研发项目", "accessTime": 1000, "updateTime": 1000}
+                self.records[("pms/pm/project", 43)] = self.stored
+
+            def get(self, path: str, **params):
+                if path == "pms/pm/project/page":
+                    return {"list": [{"id": 43, "name": self.stored["name"]}]}
+                if path == "pms/pm/project/get":
+                    self.access_seq += 1
+                    return {**self.stored, "accessTime": 1000 + self.access_seq, "updateTime": 1000 + self.access_seq}
+                return super().get(path, **params)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            _write_synthetic_release(troot)
+            (troot / "ui/src/views/pms/pm/project").mkdir(parents=True, exist_ok=True)
+            (troot / "ui/src/api/pms/pm/project").mkdir(parents=True, exist_ok=True)
+            (troot / "ui/src/api/pms/pm/project/index.ts").write_text(
+                "export const updateProject = (data) => request.put({ url: '/pms/pm/project/update', data })\n",
+                encoding="utf-8",
+            )
+            (troot / "ui/src/views/pms/pm/project/index.vue").write_text(
+                "<script setup lang=\"ts\">\nimport { updateProject } from '@/api/pms/pm/project'\nconst save = () => updateProject(formData.value)\n</script>\n"
+                "<template><el-form><el-form-item label=\"项目名称\" prop=\"name\"><el-input v-model=\"formData.name\" /></el-form-item></el-form></template>\n",
+                encoding="utf-8",
+            )
+            docs = {
+                "paths": {
+                    "/admin-api/pms/pm/project/page": {"get": {"parameters": [], "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}}}},
+                    "/admin-api/pms/pm/project/get": {"get": {"parameters": [{"name": "id", "in": "query", "required": True, "schema": {"type": "integer"}}], "responses": {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/ProjectResp"}}}}}}},
+                    "/admin-api/pms/pm/project/update": {
+                        "put": {
+                            "tags": ["管理后台 - 项目"],
+                            "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}}}}},
+                            "responses": {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/CommonResultBoolean"}}}}},
+                        }
+                    },
+                },
+                "components": {
+                    "schemas": {
+                        "CommonResultBoolean": {"type": "object", "properties": {"code": {"type": "integer"}, "data": {"type": "boolean"}}},
+                        "ProjectResp": {"type": "object", "properties": {"data": {"type": "object", "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}}}},
+                    }
+                },
+            }
+            client = AccessClient()
+            port = YudaoConventionWritePort(client, FakeGoalData(docs, source=YudaoSource(troot, release="v-t12b-acc")))
+            spec = port.update_specs()["pms/pm/project"]
+            self.assertIn("accessTime", spec.volatile_fields)
+            ctx = _ctx()
+            handler = ConventionUpdateHandler(port)
+            prepared = handler.prepare({"entity": "pms/pm/project", "target": "研发项目（ID=43）", "changes": [{"field": "name", "value": "研发项目-二期"}]}, context=ctx)
+            res = handler.dispatch(prepared.args, context=ctx)
+            self.assertEqual(client.stored["name"], "研发项目-二期")
+            self.assertTrue(res.content)
+
+            prepared_drift = handler.prepare({"entity": "pms/pm/project", "target": "研发项目-二期（ID=43）", "changes": [{"field": "name", "value": "研发项目-三期"}]}, context=ctx)
+            client.stored["name"] = "并发修改项目"
+            with self.assertRaises(BusinessMutationRefusedError):
+                handler.dispatch(prepared_drift.args, context=ctx)
+
 
 if __name__ == "__main__":
     unittest.main()
