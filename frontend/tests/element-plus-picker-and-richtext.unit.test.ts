@@ -745,4 +745,56 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     expect(out).toContain('[6]<div role=combobox aria-haspopup=listbox aria-label="流程状态" title="流程状态" aria-required="true">请选择流程状态 />')
     expect(readElControlLabel(document.getElementById('wrap-status')!)).toBe('流程状态')
   })
+
+  it('2.7 exposes selects inside indexed scrollable ancestors and rebinds unrendered descendant entries', () => {
+    document.body.innerHTML = `
+      <div id="scroll-host" data-scrollable="bottom=48">
+        <form class="el-form el-form--inline">
+          <div class="el-form-item" prop="category">
+            <div class="el-select">
+              <div class="el-select__wrapper" id="wrap-category">
+                <input id="in-category" role="combobox" aria-haspopup="listbox" />
+                <span class="el-select__placeholder is-transparent">请选择流程分类</span>
+              </div>
+            </div>
+          </div>
+          <div class="el-form-item" prop="status">
+            <div class="el-select">
+              <div class="el-select__wrapper" id="wrap-status">
+                <input id="in-status" role="combobox" aria-haspopup="listbox" />
+                <span class="el-select__placeholder is-transparent">请选择流程状态</span>
+              </div>
+            </div>
+          </div>
+          <div class="el-form-item" prop="renderedAlready">
+            <div class="el-select">
+              <div class="el-select__wrapper" id="wrap-rendered">
+                <input id="in-rendered" role="combobox" aria-haspopup="listbox" />
+                <span class="el-select__placeholder is-transparent">已渲染项</span>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>`
+    const box = {width: 180, height: 32, left: 0, top: 0, right: 180, bottom: 32, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('#scroll-host, .el-form-item, .el-select, .el-select__wrapper')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box
+    }
+    const scrollHost = document.getElementById('scroll-host') as HTMLElement
+    const unrenderedInner = document.getElementById('in-category') as HTMLElement
+    const renderedInner = document.getElementById('in-rendered') as HTMLElement
+    const selectorMap = new Map<number, {ref: Element; tagName: string; isInteractive: boolean; highlightIndex: number}>([
+      [5, {ref: renderedInner, tagName: 'input', isInteractive: true, highlightIndex: 5}],
+      [20, {ref: scrollHost, tagName: 'div', isInteractive: true, highlightIndex: 20}],
+      [32, {ref: unrenderedInner, tagName: 'input', isInteractive: true, highlightIndex: 32}],
+    ])
+    const html = '*[20]<div data-scrollable="bottom=48" >工作流程\n*[5]<input />'
+    const out = withElFormSelects(selectorMap, html, document)
+    expect(selectorMap.get(32)?.ref).toBe(document.getElementById('wrap-category'))
+    expect(out).toContain('[32]<div role=combobox aria-haspopup=listbox aria-label="流程分类" title="流程分类">请选择流程分类 />')
+    expect(selectorMap.get(33)?.ref).toBe(document.getElementById('wrap-status'))
+    expect(out).toContain('[33]<div role=combobox aria-haspopup=listbox aria-label="流程状态" title="流程状态">请选择流程状态 />')
+    expect(out).not.toContain('已渲染项')
+    expect(selectorMap.size).toBe(4)
+  })
 })

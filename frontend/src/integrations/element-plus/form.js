@@ -128,13 +128,22 @@ export function withElFormSelects(selectorMap, html, doc = document, {findCompon
   for (const [index, node] of selectorMap) {
     if (node?.ref) byRef.set(node.ref, index)
   }
-  const hasIndexedNodeInside = (root) => {
-    if (!root) return false
-    if (byRef.has(root)) return true
-    for (const ref of byRef.keys()) {
-      if (ref instanceof Element && (root.contains(ref) || ref.contains?.(root))) return true
+  const posByIndex = new Map()
+  for (let i = 0; i < texts.length; i++) {
+    const m = /^\s*\*?\[(\d+)\]</.exec(texts[i])
+    if (m) posByIndex.set(Number(m[1]), i)
+  }
+  const collectDescendantIndices = (wrapper, selectRoot) => {
+    const indices = []
+    for (const [index, node] of selectorMap) {
+      const ref = node?.ref
+      if (!(ref instanceof Element)) continue
+      if (ref === wrapper || ref === selectRoot
+          || wrapper.contains(ref) || (selectRoot && selectRoot.contains(ref))) {
+        indices.push(index)
+      }
     }
-    return false
+    return indices
   }
   const escAttr = (val) => String(val || '').replace(/"/g, '&quot;').replace(/[<>\r\n]/g, ' ').trim()
   let top = Math.max(0, ...selectorMap.keys())
@@ -145,7 +154,8 @@ export function withElFormSelects(selectorMap, html, doc = document, {findCompon
     const item = wrapper.closest('.el-form-item')
     if (!item || item.querySelectorAll('.el-select__wrapper').length !== 1) continue
     const selectRoot = wrapper.closest('.el-select')
-    if (hasIndexedNodeInside(wrapper) || (selectRoot && hasIndexedNodeInside(selectRoot))) continue
+    const descendantIndices = collectDescendantIndices(wrapper, selectRoot)
+    if (descendantIndices.some(idx => posByIndex.has(idx))) continue
     const rawItemLabel = String(item.querySelector?.('.el-form-item__label')?.textContent || '')
       .replace(/\s+/g, ' ').replace(/[：:]+$/, '').trim()
     const rawLabel = rawItemLabel || String(readElFormItemFallbackLabel(item, wrapper, {findComponent, allowProp: false}) || '').trim()
@@ -158,7 +168,7 @@ export function withElFormSelects(selectorMap, html, doc = document, {findCompon
     ].some(v => v && FORM_SECRET.test(String(v)))
     if (!rawLabel || rawLabel.length > 80 || /[<>\r\n]/.test(rawLabel) || secretIdent) continue
     const itemLabelEl = item.querySelector?.('.el-form-item__label')
-    if (itemLabelEl && byRef.has(itemLabelEl)) continue
+    if (itemLabelEl && byRef.has(itemLabelEl) && posByIndex.has(byRef.get(itemLabelEl))) continue
     const cleanShown = (val) => String(val || '').replace(/\s+/g, ' ').replace(/[<>\r\n]/g, ' ').trim()
     const selectedText = Array.from(wrapper.querySelectorAll('.el-select__selected-item'))
       .filter(el =>
@@ -171,6 +181,14 @@ export function withElFormSelects(selectorMap, html, doc = document, {findCompon
     const placeholderText = cleanShown(wrapper.querySelector('.el-select__placeholder')?.textContent)
     const shown = (selectedText || placeholderText || cleanShown(rawLabel)).slice(0, 80)
     const escLabel = escAttr(rawLabel)
+    const matchedIndex = descendantIndices[0]
+    if (matchedIndex !== undefined) {
+      const entry = selectorMap.get(matchedIndex)
+      if (entry) entry.ref = wrapper
+      byRef.set(wrapper, matchedIndex)
+      appended.push(`[${matchedIndex}]<div role=combobox aria-haspopup=listbox aria-label="${escLabel}" title="${escLabel}">${shown} />`)
+      continue
+    }
     const index = ++top
     selectorMap.set(index, {ref: wrapper, tagName: 'div', isInteractive: true, highlightIndex: index})
     byRef.set(wrapper, index)
