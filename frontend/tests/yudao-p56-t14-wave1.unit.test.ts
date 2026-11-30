@@ -149,4 +149,46 @@ describe('P56-T14 Wave 1 frontend controls (D4 / D5 / D6)', () => {
       allowBooking: '开启',
     })
   })
+
+  it('D5 nested: classifies controls inside a picker dialog mounted within a parent el-form', () => {
+    const parentDialog = document.createElement('div')
+    parentDialog.setAttribute('role', 'dialog')
+    parentDialog.className = 'el-dialog'
+    parentDialog.innerHTML = `
+      <div class="el-dialog__header"><span class="el-dialog__title">新增工单</span></div>
+      <form class="el-form">
+        <div class="el-form-item is-required"><label class="el-form-item__label">工单编码</label><input /></div>
+      </form>
+    `
+    // Vue mounts child dialog components via createElement inside parent el-form (nested <form> exists in live DOM)
+    const nested = document.createElement('div')
+    nested.setAttribute('role', 'dialog')
+    nested.className = 'el-dialog'
+    nested.id = 'nested-picker'
+    nested.innerHTML = `
+      <div class="el-dialog__header"><span class="el-dialog__title">物料产品选择</span></div>
+      <form class="el-form el-form--inline">
+        <div class="el-form-item">
+          <input id="nested-name" type="text" placeholder="请输入物料名称" />
+        </div>
+        <button id="nested-search" type="button">搜索</button>
+      </form>
+      <div class="el-table">
+        <div class="el-table__body-wrapper">
+          <table><tbody><tr><td><label class="el-radio"><input id="nested-row" type="radio" /></label></td></tr></tbody></table>
+        </div>
+      </div>
+      <div class="el-dialog__footer">
+        <button id="nested-ok" type="button">确 定</button>
+      </div>
+    `
+    parentDialog.querySelector('form.el-form')!.append(nested)
+    document.body.append(parentDialog)
+    mockBox(parentDialog)
+
+    expect(readElementPageControl(document.getElementById('nested-ok')!)).toEqual({kind: 'picker_confirm'})
+    expect(readElementPageControl(document.getElementById('nested-row')!)).toEqual({kind: 'picker_row'})
+    expect(readElementPageControl(document.getElementById('nested-name')!)).toEqual({kind: 'query'})
+    expect(readElementPageControl(document.getElementById('nested-search')!)).toEqual({kind: 'query'})
+  })
 })

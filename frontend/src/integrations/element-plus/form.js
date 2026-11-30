@@ -203,11 +203,12 @@ export function isElPickerConfirmButton(element) {
   if (!(element instanceof Element)) return false
   if (String(element.tagName || '').toUpperCase() !== 'BUTTON') return false
   if (String(element.getAttribute?.('type') || '').toLowerCase() === 'submit') return false
-  if (element.closest?.('form')) return false
   const label = String(element.textContent || '').replace(/\s+/g, '')
   if (!['确定', '确认', 'OK'].includes(label)) return false
-  if (element.closest?.('.el-picker-panel__footer')) return true
   const dialog = element.closest?.('[role="dialog"],.el-dialog')
+  const outerForm = element.closest?.('form')
+  if (outerForm && (!dialog || dialog.contains(outerForm))) return false
+  if (element.closest?.('.el-picker-panel__footer')) return true
   const popover = element.closest?.('.el-popover,.el-popper')
   if (popover && !dialog && !popover.querySelector?.('form')) {
     const hasFilterControl = Boolean(popover.querySelector?.('.el-select,.el-input,.el-date-editor'))

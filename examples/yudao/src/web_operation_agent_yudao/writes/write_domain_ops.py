@@ -215,8 +215,35 @@ def _resolve_account_set(client, raw: Any) -> dict:
 
 
 def _resolve_product_and_unit(client, product_raw: Any) -> tuple[dict, int]:
-    prod_rows = _list_rows(client, "erp/product/page", paged=True)
-    prod = _pick_unique(prod_rows, product_raw, entity="erp/product", keys=("name", "barCode"))
+    name_hint, id_hint = _parse_id_hint(product_raw)
+    prod: dict | None = None
+    if id_hint is not None:
+        try:
+            detail = client.get("erp/product/get", id=id_hint)
+            if isinstance(detail, dict) and str(detail.get("id")) == str(id_hint):
+                prod = detail
+        except Exception:
+            prod = None
+    if prod is None:
+        prod_rows: list[dict] = []
+        if name_hint:
+            try:
+                prod_rows = _list_rows(client, "erp/product/page", paged=True, name=name_hint)
+            except Exception:
+                prod_rows = []
+            if not prod_rows:
+                try:
+                    prod_rows = _list_rows(client, "erp/product/page", paged=True, barCode=name_hint)
+                except Exception:
+                    prod_rows = []
+        if not prod_rows:
+            try:
+                prod_rows = _list_rows(client, "erp/product/simple-list")
+            except Exception:
+                prod_rows = []
+        if not prod_rows:
+            prod_rows = _list_rows(client, "erp/product/page", paged=True)
+        prod = _pick_unique(prod_rows, product_raw, entity="erp/product", keys=("name", "barCode"))
     uid = prod.get("unitId")
     if type(uid) is not int:
         detail = client.get("erp/product/get", id=prod["id"])
@@ -397,12 +424,19 @@ class _DomainOpsHandler:
         return rec
 
     def _resolve_schedule(self, target: Any) -> dict:
-        _, id_hint = _parse_id_hint(target)
+        name_hint, id_hint = _parse_id_hint(target)
         if id_hint is not None:
             rec = self.client.get("oa/schedule/get", id=id_hint)
             if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
                 return rec
-        rows = _list_rows(self.client, "oa/schedule/my-page", paged=True)
+        rows: list[dict] = []
+        if name_hint:
+            try:
+                rows = _list_rows(self.client, "oa/schedule/my-page", paged=True, title=name_hint)
+            except Exception:
+                rows = []
+        if not rows:
+            rows = _list_rows(self.client, "oa/schedule/my-page", paged=True)
         hit = _pick_unique(rows, target, entity="oa/schedule", keys=("title",))
         rec = self.client.get("oa/schedule/get", id=hit["id"])
         if not isinstance(rec, dict) or str(rec.get("id")) != str(hit["id"]):
@@ -651,13 +685,20 @@ class _DomainOpsHandler:
             raise BusinessToolRequestError("template 不能为空")
         if not isinstance(users_raw, list) or not users_raw:
             raise BusinessToolRequestError("users 须为非空会员用户数组")
-        _, tpl_id_hint = _parse_id_hint(tpl_raw)
+        name_hint, tpl_id_hint = _parse_id_hint(tpl_raw)
         if tpl_id_hint is not None:
             tpl = self.client.get("promotion/coupon-template/get", id=tpl_id_hint)
             if not isinstance(tpl, dict) or str(tpl.get("id")) != str(tpl_id_hint):
                 raise BusinessToolRequestError("优惠券模板详情不可读")
         else:
-            tpls = _list_rows(self.client, "promotion/coupon-template/page", paged=True)
+            tpls: list[dict] = []
+            if name_hint:
+                try:
+                    tpls = _list_rows(self.client, "promotion/coupon-template/page", paged=True, name=name_hint)
+                except Exception:
+                    tpls = []
+            if not tpls:
+                tpls = _list_rows(self.client, "promotion/coupon-template/page", paged=True)
             hit = _pick_unique(tpls, tpl_raw, entity="promotion/coupon-template", keys=("name",))
             tpl = self.client.get("promotion/coupon-template/get", id=hit["id"])
             if not isinstance(tpl, dict) or str(tpl.get("id")) != str(hit["id"]):
@@ -1267,9 +1308,27 @@ class _DomainOpsHandler:
         }, details, [f"{partner.get('name')}订单"], inputs
 
     def _prepare_erp_purchase_in(self, inputs: dict) -> tuple[dict, list, list[str], dict]:
-        orders = _list_rows(self.client, "erp/purchase-order/page", paged=True)
-        order_hit = _pick_unique(orders, inputs["order"], entity="erp/purchase-order", keys=("no",))
-        order_detail = self.client.get("erp/purchase-order/get", id=order_hit["id"])
+        order_raw = inputs["order"]
+        no_hint, id_hint = _parse_id_hint(order_raw)
+        order_detail = None
+        if id_hint is not None:
+            try:
+                rec = self.client.get("erp/purchase-order/get", id=id_hint)
+                if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
+                    order_detail = rec
+            except Exception:
+                order_detail = None
+        if order_detail is None:
+            orders: list[dict] = []
+            if no_hint:
+                try:
+                    orders = _list_rows(self.client, "erp/purchase-order/page", paged=True, no=no_hint)
+                except Exception:
+                    orders = []
+            if not orders:
+                orders = _list_rows(self.client, "erp/purchase-order/page", paged=True)
+            order_hit = _pick_unique(orders, order_raw, entity="erp/purchase-order", keys=("no",))
+            order_detail = self.client.get("erp/purchase-order/get", id=order_hit["id"])
         if not isinstance(order_detail, dict) or not isinstance(order_detail.get("items"), list):
             raise BusinessToolRequestError("采购订单明细不可用")
         in_ms = _to_epoch_ms(inputs["inTime"], field_label="入库时间")
@@ -1615,7 +1674,7 @@ _OP_DESCRIPTIONS = {
     "promotion_coupon_send": "按优惠券模板向指定商城会员发放优惠券（发后回读核验领券记录）",
     "product_comment_reply": "回复商城商品评价",
     "oa_supply_apply_create": "提交 OA 办公用品领用/借用申请（含申请明细）",
-    "oa_schedule_create": "新建 OA 日程安排",
+    "oa_schedule_create": "新建 OA 日程安排（仅限个人/共享日程 oa/schedule；勿用于会议室预定 oa/meeting-room-booking 或 OA 任务 oa/task）",
     "oa_schedule_update": "全量合并更新 OA 日程安排（保留未提及字段与参与人）",
     "fms_digest_create": "新增 FMS 财务常用摘要",
     "fms_digest_update": "更新 FMS 财务常用摘要（保留所属账套）",

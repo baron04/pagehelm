@@ -709,6 +709,7 @@ class NativeSubmitMixin:
             return f"已看到你点击「{marked}」，但应用拒绝了这次保存（{detail}），记录未保存落库，请核对后重试。"
         eff_prefixes = (event["prefix"],) if event.get("prefix") else prefixes
         new_id = str(event.get("record_id") or record_id)
+        is_delete = str(event.get("method") or "").upper() == "DELETE"
         record = None
         readback_error = ""
         if new_id:
@@ -716,6 +717,29 @@ class NativeSubmitMixin:
                 record = _call_read_record(port, eff_prefixes, new_id, event.get("context"))
             except Exception as exc:  # noqa: BLE001 -- readback failure is reported, not hidden
                 readback_error = type(exc).__name__
+        if is_delete:
+            if new_id and record is None and not readback_error:
+                turn["handoff_wait_outcome"] = "verified"
+                s.ledger.append("handoff_wait_result", step=s.step, result="pressed",
+                                method="DELETE", path=str(event.get("path") or "")[:200],
+                                status=int(event.get("status") or 0),
+                                record_id=new_id[:80], readback_verified=True, deleted=True,
+                                dispatched=False, side_effect_possible=False)
+                return (f"已看到你点击「{marked}」，应用已接受删除；"
+                        f"同一账号回读确认记录（编号 {new_id}）已不存在。")
+            turn["handoff_wait_outcome"] = "readback_failed"
+            s.ledger.append("handoff_wait_result", step=s.step, result="pressed",
+                            method="DELETE", path=str(event.get("path") or "")[:200],
+                            status=int(event.get("status") or 0),
+                            record_id=new_id[:80], readback_verified=False,
+                            still_exists=isinstance(record, dict),
+                            **({"error_type": readback_error} if readback_error else {}),
+                            dispatched=False, side_effect_possible=False)
+            if isinstance(record, dict):
+                return (f"已看到你点击「{marked}」，应用返回删除成功，"
+                        f"但同一账号回读仍看到记录（编号 {new_id}），请到应用里核对结果。")
+            return (f"已看到你点击「{marked}」，应用已接受这次删除；"
+                    "但按同一账号回读核验没有成功，请到应用里核对结果。")
         if record is None or not isinstance(record, dict):
             turn["handoff_wait_outcome"] = "readback_failed"
             s.ledger.append("handoff_wait_result", step=s.step, result="pressed",

@@ -913,9 +913,11 @@ function isPickerDialog(dialog) {
   const hasPickerConfirm = Array.from(dialog.querySelectorAll('button'))
     .some(btn => btn.closest('[role="dialog"],dialog') === dialog && isElPickerConfirmButton(btn))
   if (!hasPickerConfirm) return false
-  return Array.from(dialog.querySelectorAll('.el-table')).some(
-    tbl => tbl.closest('[role="dialog"],dialog') === dialog && !tbl.closest('.el-form')
-  )
+  return Array.from(dialog.querySelectorAll('.el-table')).some(tbl => {
+    if (tbl.closest('[role="dialog"],dialog') !== dialog) return false
+    const outerForm = tbl.closest('.el-form')
+    return !outerForm || !dialog.contains(outerForm)
+  })
 }
 
 /** Local binding facts only; application effect review still owns action authority. */
@@ -930,7 +932,8 @@ export function readElementPageControl(element) {
       if (pickerRow && !pickerRow.classList.contains('is-disabled') && pickerRow.getAttribute('aria-disabled') !== 'true') {
         const table = pickerRow.closest('.el-table')
         const tr = pickerRow.closest('.el-table__body-wrapper tbody > tr')
-        if (table && tr && tr.closest('.el-table') === table && !table.closest('.el-form')) {
+        const tableForm = table?.closest('.el-form')
+        if (table && tr && tr.closest('.el-table') === table && (!tableForm || !dialog.contains(tableForm))) {
           return {kind: 'picker_row'}
         }
       }

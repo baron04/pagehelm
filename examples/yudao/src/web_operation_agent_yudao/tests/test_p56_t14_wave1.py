@@ -879,6 +879,113 @@ class P56T14Wave1Tests(unittest.TestCase):
         with self.assertRaises(BusinessMutationIndeterminate):
             op.handler.dispatch(spec2.args, context=ctx)
 
+    def test_step2a_delete_ids_guard_and_delete_readback_verification(self):
+        from web_operation_agent.execution.native_submit import NativeSubmitMixin
+        from web_operation_agent_yudao.host.guard_proxy import _write_ids
+
+        # Single ids=<int> extracts record id; multi-id ids=1,2 does not bind as one record
+        self.assertEqual(
+            _write_ids(b"", b'{"code":0,"data":true}', "/admin-api/erp/purchase-order/delete?ids=998168"),
+            ("998168", ""),
+        )
+        self.assertEqual(
+            _write_ids(b"", b'{"code":0,"data":true}', "/admin-api/erp/purchase-order/delete?ids=1,2"),
+            ("", ""),
+        )
+
+        # DELETE readback succeeds only when same-actor read_record confirms absence
+        class _Ledger:
+            def __init__(self):
+                self.events = []
+
+            def append(self, event, **fields):
+                self.events.append((event, fields))
+
+        class _Port:
+            def __init__(self, record_after):
+                self._record_after = record_after
+
+            def user_write_mark(self):
+                return 1
+
+            def user_write_event(self, prefixes, record_id, mark, create=False):
+                return {
+                    "method": "DELETE",
+                    "path": "/admin-api/erp/purchase-order/delete",
+                    "prefix": "/admin-api/erp/purchase-order/",
+                    "status": 200,
+                    "accepted": True,
+                    "record_id": "998168",
+                }
+
+            def read_record(self, prefixes, record_id):
+                return self._record_after
+
+        class _Host(NativeSubmitMixin):
+            def __init__(self, port):
+                self.native_submit = port
+                self.handoff_wait_seconds = 1.0
+                self.approvals = None
+
+        # Case 1: record absent -> verified deletion
+        host_ok = _Host(_Port(None))
+        s_ok = SimpleNamespace(step=1, ledger=_Ledger())
+        turn_ok = {
+            "handoff_button": "删除",
+            "handoff_target_key": "row-1",
+            "handoff_mark": 1,
+            "submit_targets": {
+                "row-1": {
+                    "kind": "row",
+                    "record_id": "998168",
+                    "prefixes": ("/admin-api/erp/purchase-order/",),
+                },
+            },
+        }
+        msg_ok = host_ok._await_handoff_press(s_ok, turn_ok)
+        self.assertEqual(turn_ok["handoff_wait_outcome"], "verified")
+        self.assertIn("已不存在", msg_ok)
+        self.assertTrue(any(ev == "handoff_wait_result" and f.get("readback_verified") is True and f.get("deleted") is True for ev, f in s_ok.ledger.events))
+
+        # Case 2: record still present -> fail closed readback_failed
+        host_still = _Host(_Port({"id": 998168, "no": "CGDD001"}))
+        s_still = SimpleNamespace(step=1, ledger=_Ledger())
+        turn_still = {
+            "handoff_button": "删除",
+            "handoff_target_key": "row-1",
+            "handoff_mark": 1,
+            "submit_targets": {
+                "row-1": {
+                    "kind": "row",
+                    "record_id": "998168",
+                    "prefixes": ("/admin-api/erp/purchase-order/",),
+                },
+            },
+        }
+        msg_still = host_still._await_handoff_press(s_still, turn_still)
+        self.assertEqual(turn_still["handoff_wait_outcome"], "readback_failed")
+        self.assertIn("仍看到记录", msg_still)
+
+    def test_step2a_erp_product_resolver_uses_direct_id_and_name_filter(self):
+        from web_operation_agent_yudao.writes.write_domain_ops import _resolve_product_and_unit
+
+        class _Client:
+            def get(self, path, **params):
+                if path == "erp/product/get" and params.get("id") == 998648:
+                    return {"id": 998648, "name": "正则尼龙电缆拖链 4×12 mm", "unitId": 5}
+                if path == "erp/product/page":
+                    if params.get("name") == "正则尼龙电缆拖链 4×12 mm":
+                        return {"list": [{"id": 998648, "name": "正则尼龙电缆拖链 4×12 mm", "unitId": 5}], "total": 1}
+                    # Unfiltered page 1 has unrelated top-100 rows
+                    return {"list": [{"id": 1003180, "name": "星澜温湿度传感器 TH-440", "unitId": 2}], "total": 250}
+                return {}
+
+        c = _Client()
+        prod1, uid1 = _resolve_product_and_unit(c, "正则尼龙电缆拖链 4×12 mm")
+        self.assertEqual((prod1["id"], uid1), (998648, 5))
+        prod2, uid2 = _resolve_product_and_unit(c, "正则尼龙电缆拖链 4×12 mm（ID=998648）")
+        self.assertEqual((prod2["id"], uid2), (998648, 5))
+
 
 if __name__ == "__main__":
     unittest.main()
