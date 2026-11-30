@@ -851,4 +851,104 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     await inputContentEditableElement(plainCe, 'plain rich text')
     expect(plainCe.textContent).toBe('plain rich text')
   })
+
+  it('resolves WangEditor in production Vue 3 mode without __vueParentComponent via AppView VNode tree', async () => {
+    window.history.replaceState({}, '', '/oa/note')
+    document.body.innerHTML = `
+      <div id="app">
+        <section>
+          <div id="note-page">
+            <div role="dialog">
+              <form class="el-form" id="note-form">
+                <div class="el-form-item">
+                  <div class="editor-shell" id="editor-root">
+                    <div contenteditable="true" id="prod-wang-ce"><p><br></p></div>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+      </div>`
+    const box = {width: 400, height: 200, left: 0, top: 0, right: 400, bottom: 200, x: 0, y: 0, toJSON: () => ({})}
+    for (const el of document.querySelectorAll('*')) {
+      ;(el as HTMLElement).getBoundingClientRect = () => box as DOMRect
+      ;(el as HTMLElement & {scrollIntoView?: () => void}).scrollIntoView = () => {}
+    }
+
+    const appEl = document.getElementById('app')!
+    const section = document.querySelector('section')!
+    const notePage = document.getElementById('note-page')!
+    const noteForm = document.getElementById('note-form')!
+    const editorRoot = document.getElementById('editor-root')!
+    const wangCe = document.getElementById('prod-wang-ce')!
+
+    let modelHtml = '<p><br></p>'
+    let plainText = ''
+    const mockEditor = {
+      isDestroyed: false,
+      setHtml(html: string) {
+        modelHtml = html
+        const tmp = document.createElement('div')
+        tmp.innerHTML = html
+        plainText = Array.from(tmp.querySelectorAll('p')).map(p => p.textContent || '').join('\n')
+        wangCe.innerHTML = html
+      },
+      getHtml() { return modelHtml },
+      getText() { return plainText },
+      isEmpty() { return !plainText.trim() },
+      clear() { this.setHtml('<p><br></p>') },
+    }
+
+    const pageComp = {name: 'OaNote'}
+    const app: Record<string, unknown> = {config: {globalProperties: {}}}
+    const appContext = {app}
+    const mkInst = (name: string | Record<string, unknown>, parent: unknown = null) => ({
+      type: typeof name === 'string' ? {name} : name,
+      parent,
+      isMounted: true,
+      isUnmounted: false,
+      isDeactivated: false,
+      appContext,
+      subTree: {} as Record<string, unknown>,
+    })
+
+    const appView = mkInst('AppView')
+    const routerView = mkInst('RouterView', appView)
+    const instance = {
+      ...mkInst(pageComp, routerView),
+      vnode: {type: pageComp, key: '/oa/note', el: notePage} as Record<string, unknown>,
+    }
+    instance.vnode.component = instance
+    const elFormInst = {
+      ...mkInst('ElForm', instance),
+      vnode: {ctx: instance} as Record<string, unknown>,
+      subTree: {el: noteForm, children: [] as unknown[]},
+    }
+    const editorComp = {
+      ...mkInst('Editor', elFormInst),
+      exposed: {getEditorRef: async () => mockEditor},
+      subTree: {el: editorRoot, children: []},
+    }
+    ;(elFormInst.subTree.children as unknown[]).push({type: editorComp.type, component: editorComp})
+    instance.subTree = {type: 'div', el: notePage, children: [{type: elFormInst.type, component: elFormInst}]}
+    routerView.subTree = instance.vnode
+    appView.subTree = {type: 'section', el: section, children: [{type: routerView.type, component: routerView}]}
+    app._container = {_vnode: {type: appView.type, component: appView}}
+
+    const matched = {path: '/oa/note', components: {default: pageComp}, instances: {default: {$: instance}}}
+    const active = {path: '/oa/note', fullPath: '/oa/note', matched: [matched]}
+    ;(app.config as {globalProperties: Record<string, unknown>}).globalProperties = {$route: active, $router: {currentRoute: {value: active}}}
+    ;(appEl as HTMLElement & {__vue_app__?: unknown}).__vue_app__ = app
+
+    // Confirm no DOM ancestor carries __vueParentComponent
+    expect((wangCe as HTMLElement & {__vueParentComponent?: unknown}).__vueParentComponent).toBeUndefined()
+    expect((editorRoot as HTMLElement & {__vueParentComponent?: unknown}).__vueParentComponent).toBeUndefined()
+
+    await inputContentEditableElement(wangCe, '下周五前汇总各部门需求')
+    expect(mockEditor.isEmpty()).toBe(false)
+    expect(modelHtml).toBe('<p>下周五前汇总各部门需求</p>')
+    expect(wangCe.innerHTML).toBe('<p>下周五前汇总各部门需求</p>')
+    expect(mockEditor.getText()).toBe('下周五前汇总各部门需求')
+  })
 })

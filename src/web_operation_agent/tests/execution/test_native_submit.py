@@ -1261,7 +1261,22 @@ class HandoffWaitTests(_Setup, unittest.TestCase):
         self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "verified")
         self.assertIn("列表回读已核对到保存结果", note)
 
-        # Fail closed when saved value is absent from read_list
+        # Scalar-string list rows (e.g. POST .../save returning list[str] on GET .../list)
+        self.ex.turn.pop("handoff_awaited", None)
+        self.ex.turn.pop("handoff_wait_outcome", None)
+        self.ex.native_submit.read_list = lambda prefixes, context_params=None: ["薪资预期超出预算"]
+        note_scalar = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "verified")
+        self.assertIn("薪资预期超出预算", note_scalar)
+
+        # Fail closed when saved value is absent from read_list (both dict and scalar lists)
+        self.ex.turn.pop("handoff_awaited", None)
+        self.ex.turn.pop("handoff_wait_outcome", None)
+        self.ex.native_submit.read_list = lambda prefixes, context_params=None: ["其他原因"]
+        note_fail_scalar = self.ex._await_handoff_press(self.ex.s, self.ex.turn)
+        self.assertEqual(self.ex.turn.get("handoff_wait_outcome"), "readback_failed")
+        self.assertIn("回读记录没有成功", note_fail_scalar)
+
         self.ex.turn.pop("handoff_awaited", None)
         self.ex.turn.pop("handoff_wait_outcome", None)
         self.ex.native_submit.read_list = lambda prefixes, context_params=None: [{"id": 1, "content": "其他原因"}]

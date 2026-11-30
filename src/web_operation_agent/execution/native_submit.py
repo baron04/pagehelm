@@ -1680,6 +1680,14 @@ def _verify_collection_save_readback(port, prefixes: tuple[str, ...], event: dic
     for k, val in expected_pairs:
         found = False
         for row in rows:
+            if isinstance(row, (str, int, float, bool)) and not is_empty(row):
+                if same_value(row, val, zone=zone):
+                    entry = f"{k}：{row}" if k else str(row)
+                    if entry not in matched_changes:
+                        matched_changes.append(entry)
+                    found = True
+                    break
+                continue
             if not isinstance(row, dict):
                 continue
             for rk, rv in row.items():

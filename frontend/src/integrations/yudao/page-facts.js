@@ -48,6 +48,7 @@ import {
   readElTableRowToggle,
 } from '../element-plus/table.js'
 import {
+  collectLiveVNodes,
   findOwnedElComponent,
   isElVisible,
   isLiveComponent,
@@ -842,6 +843,34 @@ export function pageComponentForRoot(root, name, allowDialog = false) {
   if (sections.length !== 1 || !sections[0].el.contains(root)
       && !(allowDialog && root.closest('[role="dialog"],dialog,.el-popover'))) return undefined
   return findOwnedElComponent({owner, root, componentName: name, allowDialog})
+}
+
+/** Find the deepest live mounted Vue component whose subtree contains `element` and matches `predicate`. */
+export function findMountedComponentContaining(element, predicate) {
+  if (!element || typeof predicate !== 'function') return undefined
+  const form = element.closest?.('form.el-form')
+  const bound = form ? pageComponentForRoot(form, 'ElForm', true) : undefined
+  const rootInstance = bound?.instance || currentPageComponent()
+  if (!rootInstance) return undefined
+  const matches = []
+  for (const node of collectLiveVNodes(rootInstance)) {
+    const comp = node.component
+    if (!comp || !isLiveComponent(comp)) continue
+    const el = comp.subTree?.el
+    if (el instanceof Element && el.contains(element) && predicate(comp)) {
+      matches.push(comp)
+    }
+  }
+  if (!matches.length) return undefined
+  let deepest = matches[0]
+  for (const comp of matches.slice(1)) {
+    const el = comp.subTree?.el
+    const deepestEl = deepest.subTree?.el
+    if (el && deepestEl && deepestEl !== el && deepestEl.contains(el)) {
+      deepest = comp
+    }
+  }
+  return deepest
 }
 
 /** The native editor's rendered action and actual model must agree. This is a

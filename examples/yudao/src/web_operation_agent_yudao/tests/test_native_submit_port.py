@@ -203,6 +203,12 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(client.calls, [("cfg/item/list", {})])
         self.assertIsNone(p.read_record(("/admin-api/cfg/item/",), "999"))
 
+        self.assertEqual(p.read_list(("/admin-api/cfg/item/",)), [{"id": 1, "name": "first"}, {"id": 2, "name": "second"}])
+
+        scalar_client = Client(["薪资预期超出预算", "岗位已关闭"])
+        ps = YudaoSubmitPort(scalar_client, NS(), lambda: docs)
+        self.assertEqual(ps.read_list(("/admin-api/cfg/item/",)), ["薪资预期超出预算", "岗位已关闭"])
+
     def test_destructive_labels_and_unlabelled_controls_count_as_dangerous(self):
         element = lambda name, **attrs: NS(name=name, attrs=attrs)
         for name in ("删除", "作废", "关闭订单", "重置密码"):

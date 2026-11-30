@@ -64,22 +64,22 @@ HOMONYM_ENTITY_FAMILIES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...
     (
         "customer",
         ("客户", "往来单位", "客户资料", "客户信息"),
-        ("crm/customer", "erp/customer", "wms/merchant", "mes/md/client"),
+        ("crm/customer", "erp/customer", "wms/merchant", "mes/md-client", "mes/md/client"),
     ),
     (
         "supplier",
         ("供应商", "供货商"),
-        ("erp/supplier", "wms/merchant", "mes/md/vendor"),
+        ("erp/supplier", "wms/merchant", "mes/md-vendor", "mes/md/vendor"),
     ),
     (
         "warehouse",
         ("仓库", "库房", "仓库信息"),
-        ("erp/warehouse", "wms/warehouse", "mes/wm/warehouse"),
+        ("erp/warehouse", "wms/warehouse", "mes/wm-warehouse", "mes/wm/warehouse"),
     ),
     (
         "product",
         ("产品", "商品", "物料", "货品"),
-        ("erp/product", "crm/product", "product/spu", "mes/md/item"),
+        ("erp/product", "crm/product", "product/spu", "wms/item", "mes/md-item", "mes/md/item"),
     ),
     (
         "product_category",
@@ -102,6 +102,46 @@ HOMONYM_ENTITY_FAMILIES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...
         ("system/user", "hrm/employee", "member/user"),
     ),
 )
+
+_FAMILY_NOUNS_LONGEST_FIRST: tuple[str, ...] = tuple(
+    sorted(
+        {noun for _fam_id, nouns, _members in HOMONYM_ENTITY_FAMILIES for noun in nouns},
+        key=len,
+        reverse=True,
+    )
+)
+
+_CONVENTION_HUB_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ("客户", "crm/customer"),
+    ("产品", "erp/product"),
+    ("公告", "system/notice"),
+)
+
+
+def resolve_unique_label_noun_entity(
+    prompt: str,
+    entities: tuple[str, ...] | list[str],
+    labels: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Return `(matched_entity, noun)` when prompt noun uniquely matches one entity's label."""
+    masked = mask_literal_payloads(prompt)
+    if not masked.strip() or not entities or not labels:
+        return "", ""
+    unique_hits: dict[str, str] = {}
+    for noun in _FAMILY_NOUNS_LONGEST_FIRST:
+        if noun not in masked:
+            continue
+        matched = [
+            ent
+            for ent in dict.fromkeys(entities)
+            if noun in str(labels.get(ent, "") or "")
+        ]
+        if len(matched) == 1:
+            unique_hits.setdefault(matched[0], noun)
+    if len(unique_hits) == 1:
+        ent, noun = next(iter(unique_hits.items()))
+        return ent, noun
+    return "", ""
 
 _ENTITY_TO_FAMILY: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     ent: (fam_id, nouns, members)
@@ -430,40 +470,53 @@ def prioritize_find_record_hits(
             banner = ""
         return ordered, in_mod, banner, []
 
-    # On `/index` (`hub`) with no Layer 1/2 resolution: check if >= 2 distinct modules
+    # On `/index` (`hub`) with no Layer 1/2 resolution: check if >= 2 distinct entities
     # have exact name matches for `name` inside a cross-module homonym family.
     page_mod = route_module(obs_or_route)
     if page_mod != "hub" or earlier_requests:
         return deduped, [], "", []
 
     wanted_cf = str(name or "").strip().casefold()
-    exact_by_mod: list[tuple[str, str, str, str]] = []
-    seen_mods: set[str] = set()
+    exact_hits: list[tuple[str, str, str, str]] = []
+    seen_ents: set[str] = set()
     for ent, recs in deduped:
         mod = entity_module(ent)
-        if not mod or mod in seen_mods:
+        if not mod or ent in seen_ents:
             continue
         for rid, display, _addr in recs:
             disp_str = str(display or "").strip()
             plain_disp = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", disp_str).strip()
             if wanted_cf and (disp_str.casefold() == wanted_cf or plain_disp.casefold() == wanted_cf):
-                seen_mods.add(mod)
-                exact_by_mod.append((mod, ent, str(rid), disp_str))
+                seen_ents.add(ent)
+                exact_hits.append((mod, ent, str(rid), disp_str))
                 break
 
-    if len(exact_by_mod) < 2:
+    if len(exact_hits) < 2:
         return deduped, [], "", []
+
+    noun_ent, noun_word = resolve_unique_label_noun_entity(
+        prompt, [ent for _m, ent, _rid, _d in exact_hits], labels_map
+    )
+    if noun_ent:
+        in_ent = [(ent, recs) for ent, recs in deduped if ent == noun_ent]
+        out_ent = [(ent, recs) for ent, recs in deduped if ent != noun_ent]
+        ent_lbl = labels_map.get(noun_ent, noun_ent)
+        banner = (
+            f"【对象类别匹配：用户原话指明「{noun_word}」，同名命中记录中仅「{ent_lbl}（{noun_ent}）」"
+            "名称直接匹配，优先操作该记录，无需追问模块归属】"
+        )
+        return in_ent + out_ent, in_ent, banner, []
 
     # Check if all matched entities belong to cross-module homonym families (or distinct modules)
     options: list[dict[str, str]] = []
-    for idx, (mod, ent, rid, disp_str) in enumerate(exact_by_mod[:4], start=1):
+    for idx, (mod, ent, rid, disp_str) in enumerate(exact_hits[:4], start=1):
         mod_lbl = MODULE_LABELS.get(mod, mod)
         ent_lbl = labels_map.get(ent, ent)
         opt_label = f"{mod_lbl} · {ent_lbl}（编号 {rid}）"[:80]
         opt_prompt = f"选择{mod_lbl}下的{ent_lbl}「{disp_str}」（{ent}，编号 {rid}）"[:280]
         options.append({"id": f"mod_{idx}", "label": opt_label, "prompt": opt_prompt})
     banner = (
-        f"【跨模块同名提示：当前在应用首页，“{name}”在 {len(exact_by_mod)} 个不同业务模块均存在同名记录。"
+        f"【跨模块同名提示：当前在应用首页，“{name}”在 {len(exact_hits)} 个不同模块实体均存在同名记录。"
         "若是按组织默认约定做只读汇总可按约定说明；若需打开单条详情或执行修改/状态变更且用户未指明模块，"
         "请勿静默代选，调用 finish(status='need_input', options=[...]) 让用户点选目标模块】"
     )
@@ -483,8 +536,11 @@ def sibling_entities_in_module(entity: str, target_module: str) -> tuple[str, ..
 _WRITE_VERB_RE = re.compile(
     r"新建|新增|创建|添加|发布|修改|编辑|更新|更改|改成|改为|设为|删除|停用|启用|关闭|审批"
 )
+_UNCERTAIN_REPLY_RE = re.compile(
+    r"不清楚|不知道|不确定|说不准"
+)
 _CLARIFY_DISMISS_RE = re.compile(
-    r"不清楚|不知道|随便|都行|你决定|确认|就是这|改这|都改"
+    r"随便|都行|你决定|确认|就是这|改这|都改"
 )
 
 
@@ -499,6 +555,7 @@ def check_hub_cross_module_write_ambiguity(
     earlier_requests: tuple[str, ...] = (),
     turn_targets: dict[str, set[str]] | None = None,
     sibling_record_checker=None,
+    labels: dict[str, str] | None = None,
 ) -> tuple[str, tuple[str, ...]] | None:
     """Check whether a write proposal initiated from `/index` has unresolved cross-module ambiguity."""
     clean_ent = str(entity or "").strip().strip("/")
@@ -532,6 +589,34 @@ def check_hub_cross_module_write_ambiguity(
                 (),
             )
 
+    clean_target = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", str(target_name or "").strip()).strip()
+    sibling_exact_entities: list[str] = []
+    if not is_create and clean_target and callable(sibling_record_checker):
+        for sib in members:
+            sib_mod = entity_module(sib)
+            if sib == clean_ent or sib_mod == ent_mod:
+                continue
+            try:
+                if sibling_record_checker(sib, clean_target):
+                    sibling_exact_entities.append(sib)
+            except Exception:
+                continue
+
+    combined_prompt = "\n".join((*earlier_requests, current_request))
+    if not is_create and len(prompt_mods) != 1 and labels:
+        matched_exact = [clean_ent, *sibling_exact_entities]
+        if len(matched_exact) >= 2:
+            noun_ent, noun_word = resolve_unique_label_noun_entity(combined_prompt, matched_exact, labels)
+            if noun_ent and noun_ent != clean_ent:
+                ent_lbl = labels.get(noun_ent, noun_ent)
+                return (
+                    f"用户原话使用「{noun_word}」，同名记录中仅「{ent_lbl}（{noun_ent}）」名称直接匹配，"
+                    f"而非当前提案的 {clean_ent}；请改为操作 {noun_ent}。",
+                    (),
+                )
+            if noun_ent == clean_ent:
+                return None
+
     if earlier_requests:
         earlier_mods: set[str] = set()
         for req in earlier_requests:
@@ -540,6 +625,18 @@ def check_hub_cross_module_write_ambiguity(
             return None
         if is_create:
             return None
+        if _UNCERTAIN_REPLY_RE.search(current_request) and not _CLARIFY_DISMISS_RE.search(current_request):
+            masked_combined = mask_literal_payloads(combined_prompt)
+            convention_matched = any(
+                term in masked_combined and clean_ent == default_ent
+                for term, default_ent in _CONVENTION_HUB_DEFAULTS
+            )
+            if not convention_matched and sibling_exact_entities:
+                return (
+                    "用户已明确表示不清楚目标模块，且多个模块存在同名记录；不得擅自择一写入，"
+                    "请直接调用 finish(status='cannot', ...) 如实说明无法确认目标模块并终止写入。",
+                    (),
+                )
         if (
             len(earlier_requests) >= 2
             or any(_WRITE_VERB_RE.search(req) for req in earlier_requests)
@@ -578,25 +675,18 @@ def check_hub_cross_module_write_ambiguity(
         )
 
     # Update / status on `/index`: only ask if another sibling module ALSO has an exact-name record!
-    clean_target = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", str(target_name or "").strip()).strip()
     if not clean_target or not callable(sibling_record_checker):
+        return None
+    if not sibling_exact_entities:
         return None
     matched_choices: list[str] = [
         f"{MODULE_LABELS.get(ent_mod, ent_mod)} · {clean_target}（{clean_ent}）"
     ]
-    for sib in members:
+    for sib in sibling_exact_entities:
         sib_mod = entity_module(sib)
-        if sib == clean_ent or sib_mod == ent_mod:
-            continue
-        try:
-            if sibling_record_checker(sib, clean_target):
-                matched_choices.append(
-                    f"{MODULE_LABELS.get(sib_mod, sib_mod)} · {clean_target}（{sib}）"
-                )
-        except Exception:
-            continue
-    if len(matched_choices) < 2:
-        return None
+        matched_choices.append(
+            f"{MODULE_LABELS.get(sib_mod, sib_mod)} · {clean_target}（{sib}）"
+        )
     return (
         f"当前在应用首页（/index），名称「{clean_target}」在多个业务模块均存在同名记录且提示词未指明模块；"
         "请勿静默代选，调用 finish(status='need_input', answer=..., options=[...]) 提供以下候选让用户点选：",
@@ -616,6 +706,7 @@ __all__ = [
     "resolve_effective_module",
     "resolve_prompt_module_clues",
     "resolve_session_module_lock",
+    "resolve_unique_label_noun_entity",
     "route_module",
     "sibling_entities_in_module",
 ]

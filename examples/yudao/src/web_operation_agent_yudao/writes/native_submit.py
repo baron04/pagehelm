@@ -593,7 +593,7 @@ class YudaoSubmitPort:
                     else None
                 )
                 if isinstance(rows, list):
-                    return [row for row in rows if isinstance(row, dict)]
+                    return [row for row in rows if isinstance(row, (dict, str, int, float, bool))]
         if failure is not None:
             raise failure
         return None

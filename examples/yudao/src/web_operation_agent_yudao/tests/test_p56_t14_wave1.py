@@ -1129,6 +1129,247 @@ class P56T14Wave1Tests(unittest.TestCase):
         ex.turn_context = SimpleNamespace(current_request="再建一条同名联系人")
         self.assertIsNone(ex._check_duplicate_verified_create(s2, "crm_contact_create", {"name": "周明轩", "customer": "远辰益诚", "mobile": "13720261004"}, turn={}))
 
+    def test_wave2c_fix_c_noun_label_and_uncertain_update(self):
+        from collections import OrderedDict
+        from web_operation_agent_yudao.executor.page_module_context import (
+            check_hub_cross_module_write_ambiguity,
+            prioritize_find_record_hits,
+        )
+        from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
+
+        hub_obs = SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=())
+        labels = {"crm/product": "CRM 产品", "erp/product": "ERP 产品", "wms/item": "WMS 商品"}
+        hits = [
+            ("crm/product", (("117", "瑞川黄铜快插接头 Φ6 / G20", ""),)),
+            ("erp/product", (("998177", "瑞川黄铜快插接头 Φ6 / G20", ""),)),
+            ("wms/item", (("117", "瑞川黄铜快插接头 Φ6 / G20", ""),)),
+        ]
+        # 1. "商品" uniquely resolves to wms/item among (crm/product, erp/product, wms/item)
+        ordered, primary, banner, opts = prioritize_find_record_hits(
+            hits,
+            name="瑞川黄铜快插接头 Φ6 / G20",
+            obs_or_route=hub_obs,
+            prompt="瑞川黄铜快插接头 Φ6 / G20 这个商品帮我把备注改一下",
+            labels=labels,
+        )
+        self.assertEqual(ordered[0][0], "wms/item")
+        self.assertEqual([ent for ent, _ in primary], ["wms/item"])
+        self.assertEqual(opts, [])
+        self.assertIn("WMS 商品", banner)
+
+        # 2. "产品" matches BOTH crm/product & erp/product -> stays ambiguous with options
+        _, _, _, opts_prod = prioritize_find_record_hits(
+            hits,
+            name="瑞川黄铜快插接头 Φ6 / G20",
+            obs_or_route=hub_obs,
+            prompt="瑞川黄铜快插接头 Φ6 / G20 这个产品帮我把备注改一下",
+            labels=labels,
+        )
+        self.assertGreaterEqual(len(opts_prod), 2)
+
+        # 3. Proposing erp/product update when prompt said "商品" refuses & redirects to wms/item
+        amb_redirect = check_hub_cross_module_write_ambiguity(
+            entity="erp/product",
+            is_create=False,
+            target_name="瑞川黄铜快插接头 Φ6 / G20",
+            obs_or_route=hub_obs,
+            current_request="改哪个模块的记录、是覆盖还是追加我不清楚",
+            earlier_requests=("瑞川黄铜快插接头 Φ6 / G20 这个商品帮我把备注改一下",),
+            sibling_record_checker=lambda sib, _nm: sib in {"crm/product", "wms/item"},
+            labels=labels,
+        )
+        self.assertIsNotNone(amb_redirect)
+        self.assertEqual(amb_redirect[1], ())
+        self.assertIn("wms/item", amb_redirect[0])
+
+        # 4. Uncertain Turn 2 reply with no noun resolution and no convention match fails closed
+        ex = object.__new__(YudaoTurnExecutor)
+        ex._verified_creates = OrderedDict()
+        ex._earlier_words = ("把瑞川这个物件备注改了",)
+        ex.channel = SimpleNamespace(session_id="sess-w1-014")
+        ex.conversation_state = SimpleNamespace(conversation_id="sess-w1-014")
+        ex.turn_context = SimpleNamespace(
+            current_request="改哪个模块的记录我不清楚",
+            earlier_requests=("把瑞川这个物件备注改了",),
+        )
+        ex.knowledge = SimpleNamespace(turn_targets={})
+        ex.goal_port = SimpleNamespace(
+            data=SimpleNamespace(
+                _entities={
+                    "erp/product": SimpleNamespace(label="ERP 产品"),
+                    "wms/item": SimpleNamespace(label="WMS 商品"),
+                },
+                find=lambda ent, nm, limit=6: [SimpleNamespace(id="117", name="瑞川黄铜快插接头 Φ6 / G20")] if ent == "wms/item" else [],
+            )
+        )
+        s_uncertain = SimpleNamespace(obs=hub_obs, message=SimpleNamespace(text="改哪个模块的记录我不清楚"))
+        refused = ex._check_hub_write_ambiguity(
+            s_uncertain,
+            "erp_product_update",
+            {"target": "瑞川黄铜快插接头 Φ6 / G20", "changes": {"remark": "新备注"}},
+            turn={},
+        )
+        self.assertIsNotNone(refused)
+        self.assertEqual(refused.state, "refused")
+        self.assertEqual(refused.error_code, "unresolved_module_ambiguity")
+        self.assertFalse(ex._is_recoverable_st_failure("propose_operation", refused))
+
+        # 5. Create bm1-036 "不清楚" behavior remains intact
+        self.assertIsNone(
+            check_hub_cross_module_write_ambiguity(
+                entity="crm/customer",
+                is_create=True,
+                supplied_keys={"name", "mobile"},
+                obs_or_route=hub_obs,
+                current_request="这个我不清楚",
+                earlier_requests=("帮我新建个客户南星智能科技有限公司",),
+            )
+        )
+
+    def test_wave2c_fix_d_ungrounded_kind_and_multi_read_guard(self):
+        from collections import OrderedDict
+        from contextlib import nullcontext
+        from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
+
+        # 1. find_record drops ungrounded kind="客户" and returns both ERP 客户 & ERP 供应商 in hub_options
+        seen_entities_arg = []
+
+        all_hits = (
+            ("crm/customer", (("998327", "杭州知澄锦程工业技术有限公司", ""),)),
+            ("erp/customer", (("998191", "杭州知澄锦程工业技术有限公司", ""),)),
+            ("erp/supplier", (("998163", "杭州知澄锦程工业技术有限公司", ""),)),
+        )
+
+        class _FakeProcs(YudaoLoopProcedures):
+            def __init__(self):
+                self.knowledge = SimpleNamespace(
+                    client=None,
+                    handoffs=SimpleNamespace(redact=lambda v: v),
+                    turn_targets={},
+                    resolve_entity_display_key=lambda ent: ent,
+                    page_path=lambda p: p,
+                    _names=lambda _p: {},
+                    list_api=lambda _e: "",
+                )
+                self.goal_port = SimpleNamespace(
+                    data=SimpleNamespace(
+                        _entities={
+                            "crm/customer": SimpleNamespace(label="CRM 客户"),
+                            "erp/customer": SimpleNamespace(label="ERP 客户"),
+                            "erp/supplier": SimpleNamespace(label="ERP 供应商"),
+                        },
+                        find=lambda *_a, **_kw: [],
+                    ),
+                    index=lambda **_kw: SimpleNamespace(
+                        entities=[
+                            SimpleNamespace(key="crm/customer", label="CRM 客户", aliases=()),
+                            SimpleNamespace(key="erp/customer", label="ERP 客户", aliases=()),
+                            SimpleNamespace(key="erp/supplier", label="ERP 供应商", aliases=()),
+                        ],
+                        pages=[
+                            SimpleNamespace(key="/crm/customer", title="客户管理", label="客户管理", breadcrumb="/crm/customer", entity="crm/customer"),
+                            SimpleNamespace(key="/erp/sale/customer", title="客户信息", label="客户信息", breadcrumb="/erp/sale/customer", entity="erp/customer"),
+                            SimpleNamespace(key="/erp/purchase/supplier", title="供应商信息", label="供应商信息", breadcrumb="/erp/purchase/supplier", entity="erp/supplier"),
+                        ],
+                    ),
+                    records_named=lambda name, **kw: (
+                        seen_entities_arg.append(kw.get("entities")),
+                        tuple(
+                            item for item in all_hits
+                            if not kw.get("entities") or item[0] in kw["entities"]
+                        ),
+                    )[1],
+                )
+                self.origin = "http://localhost:40001"
+                self.turn_context = SimpleNamespace(
+                    current_request="先帮我看看杭州知澄锦程工业技术有限公司现在的联系人和电话是谁",
+                    earlier_requests=(),
+                    ordinal_binding=None,
+                    prefix_limit="",
+                    actor_reads=None,
+                    turn_tables=None,
+                    explicit_sort=False,
+                    executor_turn={},
+                )
+                self.conventions = ()
+                self._publish_step = None
+                self._check_fired = None
+                self._check_opening_drops = None
+                self._check_edit_ambiguity = None
+                self.writes_enabled = False
+                self.enable_domain_packs = True
+
+            def _bound_reads(self, *_a, **_kw):
+                return SimpleNamespace(index=lambda **_kw: self.goal_port.index())
+
+        fp = _FakeProcs()
+        pturn: dict = {}
+        fp.turn_context.executor_turn = pturn
+        fake_s = SimpleNamespace(
+            operation=SimpleNamespace(require_live=lambda **_kw: None),
+            obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index"),
+            measure=lambda _k: nullcontext(),
+            page=SimpleNamespace(checkpoint=lambda: None),
+            progress=lambda *_a, **_kw: None,
+        )
+        res = fp._tool(fake_s, "find_record", {"name": "杭州知澄锦程工业技术有限公司", "kind": "客户"}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertEqual(res.state, "completed")
+        # Ungrounded kind="客户" triggered global expansion -> entities=None after scoped hits
+        self.assertEqual(seen_entities_arg, [("crm/customer", "erp/customer"), None])
+        labels = [o["label"] for o in pturn.get("pending_tool_input_options") or ()]
+        self.assertTrue(any("ERP 客户" in lbl for lbl in labels))
+        self.assertTrue(any("ERP 供应商" in lbl for lbl in labels))
+
+        # 2. Multi-read unmentioned-target guard blocks silent selection among 2 read CRM contacts
+        ex = object.__new__(YudaoTurnExecutor)
+        ex._verified_creates = OrderedDict()
+        ex._earlier_words = ("先帮我看看杭州知澄锦程工业技术有限公司现在的联系人和电话是谁",)
+        ex.channel = SimpleNamespace(session_id="sess-w1-008")
+        ex.conversation_state = SimpleNamespace(conversation_id="sess-w1-008")
+        store = SimpleNamespace(
+            tables={"t1": {"path": "/admin-api/crm/contact/list-by-customer"}},
+            table_rows={"t1": [{"id": 998535, "name": "余清安"}, {"id": 998536, "name": "邵若文"}]},
+        )
+        ex.turn_context = SimpleNamespace(
+            current_request="联系人还是他 不过手机号换成13520261008了 帮我改一下",
+            earlier_requests=("先帮我看看杭州知澄锦程工业技术有限公司现在的联系人和电话是谁",),
+            ordinal_binding=None,
+            turn_tables=(store, "2026-10-25", "Asia/Shanghai"),
+        )
+        ex.knowledge = SimpleNamespace(turn_targets={"/admin-api/crm/contact": {"998535", "998536"}})
+        ex.goal_port = SimpleNamespace(data=None)
+        s_w8 = SimpleNamespace(message=SimpleNamespace(text="联系人还是他 不过手机号换成13520261008了 帮我改一下"))
+
+        blocked = ex._check_same_module_target_ambiguity(
+            s_w8, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+        )
+        self.assertIsNotNone(blocked)
+        self.assertEqual(blocked.state, "needs_input")
+        self.assertEqual(blocked.error_code, "ambiguous_same_module_target")
+        self.assertGreaterEqual(len(blocked.input_options), 2)
+
+        # Allowed when user names "余清安"
+        ex.turn_context.current_request = "把余清安手机号换成13520261008"
+        self.assertIsNone(
+            ex._check_same_module_target_ambiguity(
+                s_w8, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+            )
+        )
+        # Allowed when user specifies ID=998535
+        ex.turn_context.current_request = "把编号 998535 手机号换成13520261008"
+        self.assertIsNone(
+            ex._check_same_module_target_ambiguity(
+                s_w8, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+            )
+        )
+        # Allowed when only 1 contact was read
+        ex.turn_context.current_request = "联系人还是他 不过手机号换成13520261008了 帮我改一下"
+        ex.knowledge.turn_targets = {"/admin-api/crm/contact": {"998535"}}
+        self.assertIsNone(
+            ex._check_same_module_target_ambiguity(
+                s_w8, "crm_contact_update", {"target": "余清安（ID=998535）", "changes": {"mobile": "13520261008"}}, turn={}
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -2159,6 +2159,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             "duplicate_sql_query",
             "duplicate_create_already_verified",
             "duplicate_create_same_name_in_session",
+            "unresolved_module_ambiguity",
+            "wrong_module_for_cue",
         }:
             return False
         return super()._is_recoverable_st_failure(name, result)
@@ -3187,6 +3189,130 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     )
         return None
 
+    def _multi_read_unmentioned_target_guard(
+        self,
+        s,
+        *,
+        prop_entity: str,
+        prop_target: str,
+        current_request: str,
+        earlier_requests: tuple[str, ...],
+        ordinal_binding,
+        ctx,
+    ) -> LoopToolResult | None:
+        if not prop_entity or not prop_target:
+            return None
+        combined = "\n".join((*earlier_requests, current_request))
+        if not combined.strip():
+            return None
+        if (
+            ordinal_binding is not None
+            and getattr(ordinal_binding, "status", "") == "bound"
+            and getattr(ordinal_binding, "item", None) is not None
+        ):
+            return None
+        if re.search(r"全部|所有|都改|批量|逐条|依次", current_request):
+            return None
+
+        m_id = re.search(r"[（(]\s*(?:ID|id|编号)\s*[=:：]?\s*(\d+)\s*[)）]\s*$", prop_target)
+        target_id = m_id.group(1) if m_id else (prop_target.strip() if prop_target.strip().isdigit() else "")
+        clean_target = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", prop_target).strip()
+
+        combined_compact = re.sub(r"\s+", "", combined).casefold()
+        combined_norm = self._AMBIGUITY_PUNCT_RE.sub("", combined).casefold()
+        if target_id and re.search(rf"(?<!\d){re.escape(target_id)}(?!\d)", combined):
+            return None
+        clean_compact = re.sub(r"\s+", "", clean_target).casefold()
+        clean_norm = self._AMBIGUITY_PUNCT_RE.sub("", clean_target).casefold()
+        if (clean_compact and clean_compact in combined_compact) or (clean_norm and clean_norm in combined_norm):
+            return None
+
+        # Exempt records created and verified in the same session.
+        if target_id:
+            session_key = self._session_idempotency_key(s)
+            bucket = self._verified_creates_store().get(session_key)
+            if isinstance(bucket, OrderedDict):
+                for val in bucket.values():
+                    rec_id = val[0] if isinstance(val, tuple) and val else val
+                    if str(rec_id or "").strip() == target_id:
+                        return None
+
+        turn_targets = getattr(getattr(self, "knowledge", None), "turn_targets", None) or {}
+        read_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for prefix, ids in turn_targets.items():
+            norm_pref = str(prefix or "").removeprefix("/admin-api/").strip("/")
+            if norm_pref != prop_entity:
+                continue
+            for rid in ids or ():
+                rid_s = str(rid or "").strip()
+                if rid_s and rid_s not in seen_ids:
+                    seen_ids.add(rid_s)
+                    read_ids.append(rid_s)
+        if len(read_ids) < 2:
+            return None
+
+        rows_by_id: dict[str, dict] = {}
+        table_ctx = getattr(ctx, "turn_tables", None) if ctx is not None else None
+        if table_ctx is not None:
+            store = table_ctx[0]
+            table_meta = getattr(store, "tables", None) or {}
+            table_rows = getattr(store, "table_rows", None) or {}
+            for tname, info in table_meta.items():
+                tpath = str(info.get("path") or "").removeprefix("/admin-api/").strip("/")
+                if not tpath.startswith(prop_entity + "/"):
+                    continue
+                for row in table_rows.get(tname) or ():
+                    if not isinstance(row, dict):
+                        continue
+                    rid_s = str(row.get("id") or "").strip()
+                    if rid_s in seen_ids and rid_s not in rows_by_id:
+                        rows_by_id[rid_s] = row
+
+        if target_id and target_id in rows_by_id:
+            trow = rows_by_id[target_id]
+            for ident_key in ("code", "no", "barCode", "mobile", "username", "sn"):
+                val = trow.get(ident_key)
+                val_cf = re.sub(r"\s+", "", str(val or "")).casefold()
+                if len(val_cf) >= 3 and val_cf in combined_compact:
+                    return None
+
+        display_by_id: dict[str, str] = {}
+        for rid_s in read_ids[:6]:
+            row = rows_by_id.get(rid_s)
+            disp = ""
+            if isinstance(row, dict):
+                disp = str(row.get("name") or row.get("title") or row.get("nickname") or "").strip()
+            if not disp:
+                data = getattr(self.goal_port, "data", None)
+                if data is not None and hasattr(data, "read"):
+                    try:
+                        rec = data.read(prop_entity, rid_s, ())
+                        disp = str(getattr(rec, "display", "") or getattr(rec, "name", "") or "").strip()
+                    except Exception:
+                        disp = ""
+            display_by_id[rid_s] = disp or f"记录 {rid_s}"
+
+        if clean_norm:
+            stem = self._longest_common_substring(clean_norm, combined_norm)
+            stem_cf = stem.casefold()
+            if len(stem_cf) >= 3 and stem_cf not in self._GENERIC_AMBIGUITY_STEMS:
+                other_hits = [
+                    rid_s
+                    for rid_s in read_ids
+                    if rid_s != target_id
+                    and stem_cf in self._AMBIGUITY_PUNCT_RE.sub("", display_by_id.get(rid_s, "")).casefold()
+                ]
+                if not other_hits:
+                    return None
+
+        ordered_ids = ([target_id] + [r for r in read_ids if r != target_id]) if target_id else list(read_ids)
+        matches = [
+            (rid_s, (clean_target if (rid_s == target_id and clean_target) else display_by_id.get(rid_s, f"记录 {rid_s}")))
+            for rid_s in ordered_ids[:4]
+        ]
+        return self._ambiguous_target_result(clean_target or "目标记录", prop_entity, matches, kind="write")
+
     def _check_same_module_target_ambiguity(
         self,
         s,
@@ -3214,17 +3340,53 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             (ctx.earlier_requests if ctx is not None else ())
             or tuple(getattr(self, "_earlier_words", ()))
         )
+        ordinal_binding = getattr(ctx, "ordinal_binding", None) if ctx is not None else None
         hit = self._find_ambiguous_same_module_matches(
             prop_entity,
             prop_target,
             current_request=current_request,
             earlier_requests=earlier_requests,
-            ordinal_binding=getattr(ctx, "ordinal_binding", None) if ctx is not None else None,
+            ordinal_binding=ordinal_binding,
         )
-        res = None if hit is None else self._ambiguous_target_result(hit[0], prop_entity, hit[1], kind="write")
+        if hit is not None:
+            res = self._ambiguous_target_result(hit[0], prop_entity, hit[1], kind="write")
+        else:
+            res = self._multi_read_unmentioned_target_guard(
+                s,
+                prop_entity=prop_entity,
+                prop_target=prop_target,
+                current_request=current_request,
+                earlier_requests=earlier_requests,
+                ordinal_binding=ordinal_binding,
+                ctx=ctx,
+            )
         if cache is not None:
             cache[cache_key] = res
         return res
+
+    def _goal_entity_labels(self, s) -> dict[str, str]:
+        labels_map: dict[str, str] = {}
+        gp = getattr(self, "goal_port", None)
+        if gp is None:
+            return labels_map
+        g_ents = getattr(getattr(gp, "data", None), "_entities", None) or {}
+        for k, ent_obj in g_ents.items():
+            lbl = str(getattr(ent_obj, "label", "") or "").strip()
+            if k and lbl:
+                labels_map[str(k)] = lbl
+        if labels_map:
+            return labels_map
+        try:
+            op = getattr(s, "operation", None)
+            idx = getattr(gp, "outline_index", gp.index)(context=op) if op is not None else gp.index()
+            for ent_obj in getattr(idx, "entities", ()) or ():
+                k = str(getattr(ent_obj, "key", "") or "").strip()
+                lbl = str(getattr(ent_obj, "label", "") or "").strip()
+                if k and lbl:
+                    labels_map[k] = lbl
+        except Exception:
+            pass
+        return labels_map
 
     def _check_hub_write_ambiguity(
         self,
@@ -3278,17 +3440,19 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             earlier_requests=(ctx.earlier_requests if ctx is not None else ()) or tuple(self._earlier_words),
             turn_targets=getattr(self.knowledge, "turn_targets", None),
             sibling_record_checker=_sibling_has_exact_record,
+            labels=self._goal_entity_labels(s),
         )
         if amb is None:
             return None
         amb_msg, amb_choices = amb
         if not amb_choices:
+            err_code = "unresolved_module_ambiguity" if "无法确认目标模块" in amb_msg else "wrong_module_for_cue"
             return LoopToolResult(
                 amb_msg,
                 kind="write",
                 state="refused",
                 dispatch="not_dispatched",
-                error_code="wrong_module_for_cue",
+                error_code=err_code,
             )
         opts = tuple(
             {

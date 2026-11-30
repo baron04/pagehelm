@@ -9,6 +9,7 @@ import {
   annotateElDialogTableSelectionControls,
 } from '../element-plus/table.js'
 import {
+  findMountedComponentContaining,
   isElMonthRangeInput,
   isElRangePickerInput,
   isElRangePopupOpen,
@@ -128,7 +129,34 @@ const isWangEditorInstance = (candidate) => Boolean(
 )
 
 async function findWangEditorInstance(element) {
+  const checkComp = async (comp) => {
+    if (!comp || comp.isUnmounted) return null
+    if (comp.isMounted === false) return null
+    try {
+      if (typeof comp.exposed?.getEditorRef === 'function') {
+        const refEd = await comp.exposed.getEditorRef()
+        if (isWangEditorInstance(refEd)) return refEd
+      }
+    } catch { /* Ignore transient or inaccessible component ref hooks. */ }
+    for (const bag of [comp.setupState, comp.devtoolsRawSetupState]) {
+      if (!bag || typeof bag !== 'object') continue
+      for (const val of Object.values(bag)) {
+        const unwrapped = val && typeof val === 'object' && 'value' in val ? val.value : val
+        if (isWangEditorInstance(unwrapped)) return unwrapped
+      }
+    }
+    return null
+  }
   try {
+    // Production Vue 3 builds omit `__vueParentComponent`; resolve via mounted AppView VNode tree first.
+    const mountedComp = findMountedComponentContaining(
+      element,
+      comp => typeof comp.exposed?.getEditorRef === 'function' || (comp.type?.name || comp.type?.__name) === 'Editor',
+    )
+    if (mountedComp) {
+      const foundMounted = await checkComp(mountedComp)
+      if (foundMounted) return foundMounted
+    }
     const roots = []
     const seenComps = new Set()
     let node = element
@@ -139,24 +167,6 @@ async function findWangEditorInstance(element) {
         roots.push(comp)
       }
       if (node.classList?.contains('el-form-item') || node.tagName === 'FORM') break
-    }
-    const checkComp = async (comp) => {
-      if (!comp || comp.isUnmounted) return null
-      if (comp.isMounted === false) return null
-      try {
-        if (typeof comp.exposed?.getEditorRef === 'function') {
-          const refEd = await comp.exposed.getEditorRef()
-          if (isWangEditorInstance(refEd)) return refEd
-        }
-      } catch { /* Ignore transient or inaccessible component ref hooks. */ }
-      for (const bag of [comp.setupState, comp.devtoolsRawSetupState]) {
-        if (!bag || typeof bag !== 'object') continue
-        for (const val of Object.values(bag)) {
-          const unwrapped = val && typeof val === 'object' && 'value' in val ? val.value : val
-          if (isWangEditorInstance(unwrapped)) return unwrapped
-        }
-      }
-      return null
     }
     for (const start of roots) {
       let cur = start

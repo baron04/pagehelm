@@ -95,6 +95,21 @@ _SQL_EXTREMUM_RE = re.compile(r"\bORDER\s+BY\b[\s\S]*\bLIMIT\s+\d+|\b(?:MAX|MIN)
 _OVERALL_EXTREMUM_CUE_RE = re.compile(r"全部.{0,6}(?:最|排|单)|所有.{0,6}(?:最|排|单)|整体.{0,6}(?:最|排|单)")
 
 
+def _kind_grounded_in_requests(kind: str, current_request: str, earlier_requests: tuple[str, ...] = ()) -> bool:
+    """Return whether a `find_record(kind=...)` filter is grounded in user request text."""
+    clean_kind = str(kind or "").strip()
+    if not clean_kind:
+        return True
+    combined = " ".join(part for part in (*(earlier_requests or ()), current_request or "") if part).strip()
+    if not combined:
+        return True
+    combined_cf = combined.casefold()
+    if clean_kind.casefold() in combined_cf:
+        return True
+    tokens = re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9]{2,}", clean_kind.casefold())
+    return any(tok in combined_cf for tok in tokens)
+
+
 def _norm_api_path(raw: object) -> str:
     txt = str(raw or "").strip()
     if not txt:
@@ -1931,6 +1946,21 @@ class YudaoProceduresBase:
                 else:
                     hits = self.goal_port.records_named(name, context=context, entities=among)
                     failures = ()
+                if (
+                    hits
+                    and among
+                    and not _kind_grounded_in_requests(
+                        kind, ctx.current_request or "", ctx.earlier_requests or ()
+                    )
+                ):
+                    if diagnostic:
+                        extra_hits, extra_failures = diagnostic(name, context=context, entities=None)
+                    else:
+                        extra_hits = self.goal_port.records_named(name, context=context, entities=None)
+                        extra_failures = ()
+                    seen_hit_ents = {ent for ent, _ in hits}
+                    hits = tuple(hits) + tuple((ent, recs) for ent, recs in extra_hits if ent not in seen_hit_ents)
+                    failures = tuple(failures) + tuple(extra_failures)
                 hits = hits[:12]
                 scope_notes.extend(f"{entity} 的列表读取" + ("被应用明确拒绝" if denied else "未完成")
                                    for entity, denied, _read_failed in failures)
