@@ -27,6 +27,7 @@ starts from those and reads the page and the data again.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import MutableMapping
 from dataclasses import replace
 import hashlib
@@ -186,6 +187,43 @@ _COUNT_OR_ID_COL_RE = re.compile(
 _SQL_FILTER_CLAUSE_RE = re.compile(r"\b(?:WHERE|GROUP\s+BY|HAVING|CASE)\b.*", re.I | re.S)
 _SAFE_SQL_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _AMBIGUITY_ACTION_RE = re.compile(r"^(?:开启|关闭|启用|停用|打开|删除|移除|作废|修改|编辑|更新|查询|查看|新增|创建)$")
+_EXPLICIT_REPEAT_CREATE_RE = re.compile(
+    r"再建|再来|第二条|两条|另建|再新增|再创建|(?<!不)(?<!勿)(?<!别)(?<!要)(?<!须)(?<!用)重复"
+)
+
+
+def _canonical_json_value(value):
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        return {str(k): _canonical_json_value(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_json_value(v) for v in value]
+    return value
+
+
+def _canonical_inputs_sha256(inputs: dict, *, operation: str = "") -> str:
+    norm = _canonical_json_value(inputs)
+    if (
+        operation == "create_record"
+        and isinstance(norm, dict)
+        and isinstance(norm.get("fields"), list)
+        and all(isinstance(item, dict) and "field" in item for item in norm["fields"])
+    ):
+        norm["fields"] = sorted(
+            norm["fields"],
+            key=lambda item: (
+                str(item.get("field") or ""),
+                json.dumps(item, sort_keys=True, ensure_ascii=False),
+            ),
+        )
+    payload = json.dumps(
+        norm,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _is_submit_handoff_label(label: object) -> bool:
@@ -791,6 +829,10 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         self.knowledge.last_writing_get_allowed = False
         context = self.conversation_state.model_context() or {}
         ctx.earlier_requests = tuple(str(turn["user"]) for turn in context.get("prior_turns", ()))
+        self._sync_verified_creates_for_session(
+            self._session_idempotency_key(state),
+            prior_turns=context.get("prior_turns"),
+        )
         prior_draft = preceding_draft_handoff(context.get("prior_turns"))
         intent = classify_write_intent(state.message.text, prior_draft=prior_draft)
         if intent.mode == "save" and not state.approvals.mutations_enabled:
@@ -2050,7 +2092,11 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return ""
 
     def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
-        if getattr(result, "error_code", "") in {"compiled_write_fallback_to_form", "duplicate_sql_query"}:
+        if getattr(result, "error_code", "") in {
+            "compiled_write_fallback_to_form",
+            "duplicate_sql_query",
+            "duplicate_create_already_verified",
+        }:
             return False
         return super()._is_recoverable_st_failure(name, result)
 
@@ -2652,7 +2698,121 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 return amb
         return None
 
+    def _verified_creates_store(self) -> OrderedDict:
+        store = getattr(self, "_verified_creates", None)
+        if not isinstance(store, OrderedDict):
+            store = OrderedDict()
+            self._verified_creates = store
+        return store
+
+    def _session_idempotency_key(self, s) -> str:
+        channel_sid = getattr(getattr(self, "channel", None), "session_id", "")
+        if channel_sid:
+            return str(channel_sid)
+        conv = getattr(self, "conversation_state", None)
+        conv_id = getattr(conv, "conversation_id", "") if conv is not None else ""
+        if conv_id:
+            return str(conv_id)
+        msg = getattr(s, "message", None)
+        sid = getattr(msg, "session_id", "") or getattr(s, "session_id", "")
+        if sid:
+            return str(sid)
+        return str(id(conv if conv is not None else self))
+
+    def _sync_verified_creates_for_session(self, session_key: str, *, prior_turns=None, turn=None) -> None:
+        if prior_turns is None:
+            conv = getattr(self, "conversation_state", None)
+            if conv is None or not hasattr(conv, "model_context"):
+                return
+            ctx_map = conv.model_context() or {}
+            prior_turns = ctx_map.get("prior_turns")
+        if not prior_turns and not (isinstance(turn, MutableMapping) and turn.get("_recorded_verified_create")):
+            self._verified_creates_store().pop(session_key, None)
+
+    def _record_verified_create(self, s, operation: str, inputs: dict, result: LoopToolResult, *, turn=None) -> None:
+        if (
+            not isinstance(inputs, dict)
+            or result.write_outcome is None
+            or result.write_outcome.state != "completed"
+            or result.dispatch != "acknowledged"
+        ):
+            return
+        prop_entity, prop_is_create, _, _ = self._extract_write_operation_shape(operation, inputs)
+        if not prop_is_create:
+            return
+        b_res = getattr(result.write_outcome, "result", None)
+        content = b_res.content if b_res is not None and isinstance(getattr(b_res, "content", None), dict) else {}
+        audit = b_res.audit if b_res is not None and isinstance(getattr(b_res, "audit", None), dict) else {}
+        if content.get("verified") is not True and audit.get("verified") is not True:
+            return
+        record_id = str(content.get("record_id") or content.get("id") or "").strip()
+        if not record_id:
+            for eff in content.get("effects") or ():
+                if isinstance(eff, dict) and eff.get("verified") is True and eff.get("id") not in (None, ""):
+                    record_id = str(eff["id"]).strip()
+                    break
+        sig = (operation, prop_entity, _canonical_inputs_sha256(inputs, operation=operation))
+        session_key = self._session_idempotency_key(s)
+        store = self._verified_creates_store()
+        bucket = store.get(session_key)
+        if not isinstance(bucket, OrderedDict):
+            bucket = OrderedDict()
+        bucket[sig] = record_id
+        bucket.move_to_end(sig)
+        while len(bucket) > 32:
+            bucket.popitem(last=False)
+        store[session_key] = bucket
+        store.move_to_end(session_key)
+        while len(store) > 64:
+            store.popitem(last=False)
+        if isinstance(turn, MutableMapping):
+            turn["_recorded_verified_create"] = True
+
+    def _check_duplicate_verified_create(
+        self,
+        s,
+        operation: str,
+        inputs: dict,
+        *,
+        turn=None,
+    ) -> LoopToolResult | None:
+        if not isinstance(inputs, dict):
+            return None
+        prop_entity, prop_is_create, _, _ = self._extract_write_operation_shape(operation, inputs)
+        if not prop_is_create:
+            return None
+        session_key = self._session_idempotency_key(s)
+        self._sync_verified_creates_for_session(session_key, turn=turn)
+        bucket = self._verified_creates_store().get(session_key)
+        if not isinstance(bucket, OrderedDict):
+            return None
+        sig = (operation, prop_entity, _canonical_inputs_sha256(inputs, operation=operation))
+        if sig not in bucket:
+            return None
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        current_request = str(
+            (ctx.current_request if ctx is not None else "")
+            or getattr(getattr(s, "message", None), "text", "")
+            or ""
+        )
+        if _EXPLICIT_REPEAT_CREATE_RE.search(current_request):
+            return None
+        record_id = str(bucket.get(sig) or "").strip()
+        id_hint = f"（已生成记录 ID={record_id}）" if record_id else ""
+        return LoopToolResult(
+            f"完全相同的新建操作（{operation}，实体 {prop_entity or '-'}）已在本会话先前轮次执行并通过回读核验{id_hint}，"
+            "本次未重复派发；请直接基于已完成状态回复用户，切勿重复创建。"
+            "仅当用户明确要求再新建一条或改建其他模块时，才可重新提案。",
+            kind="write",
+            state="refused",
+            dispatch="not_dispatched",
+            error_code="duplicate_create_already_verified",
+        )
+
     def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
+        dup_create = self._check_duplicate_verified_create(s, operation, inputs, turn=turn)
+        if dup_create is not None:
+            return dup_create
         hub_amb = self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)
         if hub_amb is not None:
             return hub_amb
@@ -2661,6 +2821,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
     @staticmethod
     def _extract_write_operation_shape(operation: str, inputs: dict) -> tuple[str, bool, str, set[str]]:
         from ..writes.write_definitions import RECORD_OPERATIONS
+        from ..writes.write_domain_ops import _OP_ENTITIES
         from ..writes.write_special import STATE_PATHS
 
         prop_entity = ""
@@ -2678,9 +2839,23 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 chg = inputs.get("changes")
                 if isinstance(chg, dict):
                     prop_keys = {k for k, v in chg.items() if v not in (None, "")}
+        elif operation == "crm_follow_up_create":
+            prop_entity = "crm/follow-up-record"
+            prop_is_create = True
+            prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
+        elif operation == "crm_receivable_plan_create":
+            prop_entity, prop_is_create = "crm/receivable-plan", True
+            prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
         elif operation == "oa_announcement_create":
             prop_entity, prop_is_create = "oa/announcement", True
             prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
+        elif operation in _OP_ENTITIES:
+            prop_entity = _OP_ENTITIES[operation]
+            prop_is_create = operation.endswith("_create")
+            if prop_is_create:
+                prop_keys = {k for k, v in inputs.items() if v not in (None, "")}
+            else:
+                prop_target = str(inputs.get("target") or "")
         elif operation in STATE_PATHS:
             prop_entity, prop_is_create = "crm/customer", False
             prop_target = str(inputs.get("target") or "")
@@ -3038,6 +3213,10 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；用户确认后下一轮再提出写入提案。",
                 kind="write", state="needs_input", dispatch="not_dispatched", error_code="dangerous_unconfirmed",
             )
+        orig_inputs = inputs
+        dup_create = self._check_duplicate_verified_create(s, operation, inputs, turn=turn)
+        if dup_create is not None:
+            return dup_create
         amb_result = self._check_hub_write_ambiguity(s, operation, inputs, turn=turn)
         if amb_result is not None:
             return amb_result
@@ -3093,6 +3272,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         error_code="compiled_write_fallback_to_form",
                     )
         result = super()._propose(s, writes, operation, inputs, turn, spec_decorator=spec_decorator)
+        self._record_verified_create(s, operation, orig_inputs, result, turn=turn)
         if (
             compiled_fallback_key is not None
             and result.write_outcome is not None

@@ -1019,6 +1019,141 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         self.assertIs(got_turn, mturn)
         self.assertIs(got_know, know_dummy)
 
+    def test_same_session_verified_create_idempotency(self):
+        from web_operation_agent.execution.harness import ModelTurnState
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+
+        prior_turns_box = {"turns": [{"user": "帮我新建个客户，南星智能科技有限公司，手机13811223344"}]}
+        loop, _procs, s1, _tables, ctx, _ev = _make_loop("这个我不清楚", page_route="/crm/customer")
+        loop.goal_port = NS(data=None)
+        loop.conversation_state = NS(model_context=lambda: {"prior_turns": list(prior_turns_box["turns"])})
+        s1.message = NS(text="这个我不清楚", session_id="sess-A")
+
+        def _ok_create_result(verified: bool, record_id: str = "1003336") -> LoopToolResult:
+            b_res = NS(
+                content={"verified": verified, "record_id": record_id},
+                audit={"verified": verified},
+            )
+            wo = NS(state="completed", asked=True, result=b_res)
+            return LoopToolResult("created", kind="write", state="completed", dispatch="acknowledged", write_outcome=wo)
+
+        inputs_a = {"name": "南星智能科技有限公司", "mobile": "13811223344"}
+        turn_t2 = ModelTurnState()
+        # 1. Pre-record unverified outcome -> MUST NOT block next create
+        loop._record_verified_create(s1, "crm_customer_create", inputs_a, _ok_create_result(False), turn=turn_t2)
+        self.assertIsNone(loop._precheck_propose(s1, None, "crm_customer_create", inputs_a, ModelTurnState()))
+
+        # 2. Verified create recorded -> same session + same operation/entity/inputs (even with whitespace diff) blocks
+        loop._record_verified_create(s1, "crm_customer_create", inputs_a, _ok_create_result(True, "1003336"), turn=turn_t2)
+        turn_t3 = ModelTurnState()
+        inputs_ws = {"mobile": " 13811223344 ", "name": "南星智能科技有限公司"}
+        blocked = loop._precheck_propose(s1, None, "crm_customer_create", inputs_ws, turn_t3)
+        self.assertIsNotNone(blocked)
+        self.assertEqual(blocked.state, "refused")
+        self.assertEqual(blocked.dispatch, "not_dispatched")
+        self.assertEqual(blocked.error_code, "duplicate_create_already_verified")
+        self.assertIn("1003336", blocked.feedback)
+        self.assertFalse(hasattr(s1, "terminal_reason"))
+        self.assertFalse(loop._is_recoverable_st_failure("propose_operation", blocked))
+
+        # 3. Different entity (e.g. erp_customer_create) -> allowed
+        self.assertIsNone(loop._precheck_propose(s1, None, "erp_customer_create", inputs_a, turn_t3))
+
+        # 4. Different inputs (mobile changed) -> allowed
+        self.assertIsNone(
+            loop._precheck_propose(s1, None, "crm_customer_create", {"name": "南星智能科技有限公司", "mobile": "13900000000"}, turn_t3)
+        )
+
+        # 5. Different session_id -> allowed
+        s_other = NS(obs=s1.obs, message=NS(text="这个我不清楚", session_id="sess-B"), ledger=s1.ledger, step=1)
+        self.assertIsNone(loop._precheck_propose(s_other, None, "crm_customer_create", inputs_a, ModelTurnState()))
+
+        # 6. Negated repeat phrase ("不要重复创建") stays blocked; explicit repeat cue allows
+        ctx.current_request = "不要重复创建，请只汇报结果"
+        self.assertIsNotNone(loop._precheck_propose(s1, None, "crm_customer_create", inputs_a, ModelTurnState()))
+        ctx.current_request = "请帮我再建一条南星智能科技有限公司"
+        self.assertIsNone(loop._precheck_propose(s1, None, "crm_customer_create", inputs_a, ModelTurnState()))
+
+        # 7. After conversation_state.clear() (prior_turns empty), session cache is cleared -> allowed
+        ctx.current_request = "这个我不清楚"
+        prior_turns_box["turns"] = []
+        self.assertIsNone(loop._precheck_propose(s1, None, "crm_customer_create", inputs_a, ModelTurnState()))
+
+        # 8. Coverage for non-RECORD_OPERATIONS creates (crm_follow_up_create, crm_receivable_plan_create, domain op)
+        #    plus /index non-collision on crm_follow_up_create, reordered create_record fields, and real channel.session_id
+        loop_hub_fu, _pfu, s_fu, _tfu, _cfu, _efu = _make_loop("给客户 A 登记一条联系记录", page_route="/index")
+        loop_hub_fu.goal_port = NS(data=None)
+        loop_hub_fu._earlier_words = ()
+        self.assertIsNone(
+            loop_hub_fu._precheck_propose(
+                s_fu,
+                None,
+                "crm_follow_up_create",
+                {"entity": "crm/customer", "target": "A", "type": "电话", "content": "回访", "nextTime": "2026-12-01"},
+                ModelTurnState(),
+            )
+        )
+        loop.channel = NS(session_id="chan-99")
+        prior_turns_box["turns"] = [{"user": "写跟进并新建采购订单"}]
+        for op_name, op_inputs, rec_id in (
+            ("crm_follow_up_create", {"entity": "crm/customer", "target": "A", "content": "跟进"}, "8801"),
+            ("crm_receivable_plan_create", {"contract": "HT01", "price": 100}, "8802"),
+            ("erp_purchase_order_create", {"supplier": "S1", "items": [{"product": "P1", "count": 2}]}, "8803"),
+        ):
+            loop._record_verified_create(s1, op_name, op_inputs, _ok_create_result(True, rec_id), turn=ModelTurnState())
+            dup = loop._precheck_propose(s1, None, op_name, op_inputs, ModelTurnState())
+            self.assertIsNotNone(dup, msg=f"Expected duplicate guard on {op_name}")
+            self.assertEqual(dup.error_code, "duplicate_create_already_verified")
+
+        cr_inputs_1 = {
+            "entity": "crm/clue",
+            "fields": [{"field": "name", "value": "线索A"}, {"field": "mobile", "value": "13800001111"}],
+        }
+        cr_inputs_2 = {
+            "entity": "crm/clue",
+            "fields": [{"field": "mobile", "value": "13800001111"}, {"field": "name", "value": "线索A"}],
+        }
+        loop._record_verified_create(s1, "create_record", cr_inputs_1, _ok_create_result(True, "8804"), turn=ModelTurnState())
+        self.assertIsNotNone(loop._precheck_propose(s1, None, "create_record", cr_inputs_2, ModelTurnState()))
+        loop.channel = NS(session_id="chan-100")
+        self.assertIsNone(loop._precheck_propose(s1, None, "create_record", cr_inputs_2, ModelTurnState()))
+
+    def test_call_api_out_of_range_page_no_hint(self):
+        from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
+
+        docs = {"paths": {"/admin-api/erp/stock-record/page": {"get": {"parameters": [], "responses": {}}}}}
+
+        # 1. pageNo=2, pageSize=200, total=181, list=[] -> single-page overflow hint (using real ActorKnowledge._pages)
+        know_over1 = _make_knowledge(docs, lambda *_a, **_kw: None)
+        know_over1._pages = ActorKnowledge._pages.__get__(know_over1, ActorKnowledge)
+        know_over1._read = lambda *_a, **_kw: {"list": [], "total": 181}
+        txt1 = know_over1.call_api("/admin-api/erp/stock-record/page", {"pageNo": 2, "pageSize": 200})
+        self.assertIn(
+            "total=181（符合条件的总数），本次读了 0 行（当前请求的 pageNo=2 超出总页数，有效记录位于第 1 页，如需读取请改传 pageNo=1）",
+            txt1,
+        )
+
+        # 2. Multi-page overflow (pageNo=11, pageSize=20, total=181, list=[]) -> states total pages (10)
+        txt2 = know_over1.call_api("/admin-api/erp/stock-record/page", {"pageNo": 11, "pageSize": 20})
+        self.assertIn(
+            "total=181（符合条件的总数），本次读了 0 行（当前请求的 pageNo=11 超出总页数（共 10 页），如需读取请改传 pageNo=1）",
+            txt2,
+        )
+
+        # 3. Non-empty page -> no overflow hint
+        know_nonempty = _make_knowledge(docs, lambda *_a, **_kw: ({"list": [{"id": 1}], "total": 181}, [{"id": 1}], 181, False, 1))
+        txt3 = know_nonempty.call_api("/admin-api/erp/stock-record/page", {"pageNo": 2, "pageSize": 200})
+        self.assertNotIn("超出总页数", txt3)
+
+        # 4. total=0 -> no overflow hint
+        know_zero = _make_knowledge(docs, lambda *_a, **_kw: ({"list": [], "total": 0}, [], 0, False, 1))
+        txt4 = know_zero.call_api("/admin-api/erp/stock-record/page", {"pageNo": 2, "pageSize": 200})
+        self.assertNotIn("超出总页数", txt4)
+
+        # 5. pageNo=1 -> no overflow hint
+        txt5 = know_over1.call_api("/admin-api/erp/stock-record/page", {"pageNo": 1, "pageSize": 200})
+        self.assertNotIn("超出总页数", txt5)
+
 
 if __name__ == "__main__":
     unittest.main()

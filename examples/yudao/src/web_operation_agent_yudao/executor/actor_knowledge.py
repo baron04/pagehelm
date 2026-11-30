@@ -1187,8 +1187,22 @@ class ActorKnowledge:
                 elif rows is not None:
                     count = (f"total={total}（符合条件的总数）" if type(total) is int and total >= 0
                              else "total=未知")
-                    out.append(f"{count}，本次读了 {len(rows)} 行"
-                               + ("（已读完所有页）" if whole and fields else ""))
+                    line = (
+                        f"{count}，本次读了 {len(rows)} 行"
+                        + ("（已读完所有页）" if whole and fields else "")
+                    )
+                    req_page = params.get("pageNo")
+                    if type(req_page) is int and req_page > 1 and type(total) is int and total > 0 and len(rows) == 0:
+                        req_size = params.get("pageSize")
+                        if type(req_size) is int and req_size > 0:
+                            total_pages = (total + req_size - 1) // req_size
+                            if total_pages <= 1:
+                                line += f"（当前请求的 pageNo={req_page} 超出总页数，有效记录位于第 1 页，如需读取请改传 pageNo=1）"
+                            else:
+                                line += f"（当前请求的 pageNo={req_page} 超出总页数（共 {total_pages} 页），如需读取请改传 pageNo=1）"
+                        else:
+                            line += f"（当前请求的 pageNo={req_page} 超出总页数，如需从头读取请改传 pageNo=1）"
+                    out.append(line)
                     if requests > 1:
                         out.append("本次经多次分页请求读取，应用没有提供同一时点快照；"
                                    "若读取期间有变更，合计、极值和完整名单可能混合不同时点的记录。")
