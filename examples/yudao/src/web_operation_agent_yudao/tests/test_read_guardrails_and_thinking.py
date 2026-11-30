@@ -344,6 +344,44 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
             )
         )
 
+        # Trigger A (sibling_disambiguation) & Trigger B (read_synthesis) + one-shot & write-turn suppression
+        from web_operation_agent.execution.model_loop import _recovery_anchor_text
+
+        self.assertIn("旁路行表", _recovery_anchor_text("sibling_disambiguation"))
+        self.assertIn("多张数据表或复杂查询汇总", _recovery_anchor_text("read_synthesis"))
+
+        # Trivial 1-table small lookup without sibling or SQL never fires A/B
+        loop_triv, _pt, s_triv, tables_triv, _ct, _et = _make_loop("查部门列表", page_route="/system/dept")
+        tables_triv.add(path="system/dept/list", params={}, rows=[{"id": 1}, {"id": 2}], total=2, complete=True)
+        self.assertEqual(loop_triv._selective_thinking_step_reason(s_triv, "查部门列表", {}, taken=3), "")
+
+        # Sibling table with rows when primary table is empty fires sibling_disambiguation once
+        tables_triv.add(path="erp/purchase-in/page", params={}, rows=[], total=0, complete=True, table_name="t2")
+        tables_triv.add(path="erp/stock-record/page", params={}, rows=[{"id": 10}], total=181, complete=False, table_name="t2_sib")
+        turn_st: dict = {}
+        self.assertEqual(
+            loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=2),
+            "sibling_disambiguation",
+        )
+        self.assertTrue(turn_st.get("_st_sib_reviewed"))
+        # Second call with only t2/t2_sib/t1 triggers read_synthesis at taken>=3 once, then returns ''
+        self.assertEqual(
+            loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=3),
+            "",
+        )
+        tables_triv.add(path="erp/stock/page", params={}, rows=[{"id": 1}], total=1, complete=True, table_name="t3")
+        self.assertEqual(
+            loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=3),
+            "read_synthesis",
+        )
+        self.assertTrue(turn_st.get("_st_read_synth_done"))
+        self.assertEqual(loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=4), "")
+        # Suppressed when write phase started
+        self.assertEqual(
+            loop_triv._selective_thinking_step_reason(s_triv, "修改记录", {"_compiled_write_failures": {("create_record", "x"): 1}}, taken=3),
+            "",
+        )
+
         # 2. Divergent score columns fire semantic_column_review identically regardless of WOA_SELECTIVE_THINKING;
         #    when ST is enabled & budget remains, genuine guardrails opt into _st_pre_finish_review.
         rows_diff = [{"id": 1, "scores": 5, "descriptionScores": 2, "no": "P001", "merchantOrderId": "M001"}]

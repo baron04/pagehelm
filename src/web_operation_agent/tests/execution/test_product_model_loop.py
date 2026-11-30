@@ -1784,6 +1784,22 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         self._assert_deepseek_protocol_compliant(self, calls_op[1]["messages"], thinking_enabled=True)
         self.assertEqual([m for m in fx_op._messages if m.get("role") == "user"], [{"role": "user", "content": "check query"}])
 
+        # 5. _selective_thinking_step_reason fires non-error step thinking with ephemeral wire-only anchor
+        replies_sr = [
+            reply(call("probe")),
+            {**reply(call("finish", status="done", answer="ok4")), "reasoning_content": "step2-synth"},
+        ]
+        fx_sr, calls_sr = self._fixture(replies_sr, lambda *_a: LoopToolResult("ok", kind="read", state="completed"))
+        fx_sr._selective_thinking_step_reason = lambda _s, _p, _t, *, taken: "read_synthesis" if taken == 2 else ""
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_sr.run("multi-table read"), "ok4")
+        self.assertEqual(
+            [e[1]["reason"] for e in fx_sr.events if e[0] == "selective_thinking_enabled"],
+            ["read_synthesis"],
+        )
+        self.assertEqual([m for m in fx_sr._messages if m.get("role") == "user"], [{"role": "user", "content": "check query"}])
+        self._assert_deepseek_protocol_compliant(self, calls_sr[1]["messages"], thinking_enabled=True)
+
     def test_non_recoverable_policy_write_and_format_rejections_do_not_trigger_recovery(self):
         import os
 

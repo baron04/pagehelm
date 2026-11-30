@@ -1992,6 +1992,58 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         """Disable blind step-1 thinking before runtime schema/DOM observations arrive."""
         return ""
 
+    def _selective_thinking_step_reason(self, s, prompt: str, turn: dict, *, taken: int) -> str:
+        """Trigger lightweight thinking on high-leverage non-error read decision points."""
+        if (
+            not isinstance(turn, dict)
+            or getattr(s, "write_intent", False)
+            or turn.get("write_proposed")
+            or turn.get("form_field_outcomes")
+            or turn.get("_compiled_write_failures")
+        ):
+            return ""
+        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
+        tt = getattr(ctx, "turn_tables", None) if ctx is not None else None
+        tables = tt[0] if isinstance(tt, tuple) and tt else None
+        table_map = getattr(tables, "tables", None) or {}
+        if not table_map:
+            return ""
+        queries = getattr(tables, "queries", None) or {}
+        queried_receipts = {
+            str(rec)
+            for qinfo in queries.values()
+            for rec in (qinfo.get("sources") or ())
+            if rec
+        }
+        if not turn.get("_st_sib_reviewed"):
+            for tname, info in table_map.items():
+                if "_sib" not in tname:
+                    continue
+                sib_rows = max(int(info.get("total") or 0), int(info.get("row_count") or 0))
+                if sib_rows <= 0 or str(info.get("receipt") or "") in queried_receipts:
+                    continue
+                base_info = table_map.get(tname.removesuffix("_sib")) or {}
+                base_rows = int(base_info.get("row_count") or 0)
+                if base_rows == 0 or sib_rows > base_rows:
+                    turn["_st_sib_reviewed"] = True
+                    return "sibling_disambiguation"
+        if not turn.get("_st_read_synth_done") and taken >= 3:
+            prim_non_empty = [
+                info
+                for name, info in table_map.items()
+                if "_sib" not in name
+                and (int(info.get("row_count") or 0) > 0 or int(info.get("total") or 0) > 0)
+            ]
+            has_large_or_partial_sql = bool(queries) and any(
+                int(info.get("total") or info.get("row_count") or 0) > 10
+                or not bool(info.get("complete", True))
+                for info in prim_non_empty
+            )
+            if len(prim_non_empty) >= 2 or has_large_or_partial_sql:
+                turn["_st_read_synth_done"] = True
+                return "read_synthesis"
+        return ""
+
     def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
         if getattr(result, "error_code", "") == "compiled_write_fallback_to_form":
             return False

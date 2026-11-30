@@ -89,6 +89,16 @@ def _recovery_anchor_text(reason: str) -> str:
             "[系统工具恢复点] 上一步工具调用未成功。请直接根据工具返回的具体报错调整参数或改用其它可行工具，"
             "继续完成用户原始请求；不要降低完成标准，也不要无故改口或重复同一无效调用。"
         )
+    if reason == "sibling_disambiguation":
+        return (
+            "[系统实体核对点] 已发现同账号关联接口返回了有数据的旁路行表（*_sib）。"
+            "请先核对用户请求指向的主实体与统计口径，切勿忽略旁路行表直接按主表 0 条结论交卷。"
+        )
+    if reason == "read_synthesis":
+        return (
+            "[系统读取核对点] 本轮涉及多张数据表或复杂查询汇总。请先对照接口真实字段单位（元/分）、"
+            "状态过滤条件及完整分页结果仔细核验后再汇总交付，切勿漏条件或带入未核对的猜测。"
+        )
     return "[系统继续检查点] 请依据上述已核实的工具回执继续完成用户原始请求。"
 from ..goal.ports import capabilities_of
 from ..goal.data import DataRefused
@@ -334,6 +344,10 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
 
     def _selective_thinking_step1_reason(self, s, prompt: str, turn: dict) -> str:
         """Optional adapter hook returning a step-1 lightweight thinking reason, or ''."""
+        return ""
+
+    def _selective_thinking_step_reason(self, s, prompt: str, turn: dict, *, taken: int) -> str:
+        """Optional adapter hook returning a post-step-1 lightweight thinking reason, or ''."""
         return ""
 
     def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
@@ -2173,6 +2187,8 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                         st_reason = "pre_finish_review"
                     elif step_failed:
                         st_reason = "recovery"
+                    else:
+                        st_reason = str(self._selective_thinking_step_reason(s, prompt, turn, taken=taken) or "")
                     if st_reason:
                         effective_thinking = True
                         call_kwargs["options"] = scenario_options(
