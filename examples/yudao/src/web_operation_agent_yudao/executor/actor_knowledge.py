@@ -172,7 +172,15 @@ def _slim(value, deep: bool = False, *, max_list_items: int = 20):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            if item in (None, "", [], {}) or (isinstance(key, str) and _SENSITIVE_COL_KEY.search(key)):
+            if item in (None, "", [], {}):
+                continue
+            if (
+                isinstance(key, str)
+                and _SENSITIVE_COL_KEY.search(key)
+                and isinstance(item, str)
+                and item != "[redacted]"
+            ):
+                out[key] = "[redacted]"
                 continue
             if isinstance(item, (dict, list)):
                 if deep:

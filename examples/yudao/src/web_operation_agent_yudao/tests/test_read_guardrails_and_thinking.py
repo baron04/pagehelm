@@ -381,12 +381,12 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
             loop_triv._selective_thinking_step_reason(s_triv, "修改记录", {"_compiled_write_failures": {("create_record", "x"): 1}}, taken=3),
             "",
         )
-        from web_operation_agent.business.write_contracts import WriteIntent
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
 
         ctx_w = NS(
             current_request="修改并保存",
             earlier_requests=(),
-            write_intent=WriteIntent(mode="save", source="test"),
+            write_intent=WriteIntent("save", "test"),
             turn_tables=(tables_triv, "2026-11-29", "Asia/Shanghai"),
         )
         loop_w, _pw, s_w, _tw, _cw, _ew = _make_loop("修改并保存", page_route="/crm/customer")
