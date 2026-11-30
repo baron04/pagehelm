@@ -1371,6 +1371,482 @@ class P56T14Wave1Tests(unittest.TestCase):
             )
         )
 
+    def test_wave2d_fix1_noop_update_form_handoff_refused(self):
+        from contextlib import nullcontext
+        from web_operation_agent.execution.model_loop_contracts import LoopToolResult
+        from web_operation_agent.schemas.common import SCHEMA_VERSIONS
+        from web_operation_agent_yudao.executor.slim_loop import YudaoLoopProcedures, YudaoTurnExecutor
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        scope = "dialog_describedby:el-id-w1-014"
+        inst = "dlg-inst-1"
+        form_key = (scope, inst)
+        obs_ver = SCHEMA_VERSIONS["PageObservation"]
+        content_txt = "[Start of page]\n[1]商品编号\n[2]备注\n[3]确 定\n[End of page]"
+
+        def _make_obs(remark_val: str = "标准气动接头 优先发华东仓", code_val: str = "A", epoch: int = 1):
+            els = [
+                ElementRef(
+                    ref="e1",
+                    role="textbox",
+                    name="商品编号",
+                    tag="input",
+                    epoch=epoch,
+                    attrs={
+                        "form_scope": scope,
+                        "form_instance": inst,
+                        "form_lifetime": inst,
+                        "field": "code",
+                        "field_label": "商品编号",
+                        "value": code_val,
+                    },
+                ),
+                ElementRef(
+                    ref="e2",
+                    role="textbox",
+                    name="备注",
+                    tag="textarea",
+                    epoch=epoch,
+                    attrs={
+                        "form_scope": scope,
+                        "form_instance": inst,
+                        "form_lifetime": inst,
+                        "field": "remark",
+                        "field_label": "备注",
+                        "value": remark_val,
+                    },
+                ),
+                ElementRef(
+                    ref="e3",
+                    role="button",
+                    name="确 定",
+                    tag="button",
+                    epoch=epoch,
+                    attrs={
+                        "form_scope": scope,
+                        "form_instance": inst,
+                        "form_lifetime": inst,
+                    },
+                ),
+            ]
+            return PageObservation(
+                schema_version=obs_ver,
+                epoch=epoch,
+                url="http://localhost:40001/wms/md/item",
+                title="商品管理",
+                landmarks=[],
+                elements=els,
+                content=content_txt,
+                page_route="/wms/md/item",
+            )
+
+        def _make_proc_and_session(obs: PageObservation, *, mode: str = "update", changed_keys=(), request: str = "改成标准气动接头 优先发华东仓"):
+            dispatched: list[tuple[str, dict]] = []
+            pturn: dict = {
+                "form_baselines": {form_key: SimpleNamespace(mode=mode)},
+                "draft_form_entries": {("dlg", inst, scope, inst, inst)} if mode == "update" else set(),
+            }
+            if changed_keys:
+                pturn["form_changed_keys"] = set(changed_keys)
+
+            class _Proc(YudaoLoopProcedures):
+                def __init__(self):
+                    self.knowledge = SimpleNamespace(handoffs=(), turn_targets={}, page_path=lambda p: p)
+                    self.goal_port = SimpleNamespace(data=None)
+                    self.application = SimpleNamespace(descriptor=SimpleNamespace(origin="http://localhost:40001"))
+                    self.conventions = ()
+                    self.form_fill = None
+                    self.turn_context = SimpleNamespace(
+                        current_request=request,
+                        earlier_requests=(),
+                        ordinal_binding=None,
+                        write_intent=WriteIntent(mode="save"),
+                        executor_turn=pturn,
+                        turn_tables=None,
+                        explicit_sort=False,
+                        prefix_limit=None,
+                        actor_reads=None,
+                    )
+                    self._publish_step_cb = None
+                    self._check_fired_cb = None
+                    self._check_opening_drops_cb = None
+                    self._check_edit_ambiguity_cb = None
+                    self._last_action_receipt = None
+
+            proc = _Proc()
+            state_box = {"obs": obs}
+
+            def _page_execute(action: str, cmd: dict, navigating: bool = False):
+                _ = navigating
+                dispatched.append((action, dict(cmd)))
+                if action == "fill":
+                    ref = cmd.get("ref")
+                    new_val = cmd.get("value", "")
+                    next_epoch = state_box["obs"].epoch + 1
+                    new_els = [
+                        ElementRef(
+                            ref=e.ref,
+                            role=e.role,
+                            name=e.name,
+                            tag=e.tag,
+                            epoch=next_epoch,
+                            attrs={**e.attrs, "value": new_val} if e.ref == ref else dict(e.attrs),
+                        )
+                        for e in state_box["obs"].elements
+                    ]
+                    state_box["obs"] = PageObservation(
+                        schema_version=obs_ver,
+                        epoch=next_epoch,
+                        url=state_box["obs"].url,
+                        title=state_box["obs"].title,
+                        landmarks=[],
+                        elements=new_els,
+                        content=content_txt,
+                        page_route=state_box["obs"].page_route,
+                    )
+                    fake_s.obs = state_box["obs"]
+                return SimpleNamespace(
+                    state="completed",
+                    dispatch="acknowledged",
+                    error_code="",
+                    receipt=SimpleNamespace(
+                        ok=True,
+                        action=action,
+                        args_echo=cmd,
+                        observation=state_box["obs"],
+                        command_id="cmd-1",
+                        observation_summary=None,
+                        fields=(),
+                    ),
+                )
+
+            fake_s = SimpleNamespace(
+                obs=obs,
+                terminal_reason="",
+                operation=SimpleNamespace(require_live=lambda **_kw: None),
+                measure=lambda _k: nullcontext(),
+                audit=lambda *_a, **_kw: None,
+                progress=lambda *_a, **_kw: None,
+                page=SimpleNamespace(
+                    checkpoint=lambda: None,
+                    execute=_page_execute,
+                    handoff=lambda flds, submit: _page_execute("handoff_form", {"fields": flds, "submit": submit}),
+                    action_observations=lambda: (),
+                ),
+            )
+            return proc, fake_s, pturn, dispatched
+
+        # 1. Update form where target field already matches -> pre-dispatch refusal, zero commands
+        proc1, s1, pturn1, disp1 = _make_proc_and_session(_make_obs("标准气动接头 优先发华东仓"), mode="update")
+        r1 = proc1._fill_fields(
+            s1,
+            [{"label": "备注", "value": "标准气动接头 优先发华东仓"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+            then_highlight="确 定",
+        )
+        self.assertEqual(r1.state, "refused")
+        self.assertEqual(r1.dispatch, "not_dispatched")
+        self.assertEqual(r1.error_code, "noop_form_already_matches")
+        self.assertEqual(disp1, [])
+        self.assertIsNone(proc1.form_fill)
+
+        # 2a. Create form with same pre-set value -> allowed (NOT refused as noop)
+        proc2a, s2a, _pturn2a, disp2a = _make_proc_and_session(_make_obs("标准气动接头 优先发华东仓"), mode="create")
+        r2a = proc2a._fill_fields(
+            s2a,
+            [{"label": "备注", "value": "标准气动接头 优先发华东仓"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+            then_highlight="确 定",
+        )
+        self.assertNotEqual(r2a.error_code, "noop_form_already_matches")
+        self.assertTrue(any(act == "fill" for act, _ in disp2a))
+
+        # 2b. Update form where field actually changed -> allowed
+        proc2b, s2b, pturn2b, disp2b = _make_proc_and_session(_make_obs("旧备注"), mode="update")
+        r2b = proc2b._fill_fields(
+            s2b,
+            [{"label": "备注", "value": "标准气动接头 优先发华东仓"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+            then_highlight="确 定",
+        )
+        self.assertNotEqual(r2b.error_code, "noop_form_already_matches")
+        self.assertIn(form_key, pturn2b.get("form_changed_keys") or set())
+        self.assertTrue(any(act == "fill" for act, _ in disp2b))
+
+        # 3. Two-step update form: prior change on form_changed_keys unlocks later matching field + then_highlight
+        proc3, s3, _pturn3, disp3 = _make_proc_and_session(
+            _make_obs("标准气动接头 优先发华东仓", code_val="B"),
+            mode="update",
+            changed_keys={form_key},
+        )
+        r3 = proc3._fill_fields(
+            s3,
+            [{"label": "备注", "value": "标准气动接头 优先发华东仓"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+            then_highlight="确 定",
+        )
+        self.assertNotEqual(r3.error_code, "noop_form_already_matches")
+        self.assertTrue(any(act in {"fill", "handoff_form"} for act, _ in disp3))
+
+        # 4. Standalone fill_fields (no then_highlight) then standalone highlight on update form -> refused & state cleared
+        proc4, s4, pturn4, disp4 = _make_proc_and_session(_make_obs("标准气动接头 优先发华东仓"), mode="update")
+        r4_fill = proc4._fill_fields(
+            s4,
+            [{"label": "备注", "value": "标准气动接头 优先发华东仓"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+        )
+        self.assertEqual(r4_fill.state, "completed")
+        disp4.clear()
+        r4_hi = proc4._tool(s4, "highlight", {"index": 3}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertEqual(r4_hi.state, "refused")
+        self.assertEqual(r4_hi.dispatch, "not_dispatched")
+        self.assertEqual(r4_hi.error_code, "noop_form_already_matches")
+        self.assertEqual(disp4, [])
+        self.assertIsNone(proc4.form_fill)
+        self.assertEqual(pturn4.get("draft_form_entries"), set())
+
+        # 5. Non-recoverable failure classification in YudaoTurnExecutor
+        ex = object.__new__(YudaoTurnExecutor)
+        self.assertFalse(
+            ex._is_recoverable_st_failure(
+                "fill_fields",
+                LoopToolResult("noop", kind="page", state="refused", error_code="noop_form_already_matches"),
+            )
+        )
+
+        # 6. Pre-populated form_fill + draft_form_entries cleared by all_noop without blocking later genuine edits
+        proc6, s6, pturn6, disp6 = _make_proc_and_session(_make_obs("标准气动接头 优先发华东仓"), mode="update")
+        r6_fill = proc6._fill_fields(
+            s6,
+            [{"label": "备注", "value": "标准气动接头 优先发华东仓"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+        )
+        self.assertEqual(r6_fill.state, "completed")
+        self.assertIsNotNone(proc6.form_fill)
+        self.assertTrue(pturn6["draft_form_entries"])
+        r6_noop = proc6._fill_fields(
+            s6,
+            [{"label": "备注", "value": "标准气动接头 优先发华东仓"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+            then_highlight="确 定",
+        )
+        self.assertEqual(r6_noop.error_code, "noop_form_already_matches")
+        self.assertIsNone(proc6.form_fill)
+        self.assertEqual(pturn6["draft_form_entries"], set())
+        self.assertFalse(pturn6.get("submit_handoff_blocked"))
+
+        # Subsequent genuine edit on the SAME form in the same turn still succeeds
+        r6_real = proc6._fill_fields(
+            s6,
+            [{"label": "备注", "value": "新备注内容"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+            then_highlight="确 定",
+        )
+        self.assertNotEqual(r6_real.error_code, "noop_form_already_matches")
+        self.assertIn(form_key, pturn6.get("form_changed_keys") or set())
+
+        # 7. Direct _default_handoff after unchanged input() clears form_fill + draft_form_entries without setting turn-wide block
+        proc7, s7, pturn7, _disp7 = _make_proc_and_session(_make_obs("标准气动接头 优先发华东仓"), mode="update")
+        r7_in = proc7._tool(s7, "input", {"index": 2, "text": "标准气动接头 优先发华东仓"}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertEqual(r7_in.state, "completed")
+        proc7.form_fill = {"before": s7.obs, "expected": [(field_identity(s7.obs.elements[1]), "标准气动接头 优先发华东仓")]}
+        ex_dh = object.__new__(YudaoTurnExecutor)
+        ex_dh.procedures = proc7
+        ex_dh._form_key = lambda el: (el.attrs.get("form_scope"), el.attrs.get("form_lifetime") or el.attrs.get("form_instance"))
+        ex_dh._ordinal_wrong_row_target = lambda _t: None
+        s7.ledger = SimpleNamespace(append=lambda *_a, **_kw: None)
+        self.assertEqual(ex_dh._default_handoff(s7, pturn7), "")
+        self.assertIsNone(proc7.form_fill)
+        self.assertEqual(pturn7["draft_form_entries"], set())
+        self.assertFalse(pturn7.get("submit_handoff_blocked"))
+
+        # 7b. Opening dialog inst_2 (create) reusing the SAME form_scope after unchanged inst_1 (update) must NOT be wiped
+        inst2 = "dlg-inst-2"
+        form_key2 = (scope, inst2)
+        obs7b = PageObservation(
+            schema_version=obs_ver,
+            epoch=1,
+            url="http://localhost:40001/wms/md/item",
+            title="商品管理",
+            landmarks=[],
+            elements=[
+                ElementRef(
+                    ref="e2",
+                    role="textbox",
+                    name="备注",
+                    tag="textarea",
+                    epoch=1,
+                    attrs={
+                        "form_scope": scope,
+                        "form_instance": inst2,
+                        "form_lifetime": inst2,
+                        "field": "remark",
+                        "field_label": "备注",
+                        "value": "新建值",
+                    },
+                )
+            ],
+            content="[Start of page]\n[2]备注\n[End of page]",
+            page_route="/wms/md/item",
+        )
+        proc7b, s7b, pturn7b, _disp7b = _make_proc_and_session(obs7b, mode="create")
+        pturn7b["form_baselines"][form_key] = SimpleNamespace(mode="update")
+        pturn7b["form_baselines"][form_key2] = SimpleNamespace(mode="create")
+        pturn7b["draft_form_entries"] = {("url", "/wms/md/item", scope, "lifetime", inst2)}
+        proc7b.form_fill = {"before": obs7b, "expected": [(field_identity(obs7b.elements[0]), "新建值")]}
+        ex_dh.procedures = proc7b
+        self.assertFalse(ex_dh._prune_noop_update_form_state(s7b, pturn7b))
+        self.assertIsNotNone(proc7b.form_fill)
+        self.assertEqual(len(pturn7b["draft_form_entries"]), 1)
+
+        # 8. Standalone click mutation on update form (switch or picker_confirm) marks form_changed_keys -> highlight allowed
+        obs8_els = list(_make_obs("标准气动接头 优先发华东仓").elements) + [
+            ElementRef(
+                ref="e4",
+                role="switch",
+                name="启用",
+                tag="button",
+                epoch=1,
+                attrs={"form_scope": scope, "form_instance": inst, "form_lifetime": inst, "aria-checked": "true"},
+            ),
+            ElementRef(
+                ref="e5",
+                role="button",
+                name="确 认",
+                tag="button",
+                epoch=1,
+                attrs={"form_scope": "dialog_describedby:picker-sub", "form_instance": "p1", "picker_confirm": "true"},
+            ),
+        ]
+        obs8 = PageObservation(
+            schema_version=obs_ver,
+            epoch=1,
+            url="http://localhost:40001/wms/md/item",
+            title="商品管理",
+            landmarks=[],
+            elements=obs8_els,
+            content="[Start of page]\n[1]商品编号\n[2]备注\n[3]确 定\n[4]启用\n[5]确 认\n[End of page]",
+            page_route="/wms/md/item",
+        )
+        proc8, s8, pturn8, disp8 = _make_proc_and_session(obs8, mode="update")
+        r8_sw = proc8._tool(s8, "click", {"index": 4}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertEqual(r8_sw.state, "completed")
+        self.assertIn(form_key, pturn8.get("form_changed_keys") or set())
+        r8_hi = proc8._tool(s8, "highlight", {"index": 3}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertNotEqual(r8_hi.error_code, "noop_form_already_matches")
+
+        proc8b, s8b, pturn8b, _disp8b = _make_proc_and_session(obs8, mode="update")
+        r8_pk = proc8b._tool(s8b, "click", {"index": 5}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertEqual(r8_pk.state, "completed")
+        self.assertIn(form_key, pturn8b.get("form_changed_keys") or set())
+
+        # 9. Combobox _choice_label & dialog switch already-matching no-op in pre-check
+        obs9_els = [
+            ElementRef(
+                ref="e1",
+                role="combobox",
+                name="状态",
+                tag="div",
+                epoch=1,
+                attrs={"form_scope": scope, "form_instance": inst, "form_lifetime": inst, "field": "status", "field_label": "状态", "selected_option": "开启"},
+            ),
+            ElementRef(
+                ref="e2",
+                role="switch",
+                name="默认",
+                tag="button",
+                epoch=1,
+                attrs={"form_scope": scope, "form_instance": inst, "form_lifetime": inst, "field": "defaultStatus", "field_label": "默认", "aria-checked": "true"},
+            ),
+            ElementRef(
+                ref="e3",
+                role="button",
+                name="确 定",
+                tag="button",
+                epoch=1,
+                attrs={"form_scope": scope, "form_instance": inst, "form_lifetime": inst},
+            ),
+        ]
+        obs9 = PageObservation(
+            schema_version=obs_ver,
+            epoch=1,
+            url="http://localhost:40001/wms/md/item",
+            title="商品管理",
+            landmarks=[],
+            elements=obs9_els,
+            content="[Start of page]\n[1]状态\n[2]默认\n[3]确 定\n[End of page]",
+            page_route="/wms/md/item",
+        )
+        proc9, s9, _pturn9, disp9 = _make_proc_and_session(obs9, mode="update")
+        proc9.goal_port = SimpleNamespace(
+            data=SimpleNamespace(choice_label=lambda _u, _f, val: "开启" if val == "0" else val)
+        )
+        r9 = proc9._fill_fields(
+            s9,
+            [{"label": "状态", "value": "0"}, {"label": "默认", "value": "开启"}],
+            "",
+            {"reads": [], "marked": "", "trace": [], "touched": []},
+            then_highlight="确 定",
+        )
+        self.assertEqual(r9.error_code, "noop_form_already_matches")
+        self.assertEqual(disp9, [])
+
+    def test_wave2d_fix2_non_convention_hub_homonym_banner_and_option_ranking(self):
+        from web_operation_agent_yudao.executor.page_module_context import prioritize_find_record_hits
+
+        hub_obs = SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=())
+        hits = [
+            ("crm/customer", (("998327", "杭州知澄锦程工业技术有限公司", "/crm/customer/detail/998327"),)),
+            ("erp/customer", (("998191", "杭州知澄锦程工业技术有限公司", ""),)),
+            ("mes/md-client", (("115", "杭州知澄锦程工业技术有限公司", ""),)),
+            ("crm/clue", (("117", "杭州知澄锦程工业技术有限公司", "/crm/clue/detail/117"),)),
+            ("erp/supplier", (("998163", "杭州知澄锦程工业技术有限公司", ""),)),
+            ("mes/md-vendor", (("115", "杭州知澄锦程工业技术有限公司", ""),)),
+        ]
+        labels = {
+            "crm/customer": "CRM 客户",
+            "erp/customer": "ERP 客户",
+            "mes/md-client": "MES 客户",
+            "crm/clue": "线索",
+            "erp/supplier": "ERP 供应商",
+            "mes/md-vendor": "MES 供应商",
+        }
+        # 1. Bare company name (non-convention word): banner drops default-convention shortcut; ERP 供应商 enters top 4
+        _ord1, prim1, banner1, opts1 = prioritize_find_record_hits(
+            hits,
+            name="杭州知澄锦程工业技术有限公司",
+            obs_or_route=hub_obs,
+            prompt="先帮我看看杭州知澄锦程工业技术有限公司现在的联系人和电话是谁",
+            labels=labels,
+        )
+        self.assertEqual(prim1, [])
+        self.assertIn("跨模块同名提示", banner1)
+        self.assertIn("非默认约定词", banner1)
+        self.assertNotIn("组织默认约定", banner1)
+        self.assertEqual(len(opts1), 4)
+        opt_labels1 = [o["label"] for o in opts1]
+        self.assertTrue(any("ERP 供应商" in lbl for lbl in opt_labels1))
+        self.assertFalse(any("线索" in lbl for lbl in opt_labels1))
+
+        # 2. Explicit convention word ("客户"): preserves convention wording in banner
+        _ord2, _prim2, banner2, opts2 = prioritize_find_record_hits(
+            hits,
+            name="杭州知澄锦程工业技术有限公司",
+            obs_or_route=hub_obs,
+            prompt="先帮我看看杭州知澄锦程工业技术有限公司这个客户的联系人",
+            labels=labels,
+        )
+        self.assertIn("组织默认约定", banner2)
+        self.assertEqual(len(opts2), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

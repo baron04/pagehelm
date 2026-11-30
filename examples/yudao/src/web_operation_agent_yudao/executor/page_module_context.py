@@ -427,6 +427,34 @@ def dedup_record_hits(hits: tuple | list) -> list[tuple[str, tuple]]:
     return [(slug, tuple(merged[slug])) for slug in order if merged[slug]]
 
 
+def _rank_hub_exact_hits(exact_hits: list[tuple[str, str, str, str]]) -> list[tuple[str, str, str, str]]:
+    """Order multi-family exact hits round-robin so top-4 hub options preserve role diversity."""
+    family_buckets: dict[str, list[tuple[str, str, str, str]]] = {}
+    other: list[tuple[str, str, str, str]] = []
+    for item in exact_hits:
+        fam = _ENTITY_TO_FAMILY.get(item[1])
+        if fam is None:
+            other.append(item)
+        else:
+            family_buckets.setdefault(fam[0], []).append(item)
+    if len(family_buckets) <= 1 and not other:
+        return exact_hits
+    ranked: list[tuple[str, str, str, str]] = []
+    buckets = list(family_buckets.values())
+    idx = 0
+    while True:
+        progressed = False
+        for bucket in buckets:
+            if idx < len(bucket):
+                ranked.append(bucket[idx])
+                progressed = True
+        if not progressed:
+            break
+        idx += 1
+    ranked.extend(other)
+    return ranked
+
+
 def prioritize_find_record_hits(
     hits: tuple | list,
     *,
@@ -508,18 +536,29 @@ def prioritize_find_record_hits(
         return in_ent + out_ent, in_ent, banner, []
 
     # Check if all matched entities belong to cross-module homonym families (or distinct modules)
+    ranked_hits = _rank_hub_exact_hits(exact_hits)
     options: list[dict[str, str]] = []
-    for idx, (mod, ent, rid, disp_str) in enumerate(exact_hits[:4], start=1):
+    for idx, (mod, ent, rid, disp_str) in enumerate(ranked_hits[:4], start=1):
         mod_lbl = MODULE_LABELS.get(mod, mod)
         ent_lbl = labels_map.get(ent, ent)
         opt_label = f"{mod_lbl} · {ent_lbl}（编号 {rid}）"[:80]
         opt_prompt = f"选择{mod_lbl}下的{ent_lbl}「{disp_str}」（{ent}，编号 {rid}）"[:280]
         options.append({"id": f"mod_{idx}", "label": opt_label, "prompt": opt_prompt})
-    banner = (
-        f"【跨模块同名提示：当前在应用首页，“{name}”在 {len(exact_hits)} 个不同模块实体均存在同名记录。"
-        "若是按组织默认约定做只读汇总可按约定说明；若需打开单条详情或执行修改/状态变更且用户未指明模块，"
-        "请勿静默代选，调用 finish(status='need_input', options=[...]) 让用户点选目标模块】"
-    )
+    masked_prompt = mask_literal_payloads(prompt)
+    has_convention_term = any(term in masked_prompt for term, _ent in _CONVENTION_HUB_DEFAULTS)
+    if has_convention_term:
+        banner = (
+            f"【跨模块同名提示：当前在应用首页，“{name}”在 {len(exact_hits)} 个不同模块实体均存在同名记录。"
+            "若是按组织默认约定做只读汇总可按约定说明；若需打开单条详情或执行修改/状态变更且用户未指明模块，"
+            "请勿静默代选，调用 finish(status='need_input', options=[...]) 让用户点选目标模块】"
+        )
+    else:
+        banner = (
+            f"【跨模块同名提示：当前在应用首页，“{name}”在 {len(exact_hits)} 个不同模块实体均存在同名记录，"
+            "且用户原话未指明业务模块或对象角色（非默认约定词）。不得只按单个模块静默作答或代选："
+            "若是只读查询，请一并核对并分模块汇总各同名记录的对应信息（或调用 finish(status='need_input', options=[...]) 让用户点选目标模块）；"
+            "若需打开单条详情或执行修改/状态变更，必须先调用 finish(status='need_input', options=[...]) 让用户点选目标模块】"
+        )
     return deduped, [], banner, options
 
 

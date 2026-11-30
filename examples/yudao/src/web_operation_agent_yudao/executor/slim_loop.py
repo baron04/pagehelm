@@ -1243,12 +1243,52 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 return (bound_id, actual_id)
         return None
 
+    def _prune_noop_update_form_state(self, _s, turn: dict | None) -> bool:
+        """Clear pending draft handoff state for exact no-op `update` `(scope, instance)` forms."""
+        if not isinstance(turn, dict):
+            return False
+        baselines = turn.get("form_baselines") or {}
+        changed = turn.get("form_changed_keys") or ()
+        noop_keys = {
+            k for k, loaded in baselines.items()
+            if isinstance(k, tuple) and getattr(loaded, "mode", None) == "update" and k not in changed
+        }
+        if not noop_keys:
+            return False
+        pruned = False
+        procs = getattr(self, "procedures", None)
+        fill = getattr(procs, "form_fill", None) if procs is not None else None
+        if isinstance(fill, dict) and fill.get("expected"):
+            expected_pairs = {(identity[0], identity[1]) for identity, _v in fill["expected"]}
+            fill_keys = {
+                fk for el in getattr(fill.get("before"), "elements", ())
+                if (fk := self._form_key(el)) is not None
+                and (el.attrs.get("form_scope"), el.attrs.get("form_instance")) in expected_pairs
+            }
+            if not fill_keys:
+                fill_keys = expected_pairs
+            if fill_keys & noop_keys:
+                procs.form_fill = None
+                pruned = True
+        entries = turn.get("draft_form_entries")
+        if isinstance(entries, set):
+            kept = {
+                b for b in entries
+                if not (isinstance(b, tuple) and len(b) >= 5 and (b[2], b[4]) in noop_keys)
+            }
+            if len(kept) != len(entries):
+                turn["draft_form_entries"] = kept
+                pruned = True
+        return pruned
+
     def _default_handoff(self, s, turn) -> str:
         """A filled business form that nothing submitted gets its submit control marked by the program."""
         mismatch = self._ordinal_wrong_row_target(turn)
         if mismatch is not None:
             turn["wrong_row_handoff_reason"] = mismatch
             s.ledger.append("wrong_row_handoff_blocked", bound_id=mismatch[0], actual_id=mismatch[1])
+            return ""
+        if self._prune_noop_update_form_state(s, turn):
             return ""
         fill = getattr(getattr(self, "procedures", None), "form_fill", None)
         if not fill or s.obs is None or turn.get("submit_handoff_blocked"):
@@ -1602,6 +1642,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             turn["handoff_facts"] = handoff_facts
             setattr(s, "handoff_facts", handoff_facts)
             setattr(s, "handoff_payload", handoff_facts)
+        if args.get("status") == "done":
+            self._prune_noop_update_form_state(s, turn)
         if (args.get("status") == "done"
                 and getattr(getattr(self, "procedures", None), "form_fill", None)
                 and not turn.get("submit_started")
@@ -1742,6 +1784,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 f"当前表单或交接目标对应记录 #{mismatch[1]} 与用户指定序号绑定的目标记录 #{mismatch[0]} 不一致，"
                 "禁止交付或标出提交按钮；请返回列表核对并重新操作正确的目标记录。",
             )
+        if args.get("status") == "done":
+            self._prune_noop_update_form_state(s, turn)
         entered = turn.get("draft_form_entries")
         if entered and turn.get("unrestorable_forms"):
             entered = {binding for binding in entered
@@ -2159,6 +2203,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             "duplicate_sql_query",
             "duplicate_create_already_verified",
             "duplicate_create_same_name_in_session",
+            "noop_form_already_matches",
             "unresolved_module_ambiguity",
             "wrong_module_for_cue",
         }:

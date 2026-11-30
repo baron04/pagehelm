@@ -27,6 +27,7 @@ from web_operation_agent.execution.draft_handoff import (
     handoff_draft,
     opening_changes_refusal,
     unrestorable_form,
+    value_matches,
 )
 from web_operation_agent.execution.model_loop_contracts import AnswerTarget, LoopToolResult
 from web_operation_agent.execution.read_summary import SummaryRefused
@@ -108,6 +109,50 @@ def _kind_grounded_in_requests(kind: str, current_request: str, earlier_requests
         return True
     tokens = re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9]{2,}", clean_kind.casefold())
     return any(tok in combined_cf for tok in tokens)
+
+
+def _form_baseline_key(element) -> tuple[str, str] | None:
+    """Return the `(form_scope, form_lifetime_or_instance)` baseline key for a form element."""
+    if element is None:
+        return None
+    attrs = getattr(element, "attrs", None) or {}
+    scope = attrs.get("form_scope")
+    instance = attrs.get("form_lifetime") or attrs.get("form_instance")
+    return (str(scope), str(instance)) if scope and instance else None
+
+
+def _is_noop_update_form(policy_turn: dict | None, element) -> bool:
+    """Return True when `element` belongs to an `update` form with zero actual changes yet."""
+    if not isinstance(policy_turn, dict):
+        return False
+    key = _form_baseline_key(element)
+    if key is None:
+        return False
+    loaded = (policy_turn.get("form_baselines") or {}).get(key)
+    if getattr(loaded, "mode", None) != "update":
+        return False
+    return key not in (policy_turn.get("form_changed_keys") or ())
+
+
+def _scope_control_snapshot(obs, scope: str) -> tuple[tuple[str, ...], ...]:
+    """Return a normalized snapshot of non-button controls in `scope` to detect click mutations."""
+    items: list[tuple[str, ...]] = []
+    for e in getattr(obs, "elements", ()) or ():
+        attrs = getattr(e, "attrs", None) or {}
+        if attrs.get("form_scope") != scope or e.role == "button":
+            continue
+        items.append((
+            str(e.role or ""),
+            str(attrs.get("field") or ""),
+            str(attrs.get("field_label") or ""),
+            str(attrs.get("title") or ""),
+            str(attrs.get("value") or ""),
+            str(attrs.get("selected_option") or ""),
+            str(attrs.get("selected_options") or ""),
+            str(attrs.get("aria-checked") or ""),
+        ))
+    items.sort()
+    return tuple(items)
 
 
 def _norm_api_path(raw: object) -> str:
@@ -542,6 +587,26 @@ class YudaoProceduresBase:
         self._check_opening_drops_cb = check_opening_drops
         self._check_edit_ambiguity_cb = check_edit_ambiguity
         self._last_action_receipt = None
+
+    def _clear_noop_form_state(self, policy_turn: dict | None, element) -> None:
+        """Clear pending draft handoff markers for a no-op update form so finish() will not demand handoff."""
+        self.form_fill = None
+        if not isinstance(policy_turn, dict):
+            return
+        fk = _form_baseline_key(element)
+        scope = str((getattr(element, "attrs", None) or {}).get("form_scope") or "")
+        entries = policy_turn.get("draft_form_entries")
+        if isinstance(entries, set):
+            if fk is not None:
+                policy_turn["draft_form_entries"] = {
+                    b for b in entries
+                    if not (isinstance(b, tuple) and len(b) >= 5 and (b[2], b[4]) == fk)
+                }
+            elif scope:
+                policy_turn["draft_form_entries"] = {
+                    b for b in entries
+                    if not (isinstance(b, tuple) and len(b) >= 3 and b[2] == scope)
+                }
 
     def _pre_handoff_refusal(self, s, policy_turn, element, *, request_text: str = "") -> LoopToolResult | None:
         if policy_turn is None or element is None:
@@ -1177,6 +1242,11 @@ class YudaoProceduresBase:
                     and not self._detail_handoff_target(s, ctx.current_request)):
                 review_completion = True
             tree_query = element.role == "treeitem" and element.attrs.get("page_control") == "query"
+            before_click_snaps = {}
+            if policy_turn is not None and not tree_query:
+                for bk, loaded in (policy_turn.get("form_baselines") or {}).items():
+                    if isinstance(bk, tuple) and getattr(loaded, "mode", None) == "update":
+                        before_click_snaps[bk] = _scope_control_snapshot(s.obs, bk[0])
             failed = self._act(s, "click", {"ref": element.ref}, complete_query=tree_query)
             if tree_query and failed is not None and failed.state == "completed":
                 return failed
@@ -1184,6 +1254,21 @@ class YudaoProceduresBase:
             if not failed:
                 if not _is_settled_action_receipt("click", click_receipt):
                     self._settled(s)
+                if policy_turn is not None and not tree_query:
+                    changed_keys = policy_turn.setdefault("form_changed_keys", set())
+                    el_attrs = getattr(element, "attrs", None) or {}
+                    if el_attrs.get("picker_confirm") == "true":
+                        changed_keys.update(before_click_snaps)
+                    elif (
+                        _business_scope(el_attrs.get("form_scope"))
+                        and el_attrs.get("page_control") != "query"
+                        and element.role in {"switch", "checkbox", "radio", "radiogroup"}
+                    ):
+                        if (fk := _form_baseline_key(element)) is not None:
+                            changed_keys.add(fk)
+                    for bk, prev_snap in before_click_snaps.items():
+                        if _scope_control_snapshot(s.obs, bk[0]) != prev_snap:
+                            changed_keys.add(bk)
             text = ("已点开下拉。要选其中一项，用 select(index, option) 按选项文字选："
                     "展开的列表只显示了一部分，在里面点容易点错。") if _control_kind(element) == "〔下拉〕" else "已点击。"
             if not failed:
@@ -1232,11 +1317,15 @@ class YudaoProceduresBase:
                 if element.attrs.get("selected_option") is not None
                 else element.attrs.get("value") or ""
             )
+            field_changed = not value_matches(element, value)
             failed = (self._act(s, "fill", command) if name == "input"
                       else self._select(s, element, value))
             act_receipt = getattr(self, "_last_action_receipt", None)
             if not failed:
                 turn["touched"].append((label, value))
+                if field_changed and policy_turn is not None:
+                    if (fk := _form_baseline_key(element)) is not None:
+                        policy_turn.setdefault("form_changed_keys", set()).add(fk)
                 if policy_turn is not None:
                     _merge_field_outcomes(
                         policy_turn,
@@ -1284,6 +1373,16 @@ class YudaoProceduresBase:
                 guard_refusal = self._pre_handoff_refusal(s, policy_turn, element, request_text=ctx.current_request)
                 if guard_refusal is not None:
                     return guard_refusal
+                if element.attrs.get("picker_confirm") != "true" and _is_noop_update_form(policy_turn, element):
+                    self._clear_noop_form_state(policy_turn, element)
+                    return LoopToolResult(
+                        "编辑表单中未发生任何实际字段改动，无需重复提交（未标出提交按钮）。"
+                        "请直接告知用户当前记录已处于目标状态，勿重复保存。",
+                        kind="page",
+                        state="refused",
+                        dispatch="not_dispatched",
+                        error_code="noop_form_already_matches",
+                    )
                 form_fill = getattr(self, "form_fill", None)
                 expected_fill = form_fill.get("expected") if isinstance(form_fill, dict) else None
                 if (expected_fill
@@ -1429,12 +1528,19 @@ class YudaoProceduresBase:
                     "这些表单字段没有得到用户请求支持，整批未填写：" + "、".join(unrequested)
                     + "。只填写用户明确指定的字段和值；需要复制其它字段时请先询问用户。",
                     kind="page", state="refused", error_code="unrequested_draft_field")
+        batch_added_lines = bool(add_lines)
         if add_lines:
             failed = add_draft_lines(s, add_lines["button"], add_lines["count"])
             if failed:
                 return failed
+            if policy_turn is not None:
+                changed_keys = policy_turn.setdefault("form_changed_keys", set())
+                for obs_el in getattr(s.obs, "elements", ()):
+                    if _business_scope(obs_el.attrs.get("form_scope")) and (fk := _form_baseline_key(obs_el)) is not None:
+                        changed_keys.add(fk)
         before, expected, switch_touched, switch_scope = s.obs, [], False, ""
         said, incomplete, failure = [], False, None
+        any_form_dispatched = False
         paging_commands, paging_targets = [], []
         batch_applied, batch_rejected, batch_previous, batch_restricted = {}, {}, {}, []
         expanded_filters = False
@@ -1508,6 +1614,80 @@ class YudaoProceduresBase:
                     if master_only:
                         matches = master_only
             return vis_shown, matches
+
+        if (
+            form_batch
+            and then_highlight
+            and not then_click
+            and not query_only
+            and not batch_added_lines
+            and policy_turn is not None
+            and locate is None
+        ):
+            all_noop = True
+            shared_fk = None
+            first_pre_el = None
+            for item in fields:
+                lbl = str(item.get("label", "")).strip().rstrip(":：").strip()
+                val = str(item.get("value", ""))
+                if not lbl or lbl in _PAGING:
+                    all_noop = False
+                    break
+                _, pre_found = _visible_named(lbl)
+                if len(pre_found) != 1:
+                    all_noop = False
+                    break
+                pre_el = pre_found[0]
+                if first_pre_el is None:
+                    first_pre_el = pre_el
+                if _is_restricted_control(pre_el) or (
+                    _control_kind(pre_el) == "〔日期〕"
+                    and (_date_pair(pre_el, s.obs.elements) or re.search(r"[~～至到]", val))
+                ):
+                    all_noop = False
+                    break
+                fk = _form_baseline_key(pre_el)
+                if fk is None or (shared_fk is not None and fk != shared_fk) or not _is_noop_update_form(policy_turn, pre_el):
+                    all_noop = False
+                    break
+                shared_fk = fk
+                pre_text = _native_input_text(pre_el, val)
+                pre_kind = _control_kind(pre_el)
+                if (
+                    pre_el.role == "switch"
+                    and str(pre_el.attrs.get("form_scope", "")).startswith("dialog")
+                    and not (pre_el.attrs.get("row_id") or pre_el.attrs.get("record_id") or pre_el.attrs.get("record_table"))
+                ):
+                    norm_sw = pre_text.strip().casefold()
+                    if norm_sw in {"true", "1", "on", "yes", "是", "开", "开启", "启用", "打开", "勾选"}:
+                        desired_sw = True
+                    elif norm_sw in {"false", "0", "off", "no", "否", "关", "关闭", "停用", "取消"}:
+                        desired_sw = False
+                    else:
+                        all_noop = False
+                        break
+                    cur_sw = (pre_el.attrs.get("aria-checked") or pre_el.attrs.get("value") or "").strip().lower() == "true"
+                    if desired_sw != cur_sw:
+                        all_noop = False
+                        break
+                elif pre_kind in ("〔下拉〕", "〔单选〕") and val.strip():
+                    wanted_val = self._choice_label(s, pre_el, pre_text)
+                    if not value_matches(pre_el, wanted_val):
+                        all_noop = False
+                        break
+                elif not value_matches(pre_el, pre_text):
+                    all_noop = False
+                    break
+            if all_noop and shared_fk is not None:
+                self._clear_noop_form_state(policy_turn, first_pre_el)
+                return LoopToolResult(
+                    "编辑表单中本次要求的字段在打开时就已经是目标值，没有任何实际改动，无需重复填写或提交（未标出提交按钮）。"
+                    "请直接告知用户当前记录已处于目标状态，勿重复保存。",
+                    kind="page",
+                    state="refused",
+                    dispatch="not_dispatched",
+                    error_code="noop_form_already_matches",
+                )
 
         for field_idx, item in enumerate(fields):
             label, value = str(item.get("label", "")).strip().rstrip(":：").strip(), str(item.get("value", ""))
@@ -1622,6 +1802,9 @@ class YudaoProceduresBase:
                         if failed or s.terminal_reason:
                             break
                         dispatched_any = True
+                        if policy_turn is not None:
+                            if (fk := _form_baseline_key(element)) is not None:
+                                policy_turn.setdefault("form_changed_keys", set()).add(fk)
                     else:
                         already_matched_switch = True
                     switch_touched = True
@@ -1633,15 +1816,20 @@ class YudaoProceduresBase:
                     text = self._choice_label(s, element, text)
                     if _unavailable_already_matches(element, text):
                         continue
+                    step_changed = not value_matches(element, text)
                     failed = (choose or self._select)(s, element, text)
                 else:
                     if _unavailable_already_matches(element, text):
                         continue
+                    step_changed = not value_matches(element, text)
                     commit = False if (pair and at == 0) else _commits(element, s.obs.elements)
                     failed = self._act(s, "fill", {"ref": element.ref, "value": text, "commit": commit})
                 if failed or s.terminal_reason:
                     break
                 dispatched_any = True
+                if step_changed and policy_turn is not None:
+                    if (fk := _form_baseline_key(element)) is not None:
+                        policy_turn.setdefault("form_changed_keys", set()).add(fk)
                 if not pair:
                     expected.append((field_identity(element), text))
                 if pair and at == 0:
@@ -1679,11 +1867,13 @@ class YudaoProceduresBase:
                                 terminal_answer=detail if failed.terminal_answer else "") if failed else LoopToolResult(
                     detail, kind="page", state="unverified", dispatch="uncertain", error_code="interrupted"))
             if failed:
+                any_form_dispatched = any_form_dispatched or dispatched_any
                 incomplete = True
                 failure = failure or failed
                 batch_rejected[label] = failed.error_code or "rejected"
                 said.append(f"{label}：{failed.feedback}")
             else:
+                any_form_dispatched = any_form_dispatched or dispatched_any
                 if not dispatched_any:
                     batch_applied[label] = value
                     said.append(
@@ -1761,6 +1951,17 @@ class YudaoProceduresBase:
             guard_refusal = self._pre_handoff_refusal(s, policy_turn, drop_anchor, request_text=ctx.current_request)
             if guard_refusal is not None:
                 return replace(guard_refusal, feedback=text + guard_refusal.feedback)
+            if _is_noop_update_form(policy_turn, drop_anchor):
+                self._clear_noop_form_state(policy_turn, drop_anchor)
+                return LoopToolResult(
+                    text
+                    + "编辑表单中本次要求的字段在打开时就已经是目标值，没有任何实际改动，无需重复提交（未标出提交按钮）。"
+                    + "请直接告知用户当前记录已处于目标状态，勿重复保存。",
+                    kind="page",
+                    state="refused",
+                    dispatch="acknowledged" if any_form_dispatched else "not_dispatched",
+                    error_code="noop_form_already_matches",
+                )
             if not expected and switch_touched:
                 if len(submit_candidates) != 1:
                     return LoopToolResult(text + f"未找到唯一的“{then_highlight}”按钮，尚未交接；请核对当前表单。",
