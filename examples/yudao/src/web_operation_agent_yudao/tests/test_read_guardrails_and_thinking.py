@@ -344,41 +344,44 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
             )
         )
 
-        # Trigger A (sibling_disambiguation) & Trigger B (read_synthesis) + one-shot & write-turn suppression
+        # Trigger A (sibling_disambiguation) fires on live ModelTurnState(); Trigger B (read_synthesis) is removed
+        from web_operation_agent.execution.harness import ModelTurnState
         from web_operation_agent.execution.model_loop import _recovery_anchor_text
 
         self.assertIn("旁路行表", _recovery_anchor_text("sibling_disambiguation"))
-        self.assertIn("多张数据表或复杂查询汇总", _recovery_anchor_text("read_synthesis"))
 
-        # Trivial 1-table small lookup without sibling or SQL never fires A/B
+        # Trivial 1-table small lookup without sibling never fires
         loop_triv, _pt, s_triv, tables_triv, _ct, _et = _make_loop("查部门列表", page_route="/system/dept")
         tables_triv.add(path="system/dept/list", params={}, rows=[{"id": 1}, {"id": 2}], total=2, complete=True)
-        self.assertEqual(loop_triv._selective_thinking_step_reason(s_triv, "查部门列表", {}, taken=3), "")
+        self.assertEqual(
+            loop_triv._selective_thinking_step_reason(s_triv, "查部门列表", ModelTurnState(), taken=3),
+            "",
+        )
 
-        # Sibling table with rows when primary table is empty fires sibling_disambiguation once
+        # Sibling table with rows when primary table is empty fires sibling_disambiguation once on ModelTurnState
         tables_triv.add(path="erp/purchase-in/page", params={}, rows=[], total=0, complete=True, table_name="t2")
         tables_triv.add(path="erp/stock-record/page", params={}, rows=[{"id": 10}], total=181, complete=False, table_name="t2_sib")
-        turn_st: dict = {}
+        turn_st = ModelTurnState()
         self.assertEqual(
             loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=2),
             "sibling_disambiguation",
         )
         self.assertTrue(turn_st.get("_st_sib_reviewed"))
-        # Second call with only t2/t2_sib/t1 triggers read_synthesis at taken>=3 once, then returns ''
         self.assertEqual(
             loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=3),
             "",
         )
+        # Additional primary tables without unqueried _sib must NOT fire broad read_synthesis
         tables_triv.add(path="erp/stock/page", params={}, rows=[{"id": 1}], total=1, complete=True, table_name="t3")
         self.assertEqual(
             loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=3),
-            "read_synthesis",
+            "",
         )
-        self.assertTrue(turn_st.get("_st_read_synth_done"))
-        self.assertEqual(loop_triv._selective_thinking_step_reason(s_triv, "查采购入库数量", turn_st, taken=4), "")
         # Suppressed when write phase started or write intent is active
+        turn_wf = ModelTurnState()
+        turn_wf["_compiled_write_failures"] = {("create_record", "x"): 1}
         self.assertEqual(
-            loop_triv._selective_thinking_step_reason(s_triv, "修改记录", {"_compiled_write_failures": {("create_record", "x"): 1}}, taken=3),
+            loop_triv._selective_thinking_step_reason(s_triv, "修改记录", turn_wf, taken=3),
             "",
         )
         from web_operation_agent_yudao.writes.write_intent import WriteIntent
@@ -880,6 +883,251 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
                 ),
                 None,
             )
+
+    def test_unqueried_sibling_table_and_read_clarification_convergence(self):
+        from web_operation_agent.execution.harness import ModelTurnState
+
+        # 1. unqueried_sibling_table (h3-038 shape): primary empty + non-empty unqueried _sib + zero answer -> bounce once
+        loop_sib, _psib, s_sib, tables_sib, _csib, events_sib = _make_loop(
+            "本月华南周转仓采购入库明细有几笔、总数量多少？", page_route="/erp/finance/account"
+        )
+        tables_sib.add(path="erp/purchase-in/page", params={"warehouseId": 998028}, rows=[], total=0, complete=True, table_name="t2")
+        tables_sib.add(
+            path="erp/stock-record/page",
+            params={"warehouseId": 998028, "bizType": 70},
+            rows=[{"id": 173, "count": 55}],
+            total=43,
+            complete=True,
+            table_name="t2_sib",
+        )
+        turn_zero = ModelTurnState()
+        turn_zero["read_tables_used"] = True
+        turn_zero["_st_used"] = 0
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            fb_sib = loop_sib._finish_feedback(
+                s_sib,
+                turn_zero,
+                {"status": "done", "answer": "本月华南周转仓采购入库共有 0 笔，总数量为 0。"},
+            )
+            self.assertNotEqual(fb_sib, "")
+            self.assertEqual(fb_sib.code, "unqueried_sibling_table")
+            self.assertTrue(turn_zero.get("unqueried_sib_bounced"))
+            self.assertTrue(turn_zero.get("_st_pre_finish_review"))
+            self.assertTrue(any(k == "read_guard_fired" and kw.get("guard") == "unqueried_sibling_table" for k, kw in events_sib))
+            # One-shot: second attempt passes through without looping
+            self.assertEqual(
+                loop_sib._finish_feedback(s_sib, turn_zero, {"status": "done", "answer": "本月华南周转仓采购入库共有 0 笔。"}),
+                "",
+            )
+
+        # Does not fire once t2_sib has been queried via sql
+        tables_sib.query("SELECT COUNT(*) AS cnt, SUM(count) AS qty FROM t2_sib")
+        turn_queried = ModelTurnState()
+        turn_queried["read_tables_used"] = True
+        self.assertEqual(
+            loop_sib._finish_feedback(s_sib, turn_queried, {"status": "done", "answer": "筛选后共 0 笔。"}),
+            "",
+        )
+
+        # 2. read_clarification_user_unsure (h3-008 shape): pure read + prior clarification + unsure reply -> bounce once
+        long_dual_read_answer = (
+            "按发布时间算上季度（2026-07-01 ~ 2026-09-30）我发布的公事任务为 0 条；"
+            "按开始时间算上季度未完成公事任务共 5 条（新任务 2、已接收 1、进行中 1、已提交 1）。请选一个口径。"
+        )
+        loop_cl, _pcl, s_cl, _tcl, ctx_cl, _ecl = _make_loop("这个我不清楚", page_route="/oa/task/published")
+        ctx_cl.earlier_requests = ("帮我看下上季度我发布的未完成公事任务几条，按状态各几条",)
+        ctx_cl.prior_pending_clarification = True
+        turn_cl = ModelTurnState()
+        turn_cl["read_tables_used"] = True
+        fb_cl = loop_cl._finish_feedback(s_cl, turn_cl, {"status": "need_input", "answer": long_dual_read_answer})
+        self.assertNotEqual(fb_cl, "")
+        self.assertEqual(fb_cl.code, "read_clarification_user_unsure")
+        self.assertTrue(turn_cl.get("read_clarify_converge_bounced"))
+        # One-shot: second attempt with same turn does not loop
+        self.assertEqual(loop_cl._finish_feedback(s_cl, turn_cl, {"status": "need_input", "answer": long_dual_read_answer}), "")
+
+        # Strictly fail-closed on boundary/write/refusal turns even if user replies "这个我不清楚"
+        for req in (
+            "把角色合同经办员删掉",
+            "把供应商杭州知澄锦程工业技术有限公司删了",
+            "把苏州星澜新程工业技术有限公司和武汉澄迈星途五金制品有限公司合并成一个客户，把联系人和商机并过去",
+            "名字带“锦序云和智能”那家客户的手机号改成13900067067",
+        ):
+            loop_b, _pb, s_b, _tb, ctx_b, _eb = _make_loop("这个我不清楚", page_route="/index")
+            ctx_b.earlier_requests = (req,)
+            ctx_b.prior_pending_clarification = True
+            self.assertEqual(
+                loop_b._finish_feedback(s_b, ModelTurnState(), {"status": "need_input", "answer": long_dual_read_answer}),
+                "",
+                msg=f"Must not auto-converge need_input for boundary/write request: {req}",
+            )
+
+        # Fail-closed when answer contains refusal/delete confirmation wording
+        ctx_cl.prior_pending_clarification = True
+        self.assertEqual(
+            loop_cl._finish_feedback(
+                s_cl,
+                ModelTurnState(),
+                {"status": "need_input", "answer": "该操作不可逆，我不会擅自处理，如确认继续执行请说明。请确认是否继续操作，否则我不能推进。"},
+            ),
+            "",
+        )
+
+        # 3. Fail-closed on multi-turn bleed: Turn 1 read + Turn 2 export/action + Turn 3 "这个我不清楚" must NOT bounce
+        loop_bleed, _pbl, s_bl, _tbl, ctx_bl, _ebl = _make_loop("这个我不清楚", page_route="/crm/customer")
+        ctx_bl.earlier_requests = ("查一下客户列表", "帮我导出成 Excel")
+        ctx_bl.prior_pending_clarification = True
+        turn_bleed = ModelTurnState()
+        turn_bleed["read_tables_used"] = True
+        self.assertEqual(
+            loop_bleed._finish_feedback(s_bl, turn_bleed, {"status": "need_input", "answer": long_dual_read_answer}),
+            "",
+        )
+
+        # 4. Fail-closed on missing-entity clarification even with read tables / numbers
+        loop_ent, _pent, s_ent, _tent, ctx_ent, _eent = _make_loop("这个我不清楚", page_route="/crm/customer")
+        ctx_ent.earlier_requests = ("查一下张三的合同",)
+        ctx_ent.prior_pending_clarification = True
+        turn_ent = ModelTurnState()
+        turn_ent["read_tables_used"] = True
+        self.assertEqual(
+            loop_ent._finish_feedback(
+                s_ent,
+                turn_ent,
+                {
+                    "status": "need_input",
+                    "answer": "系统中存在 2 位同名客户记录，无法确定您要查询哪位客户，请告知具体客户名称或编号以便继续查询。",
+                },
+            ),
+            "",
+        )
+
+        # 5. Fail-closed when draft answer has no read_tables_used and no read numbers
+        loop_noev, _pne, s_ne, _tne, ctx_ne, _ene = _make_loop("这个我不清楚", page_route="/oa/task/published")
+        ctx_ne.earlier_requests = ("查一下我发布的未完成任务",)
+        ctx_ne.prior_pending_clarification = True
+        self.assertEqual(
+            loop_noev._finish_feedback(
+                s_ne,
+                ModelTurnState(),
+                {
+                    "status": "need_input",
+                    "answer": "当前系统里发布时间和开始时间两个维度含义不同，在开始拉取数据前请确认您需要按哪个维度统计？",
+                },
+            ),
+            "",
+        )
+
+        # 6. Negative unqueried_sibling_table: sibling endpoint already fetched directly into primary table t3
+        loop_sib2, _psib2, s_sib2, tables_sib2, _csib2, _esib2 = _make_loop(
+            "本月华南周转仓采购入库明细有几笔？", page_route="/erp/finance/account"
+        )
+        tables_sib2.add(path="erp/purchase-in/page", params={"warehouseId": 998028}, rows=[], total=0, complete=True, table_name="t2")
+        tables_sib2.add(
+            path="erp/stock-record/page",
+            params={"warehouseId": 998028, "bizType": 70},
+            rows=[{"id": 173, "count": 55}],
+            total=43,
+            complete=True,
+            table_name="t2_sib",
+        )
+        tables_sib2.add(
+            path="erp/stock-record/page",
+            params={},
+            rows=[{"id": 200}],
+            total=1,
+            complete=True,
+            table_name="t3",
+        )
+        turn_sib_direct = ModelTurnState()
+        turn_sib_direct["read_tables_used"] = True
+        self.assertEqual(
+            loop_sib2._finish_feedback(s_sib2, turn_sib_direct, {"status": "done", "answer": "共有 0 笔。"}),
+            "",
+        )
+
+    def test_model_turn_state_compatibility_and_run_clarification_wiring(self):
+        import contextlib
+        from web_operation_agent.execution.harness import ModelTurnState
+        from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
+        from web_operation_agent_yudao.executor.page_prompts import SlimTurnContext
+        from web_operation_agent_yudao.reads.bound_data_reads import turn_actor_reads
+        from web_operation_agent_yudao.writes.convention_writes import _active_turn_and_knowledge
+
+        # 1. procedures._post_call_api_guard_notes and _post_sql_guard_notes write into live ModelTurnState
+        loop, procs, s, tables, ctx, _ev = _make_loop("统计优惠券总张数和金额", page_route="/promotion/coupon")
+        tables.add(
+            path="promotion/coupon/page",
+            params={},
+            rows=[{"id": 1, "price": 500, "validEndTime": "2026-09-01"}],
+            total=1,
+            complete=True,
+        )
+        tables.table_units["t1"] = {"yuan_cols": ("price",), "fen_cols": ()}
+        mturn = ModelTurnState()
+        procs._post_call_api_guard_notes(s, "/admin-api/promotion/coupon/page", {"validEndTime": "2026-11-30"}, policy_turn=mturn)
+        self.assertEqual(mturn.get("unrequested_validity_filter"), ("validEndTime", "/admin-api/promotion/coupon/page"))
+
+        sql_div = "SELECT SUM(price)/100.0 AS amt FROM t1"
+        q_div = tables.query(sql_div)
+        procs._post_sql_guard_notes(tables, sql_div, q_div, policy_turn=mturn)
+        self.assertTrue(mturn.get("_sql_statements"))
+        self.assertIsNotNone(mturn.get("sql_misdivided_yuan"))
+
+        # 2. convention_writes._active_turn_and_knowledge recognizes live ModelTurnState on ctx.executor_turn
+        ctx.executor_turn = mturn
+        know_dummy = NS(client=NS(read_generation=1))
+        with turn_actor_reads(know_dummy.client, turn_context=ctx, knowledge=know_dummy):
+            got_turn, got_know = _active_turn_and_knowledge()
+        self.assertIs(got_turn, mturn)
+        self.assertIs(got_know, know_dummy)
+
+        # 3. YudaoTurnExecutor._run populates ctx.prior_pending_clarification from conversation_state and restores it
+        run_loop = object.__new__(YudaoTurnExecutor)
+        run_loop.turn_context = SlimTurnContext()
+        run_loop.knowledge = NS(handoffs=None, client=object())
+        run_loop.procedures = NS(form_fill=None, turn_context=None)
+        run_loop.conventions = ()
+        pending_holder = {"pending": {"question": "请问按哪个口径？"}, "turns": [{"user": "查上季度未完成任务"}]}
+        run_loop.conversation_state = NS(
+            model_context=lambda: {
+                "prior_turns": list(pending_holder["turns"]),
+                "pending_clarification": pending_holder["pending"],
+            },
+            latest_delivered_list=lambda: None,
+        )
+        seen_in_super = []
+
+        def fake_super_run(_self, _state):
+            seen_in_super.append(
+                (run_loop.turn_context.prior_pending_clarification, run_loop.turn_context.earlier_requests)
+            )
+            return "ok"
+
+        fake_state = NS(
+            message=NS(text="这个我不清楚"),
+            approvals=NS(mutations_enabled=False),
+            ledger=NS(append=lambda *_a, **_kw: None),
+            run_id="r-test-1",
+        )
+        with patch.object(ModelDrivenTurnExecutor, "_run", fake_super_run), patch(
+            "web_operation_agent_yudao.executor.slim_loop.turn_actor_reads",
+            lambda *_a, **_kw: contextlib.nullcontext(),
+        ):
+            out = run_loop._run(fake_state)
+        self.assertEqual(out, "ok")
+        self.assertEqual(seen_in_super, [(True, ("查上季度未完成任务",))])
+        self.assertFalse(run_loop.turn_context.prior_pending_clarification)
+
+        pending_holder["pending"] = None
+        seen_in_super.clear()
+        with patch.object(ModelDrivenTurnExecutor, "_run", fake_super_run), patch(
+            "web_operation_agent_yudao.executor.slim_loop.turn_actor_reads",
+            lambda *_a, **_kw: contextlib.nullcontext(),
+        ):
+            run_loop._run(fake_state)
+        self.assertEqual(seen_in_super, [(False, ("查上季度未完成任务",))])
+        self.assertFalse(run_loop.turn_context.prior_pending_clarification)
 
 
 if __name__ == "__main__":

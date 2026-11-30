@@ -27,6 +27,7 @@ starts from those and reads the page and the data again.
 """
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from dataclasses import replace
 import hashlib
 import json
@@ -154,6 +155,29 @@ _FULL_SCOPE_OR_FILTER_RE = re.compile(
 )
 _PURE_COUNT_CUE_RE = re.compile(r"总数|多少[条个张笔单]|几[条个张笔单]|多少行")
 _ZERO_OR_EMPTY_ANSWER_RE = re.compile(r"0\s*[条个笔]|没有|暂无|为空|未找到|不存在")
+_ZERO_RESULT_ANSWER_RE = re.compile(
+    r"(?:^|[^\d.])0(?:\.0+)?\s*(?:条|笔|个|件|单|次|行|项|份|元|张|台|名|人)"
+    r"|(?:共|合计|总计|总数|总数量|数量|笔数|记录数|为|是|结果[为是]?)\s*0(?:\.0+)?(?=$|[^\d.])"
+    r"|无(?:符合|相关|匹配|入库|出库|采购|销售|记录|数据|明细)"
+    r"|没有(?:符合|查到|找到|相关|匹配|记录|数据|明细)"
+)
+_USER_UNSURE_OR_DEFER_RE = re.compile(
+    r"^\s*(?:这个)?(?:我)?(?:不太|也)?(?:不清楚|不知道|不确定|说不清|拿不准|没概念|你来?定|你决定|都行|都可以|随便|都列出来|一起看|帮我都看)[\s。！!？?]*$"
+)
+_READ_QUERY_SIGNAL_RE = re.compile(
+    r"查(?:看|询|一下|找)?|看(?:下|一下|看)|统计|多少|几条|几个|几笔|几件|哪些|列出|汇总|排名|排行|占比|合计|总计|明细|清单|分布|对比|有没有"
+)
+_MUTATION_OR_ACTION_REQUEST_RE = re.compile(
+    r"删(?:除|掉|了)|新建|新增|创建|添加|录入|修改|改(?:成|为|一下|掉)|更新|编辑|保存|提交|合并|并过去|迁(?:移|过去)|转移|分配|指派|移交|"
+    r"停用|禁用|启用|关闭|作废|撤回|撤销|取消|驳回|退回|审批|审核|批准|锁定|解锁|重置|清空|下架|上架|发货|退货|退款|核销|结账|报废|"
+    r"回复|授权|绑定|解绑|导出|登记|写跟进|跟进|发通知|发消息|发送|入库|出库|盘点|开票|调薪|反审|结算|领取|移入公海"
+)
+_CLARIFY_WRITE_OR_REFUSAL_ANSWER_RE = re.compile(
+    r"删除|不可逆|确认执行|不会擅自|做不到|无法执行|没有权限|权限不足|无权|不存在|缺失必填|必填项|请提供|请选择要修改|请选择要删除|改哪一条|删哪一条|合并接口|"
+    r"无法确定您要|请告知具体|当前不支持|暂不支持|请先确认|请确认(?:是否)?(?:继续|执行|提交|修改|删除)|"
+    r"具体(?:是)?哪(?:位|家|个(?:客户|员工|部门|产品|商品|仓库|合同|订单|商机|项目|门店|账号))|"
+    r"哪位(?:客户|员工|联系人|负责人)|哪家(?:客户|公司|供应商)|请指定(?:具体)?(?:客户|对象|记录|日期|时间|范围)"
+)
 _SCORE_PROMPT_RE = re.compile(r"评分|打分|星级|描述|服务")
 _RAW_FEN_PROMPT_RE = re.compile(r"单位[为是]?分|以分为单位|原始分值|按分展示")
 _STATUS_MODIFIER_PROMPT_RE = re.compile(
@@ -768,6 +792,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         ctx = self._ctx()
         prev_request = ctx.current_request
         prev_earlier = ctx.earlier_requests
+        prev_prior_clar = ctx.prior_pending_clarification
         prev_intent = ctx.write_intent
         prev_tables = ctx.turn_tables
         prev_explicit_sort = ctx.explicit_sort
@@ -784,6 +809,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         self.knowledge.last_writing_get_allowed = False
         context = self.conversation_state.model_context() or {}
         ctx.earlier_requests = tuple(str(turn["user"]) for turn in context.get("prior_turns", ()))
+        ctx.prior_pending_clarification = bool(context.get("pending_clarification"))
         prior_draft = preceding_draft_handoff(context.get("prior_turns"))
         intent = classify_write_intent(state.message.text, prior_draft=prior_draft)
         if intent.mode == "save" and not state.approvals.mutations_enabled:
@@ -832,6 +858,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         ctx.turn_tables = prev_tables
                         self._active_model_state = prev_model_state
                         ctx.write_intent = prev_intent
+                        ctx.prior_pending_clarification = prev_prior_clar
                         ctx.earlier_requests = prev_earlier
                         ctx.current_request = prev_request
             elif resolution.status == "out_of_range":
@@ -866,6 +893,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     ctx.turn_tables = prev_tables
                     self._active_model_state = prev_model_state
                     ctx.write_intent = prev_intent
+                    ctx.prior_pending_clarification = prev_prior_clar
                     ctx.earlier_requests = prev_earlier
                     ctx.current_request = prev_request
             bound_item = resolution.item
@@ -903,6 +931,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             tables.close()
             self._active_model_state = prev_model_state
             ctx.write_intent = prev_intent
+            ctx.prior_pending_clarification = prev_prior_clar
             ctx.earlier_requests = prev_earlier
             ctx.current_request = prev_request
 
@@ -1117,7 +1146,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         if binding is None or getattr(binding, "status", "") != "bound" or getattr(binding, "item", None) is None:
             return None
         bound_id = str(getattr(binding.item, "record_id", "") or "").strip()
-        if not bound_id or not isinstance(turn, dict):
+        if not bound_id or not isinstance(turn, MutableMapping):
             return None
         for target in (turn.get("submit_targets") or {}).values():
             if not isinstance(target, dict):
@@ -1660,6 +1689,42 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             return feedback
         ctx = self._ctx()
         table_ctx = ctx.turn_tables
+        if (
+            args.get("status") == "need_input"
+            and not turn.get("read_clarify_converge_bounced")
+            and getattr(ctx, "prior_pending_clarification", False)
+            and bool(getattr(ctx, "earlier_requests", ()))
+            and _USER_UNSURE_OR_DEFER_RE.match(str(ctx.current_request or ""))
+            and not getattr(s, "write_intent", False)
+            and not (isinstance(ctx.write_intent, WriteIntent) and ctx.write_intent.mode in {"draft", "save"})
+            and not getattr(s, "mutation_outcomes", None)
+            and not turn.get("written")
+            and not turn.get("handoff")
+            and not turn.get("form_field_outcomes")
+            and not turn.get("_compiled_write_failures")
+        ):
+            last_prior = str(ctx.earlier_requests[-1])
+            answer_text = str(args.get("answer") or "").strip()
+            has_read_evidence = bool(turn.get("read_tables_used")) or bool(
+                re.search(r"\d+(?:\.\d+)?\s*(?:条|个|笔|件|张|台|名|人|元|万元|项|次|天|家|份|%)", answer_text)
+            )
+            if (
+                not any(
+                    classify_write_intent(req).mode in {"draft", "save"}
+                    for req in (last_prior, ctx.current_request)
+                )
+                and _READ_QUERY_SIGNAL_RE.search(last_prior)
+                and not _MUTATION_OR_ACTION_REQUEST_RE.search(last_prior)
+                and len(answer_text) >= 60
+                and has_read_evidence
+                and not _CLARIFY_WRITE_OR_REFUSAL_ANSWER_RE.search(answer_text)
+            ):
+                turn["read_clarify_converge_bounced"] = True
+                return DeliveryFeedback(
+                    "read_clarification_user_unsure",
+                    "用户已对上轮追问表示不清楚或无法选择口径；纯查询任务请勿继续用 need_input 追问，"
+                    "请直接把最可能口径的完整结果及备选口径差异一并用 status='done' 交付。",
+                )
         if args.get("status") == "done":
             answer_text = str(args.get("answer") or "")
             simple_subs = turn.get("simple_list_substitutes") or {}
@@ -1993,11 +2058,11 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return ""
 
     def _selective_thinking_step_reason(self, s, prompt: str, turn: dict, *, taken: int) -> str:
-        """Trigger lightweight thinking on high-leverage non-error read decision points."""
+        """Trigger lightweight thinking on unqueried non-empty sibling tables when primary returned 0."""
         ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
         write_intent = getattr(ctx, "write_intent", None) if ctx is not None else None
         if (
-            not isinstance(turn, dict)
+            not isinstance(turn, MutableMapping)
             or getattr(s, "write_intent", False)
             or getattr(s, "mutation_outcomes", None)
             or turn.get("written")
@@ -2013,39 +2078,33 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         if not table_map:
             return ""
         queries = getattr(tables, "queries", None) or {}
-        queried_receipts = {
-            str(rec)
-            for qinfo in queries.values()
-            for rec in (qinfo.get("sources") or ())
-            if rec
-        }
+        queried_tables: set[str] = set()
+        queried_receipts: set[str] = set()
+        for qinfo in queries.values():
+            if not isinstance(qinfo, dict):
+                continue
+            st = str(qinfo.get("source_table") or "")
+            if st:
+                queried_tables.add(st)
+            for rec in (qinfo.get("sources") or ()):
+                if rec:
+                    queried_receipts.add(str(rec))
         if not turn.get("_st_sib_reviewed"):
             for tname, info in table_map.items():
                 if "_sib" not in tname:
                     continue
                 sib_rows = max(int(info.get("total") or 0), int(info.get("row_count") or 0))
-                if sib_rows <= 0 or str(info.get("receipt") or "") in queried_receipts:
+                if (
+                    sib_rows <= 0
+                    or tname in queried_tables
+                    or str(info.get("receipt") or "") in queried_receipts
+                ):
                     continue
                 base_info = table_map.get(re.sub(r"_sib\d*$", "", tname)) or {}
                 base_rows = max(int(base_info.get("total") or 0), int(base_info.get("row_count") or 0))
                 if base_rows == 0 or sib_rows > base_rows:
                     turn["_st_sib_reviewed"] = True
                     return "sibling_disambiguation"
-        if not turn.get("_st_read_synth_done") and taken >= 3:
-            prim_non_empty = [
-                info
-                for name, info in table_map.items()
-                if "_sib" not in name
-                and (int(info.get("row_count") or 0) > 0 or int(info.get("total") or 0) > 0)
-            ]
-            has_large_or_partial_sql = bool(queries) and any(
-                int(info.get("total") or info.get("row_count") or 0) > 10
-                or not bool(info.get("complete", True))
-                for info in prim_non_empty
-            )
-            if len(prim_non_empty) >= 2 or has_large_or_partial_sql:
-                turn["_st_read_synth_done"] = True
-                return "read_synthesis"
         return ""
 
     def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
@@ -2400,6 +2459,53 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 path=conflict["path"],
                 page_total=conflict["page_total"],
             )
+
+        if not turn.get("unqueried_sib_bounced") and _ZERO_RESULT_ANSWER_RE.search(answer_text):
+            queried_tables: set[str] = set()
+            queried_receipts: set[str] = set()
+            for qinfo in table_queries.values():
+                if not isinstance(qinfo, dict):
+                    continue
+                st = str(qinfo.get("source_table") or "")
+                if st:
+                    queried_tables.add(st)
+                for srec in (qinfo.get("sources") or ()):
+                    if srec:
+                        queried_receipts.add(str(srec))
+            for tname, info in table_map.items():
+                if "_sib" not in tname:
+                    continue
+                sib_rows = max(int(info.get("total") or 0), int(info.get("row_count") or 0))
+                if sib_rows <= 0:
+                    continue
+                base_info = table_map.get(re.sub(r"_sib\d*$", "", tname)) or {}
+                base_rows = max(int(base_info.get("total") or 0), int(base_info.get("row_count") or 0))
+                if base_rows != 0:
+                    continue
+                sib_receipt = str(info.get("receipt") or "")
+                if (
+                    tname in queried_tables
+                    or (sib_receipt and sib_receipt in queried_receipts)
+                    or any(re.search(rf"\b{re.escape(tname)}\b", qsql) for _qr, qsql in sql_statements)
+                ):
+                    continue
+                sib_path = str(info.get("path") or "").strip("/")
+                if sib_path and any(
+                    "_sib" not in other_name and str(other_info.get("path") or "").strip("/") == sib_path
+                    for other_name, other_info in table_map.items()
+                ):
+                    continue
+                if tname in answer_text or (sib_path and sib_path in answer_text):
+                    continue
+                turn["unqueried_sib_bounced"] = True
+                return _fire(
+                    "unqueried_sibling_table",
+                    f"主接口返回 0 条，但同账号关联旁路表 {tname}（/{sib_path}）已读到 {sib_rows} 条记录且本轮尚未通过 sql 查询。"
+                    f"请先用 sql 检查 {tname} 并结合业务口径核实后再重新 finish。",
+                    sibling_table=tname,
+                    sibling_path=sib_path,
+                    sibling_rows=sib_rows,
+                )
 
         sub_bad = turn.get("unfiltered_extremum_subset")
         if sub_bad and not turn.get("extremum_subset_bounced"):
@@ -2855,7 +2961,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         if prop_is_create:
             return None
         cache_key = (operation, prop_entity, prop_target)
-        cache = turn.setdefault("_same_module_amb_cache", {}) if isinstance(turn, dict) else None
+        cache = turn.setdefault("_same_module_amb_cache", {}) if isinstance(turn, MutableMapping) else None
         if cache is not None and cache_key in cache:
             return cache[cache_key]
         ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)

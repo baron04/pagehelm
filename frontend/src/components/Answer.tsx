@@ -32,7 +32,7 @@ function renderBlock(block: Block, key: number, budget: Budget, labels: Labels,
                      allow: (href: string) => boolean): React.ReactNode {
   // Tables render immediately and bypass typewriter animation even in live mode.
   if (block.type === 'table') {
-    return <DataTable key={key} block={block} labels={labels} allow={allow} />
+    return <DataTable key={key} block={block} labels={labels} allow={allow} pageSize={20} />
   }
   if (budget.exhausted) return null
   switch (block.type) {

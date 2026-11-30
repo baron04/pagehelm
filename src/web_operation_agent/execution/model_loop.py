@@ -6,6 +6,7 @@ A model finish does not certify that it covered the person's complete request.
 """
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import json
@@ -2152,7 +2153,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 self._messages.append({"role": "user", "content":
                                        "只剩最后两步：现在就调用 finish。已经查到的值照实写出；用户要的都做到了用 done，"
                                        "还有没做到的部分就用 cannot，说明哪些查到了、哪些没做到。"})
-            if s.obs is not None and isinstance(turn, dict):
+            if s.obs is not None and isinstance(turn, MutableMapping):
                 turn["obs"] = s.obs
             stalled_summary = bool(stalled_at and taken > stalled_at)
             step_failed = bool(turn.pop("_st_step_failed", False))

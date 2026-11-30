@@ -15,6 +15,7 @@ bound release source tree (`YudaoSource`), never hardcoded to benchmark prompts 
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import MutableMapping
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -155,7 +156,7 @@ def _active_turn_and_knowledge():
     turn_ctx = scope.get("turn_context")
     policy_turn = getattr(turn_ctx, "executor_turn", None) if turn_ctx is not None else None
     knowledge = scope.get("knowledge")
-    return policy_turn if isinstance(policy_turn, dict) else None, knowledge
+    return policy_turn if isinstance(policy_turn, MutableMapping) else None, knowledge
 
 
 def _verified_turn_id(ref_entity: str, target_id: int) -> bool:
@@ -1825,7 +1826,7 @@ class YudaoConventionWritePort:
                 detail = self.client.get(f"{ref_entity}/get", id=chosen["id"])
             except YudaoReadRefused as exc:
                 if exc.permission_denied or exc.code in (401, 403, _CRM_PERMISSION_DENIED_CODE):
-                    if isinstance(policy_turn, dict):
+                    if isinstance(policy_turn, MutableMapping):
                         policy_turn.setdefault("_rejected_fk_entities", set()).add(ref_entity)
                     raise BusinessToolRequestError(
                         f"关联对象「{label}（{ref_entity} ID={chosen['id']}）」当前账号没有数据权限（code={exc.code}），"
@@ -2266,7 +2267,7 @@ class YudaoConventionWritePort:
         actor_id: str = "",
     ) -> None:
         policy_turn, _knowledge = _active_turn_and_knowledge()
-        rejected_fks = policy_turn.get("_rejected_fk_entities") if isinstance(policy_turn, dict) else None
+        rejected_fks = policy_turn.get("_rejected_fk_entities") if isinstance(policy_turn, MutableMapping) else None
         if isinstance(rejected_fks, (set, frozenset, list, tuple)) and rejected_fks:
             for f_spec in spec.fields:
                 if f_spec.reference_entity in rejected_fks and f_spec.name not in payload:
@@ -2330,7 +2331,7 @@ class YudaoConventionWritePort:
                     plan = self.client.get("crm/receivable-plan/get", id=plan_id)
                 except YudaoReadRefused as exc:
                     if exc.permission_denied or exc.code in (401, 403, _CRM_PERMISSION_DENIED_CODE):
-                        if isinstance(policy_turn, dict):
+                        if isinstance(policy_turn, MutableMapping):
                             policy_turn.setdefault("_rejected_fk_entities", set()).add("crm/receivable-plan")
                     raise BusinessToolRequestError(
                         f"无法读取所选回款计划（ID={plan_id}，code={exc.code}），不能绑定该计划。"
@@ -2343,7 +2344,7 @@ class YudaoConventionWritePort:
                     ):
                         raise BusinessToolRequestError("所选回款计划不属于当前关联合同。")
                     if plan.get("receivableId") not in (None, "", 0):
-                        if isinstance(policy_turn, dict):
+                        if isinstance(policy_turn, MutableMapping):
                             policy_turn.setdefault("_rejected_fk_entities", set()).add("crm/receivable-plan")
                         raise BusinessToolRequestError(
                             f"所选回款计划（ID={plan_id}）已关联回款（receivableId={plan['receivableId']}），"

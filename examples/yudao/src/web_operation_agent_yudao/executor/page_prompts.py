@@ -48,6 +48,7 @@ class SlimTurnContext:
 
     current_request: str = ""
     earlier_requests: tuple[str, ...] = ()
+    prior_pending_clarification: bool = False
     write_intent: WriteIntent | None = None
     turn_tables: tuple[Any, str, str] | None = None
     executor_turn: dict | None = None

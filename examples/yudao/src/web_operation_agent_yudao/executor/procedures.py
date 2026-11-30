@@ -1,12 +1,14 @@
 """Application knowledge and bounded page procedures for YudaoTurnExecutor."""
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 import contextlib
 from dataclasses import replace
 import hashlib
 import json
 import re
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from web_operation_agent.business.errors import (
@@ -2154,7 +2156,7 @@ class YudaoProceduresBase:
         called_path: str,
         params: dict,
         *,
-        policy_turn: dict | None = None,
+        policy_turn: MutableMapping[str, Any] | None = None,
     ) -> str:
         notes: list[str] = []
         last_read = getattr(getattr(self, "knowledge", None), "last_read", None)
@@ -2186,7 +2188,7 @@ class YudaoProceduresBase:
                 k: v for k, v in (params or {}).items()
                 if k not in {"pageNo", "pageSize"} and v not in (None, "")
             }
-            if isinstance(policy_turn, dict):
+            if isinstance(policy_turn, MutableMapping):
                 policy_turn["page_vs_empty_api_conflict"] = {
                     "path": called_path,
                     "page_total": page_read["total"],
@@ -2200,7 +2202,7 @@ class YudaoProceduresBase:
                 "请核对页面已生效参数或以页面筛选结果为准，切勿直接报 0 条。"
             )
         elif (
-            isinstance(policy_turn, dict)
+            isinstance(policy_turn, MutableMapping)
             and (policy_turn.get("page_vs_empty_api_conflict") or {}).get("path") == called_path
             and ((isinstance(last_count, int) and last_count > 0) or (pq_norm and api_norm == pq_norm))
         ):
@@ -2212,13 +2214,13 @@ class YudaoProceduresBase:
         ]
         combined_req = self._combined_request_text()
         if bad_pcols and not _VALIDITY_PROMPT_CUE_RE.search(combined_req):
-            if isinstance(policy_turn, dict):
+            if isinstance(policy_turn, MutableMapping):
                 policy_turn["unrequested_validity_filter"] = (bad_pcols[0], called_path)
             notes.append(
                 f"【隐式条件警示】用户未提及有效期、过期或时间限制，但本次查询附加了参数 {', '.join(bad_pcols)}；"
                 "请去掉该未请求过滤条件重查，以免遗漏记录。"
             )
-        elif isinstance(policy_turn, dict):
+        elif isinstance(policy_turn, MutableMapping):
             prev_val = policy_turn.get("unrequested_validity_filter")
             if isinstance(prev_val, tuple) and len(prev_val) >= 2 and prev_val[1] == called_path:
                 policy_turn.pop("unrequested_validity_filter", None)
@@ -2230,12 +2232,12 @@ class YudaoProceduresBase:
         query_sql: str,
         data: dict,
         *,
-        policy_turn: dict | None = None,
+        policy_turn: MutableMapping[str, Any] | None = None,
     ) -> str:
         notes: list[str] = []
         clean_sql = _strip_comments(query_sql or "")
         qref = str(data.get("table_ref") or "")
-        if isinstance(policy_turn, dict) and qref and clean_sql:
+        if isinstance(policy_turn, MutableMapping) and qref and clean_sql:
             policy_turn.setdefault("_sql_statements", []).append((qref, clean_sql))
         tables = getattr(store, "tables", None) or {}
         ref_tables = [t for t in tables if re.search(rf"\b{re.escape(t)}\b", clean_sql, re.I)]
@@ -2254,13 +2256,13 @@ class YudaoProceduresBase:
             if re.search(div_pat, clean_sql, re.I):
                 bad_yuan.append(col)
         if bad_yuan:
-            if isinstance(policy_turn, dict):
+            if isinstance(policy_turn, MutableMapping):
                 policy_turn["sql_misdivided_yuan"] = (qref, tuple(bad_yuan), tuple(ref_tables))
             notes.append(
                 f"【单位误除警告】字段 {', '.join(bad_yuan)} 在行表中已为「元」，不得再除以 100（或乘 0.01）；"
                 "请改用原值重算后再交付！"
             )
-        elif isinstance(policy_turn, dict):
+        elif isinstance(policy_turn, MutableMapping):
             prev_div = policy_turn.get("sql_misdivided_yuan")
             if (
                 isinstance(prev_div, tuple)
@@ -2274,19 +2276,19 @@ class YudaoProceduresBase:
         combined_req = self._combined_request_text()
         m_val = next((_VALIDITY_COL_RE.search(w) for w in where_clauses if _VALIDITY_COL_RE.search(w)), None)
         if m_val is not None and not _VALIDITY_PROMPT_CUE_RE.search(combined_req):
-            if isinstance(policy_turn, dict):
+            if isinstance(policy_turn, MutableMapping):
                 policy_turn["unrequested_validity_filter"] = (m_val.group(1), qref)
             notes.append(
                 f"【隐式条件警示】用户未要求按有效期/过期筛选，但本次 SQL WHERE 附加了 `{m_val.group(1)}`；"
                 "请去掉该未请求过滤条件重算。"
             )
-        elif isinstance(policy_turn, dict):
+        elif isinstance(policy_turn, MutableMapping):
             prev_val = policy_turn.get("unrequested_validity_filter")
             if isinstance(prev_val, tuple) and len(prev_val) >= 2 and str(prev_val[1]).startswith("q"):
                 policy_turn.pop("unrequested_validity_filter", None)
 
         outer_where = _outer_where_text(clean_sql).strip()
-        if len(ref_tables) == 1 and isinstance(policy_turn, dict):
+        if len(ref_tables) == 1 and isinstance(policy_turn, MutableMapping):
             tname = ref_tables[0]
             has_agg = bool(_SQL_AGG_RE.search(clean_sql))
             has_extremum = bool(_SQL_EXTREMUM_RE.search(clean_sql))
@@ -2362,7 +2364,7 @@ class YudaoProceduresBase:
             from ..writes.convention_writes import get_compiled_writes_mode
 
             for holder in (turn, self._ctx().executor_turn):
-                if isinstance(holder, dict):
+                if isinstance(holder, MutableMapping):
                     pinned = holder.setdefault("pinned_domains", [])
                     if pack.domain_id not in pinned:
                         pinned.append(pack.domain_id)
@@ -2441,7 +2443,7 @@ class YudaoProceduresBase:
                     resolution = None
                 active_conventions = resolution.active if resolution is not None else conventions
                 conventions_note = conventions_text(active_conventions).strip()
-                if isinstance(policy_turn, dict):
+                if isinstance(policy_turn, MutableMapping):
                     policy_turn["conventions_resolution"] = {
                         "source": resolution.source if resolution is not None else "fallback",
                         "target_entities": list(resolution.target_entities) if resolution is not None else [],
@@ -2460,7 +2462,7 @@ class YudaoProceduresBase:
         dates = _precomputed_dates(prompt, self._ctx().turn_tables)
         table_ctx = self._ctx().turn_tables
         policy_turn = self._ctx().executor_turn
-        if table_ctx is not None and isinstance(policy_turn, dict):
+        if table_ctx is not None and isinstance(policy_turn, MutableMapping):
             pre_vals = getattr(table_ctx[0], "precomputed_date_values", ()) or ()
             if pre_vals:
                 from web_operation_agent.execution.value_source import note_receipt
@@ -2499,7 +2501,7 @@ class YudaoProceduresBase:
                 f"{item.display}{id_part}。读详情、打开页面或提出写入提案时，必须严格针对该绑定记录；"
                 "不得擅自改换为列表中的其它行。"
             )
-            if isinstance(policy_turn, dict):
+            if isinstance(policy_turn, MutableMapping):
                 note_candidates(policy_turn, [(binding.delivered_list.entity if binding.delivered_list else "", v) for v in (item.display, item.record_id, *item.aliases) if v])
         for extra in (ordinal_note, dates, fms_note, domain_note, conventions_note):
             if extra:
