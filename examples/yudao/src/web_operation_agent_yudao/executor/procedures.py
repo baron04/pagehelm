@@ -805,7 +805,33 @@ class YudaoProceduresBase:
                 if name == "tables":
                     data = store.describe()
                 elif name == "sql":
+                    sql_text = str(args.get("query") or "")
+                    sql_key = (
+                        tuple(getattr(store, "tables", {}).keys()),
+                        " ".join(sql_text.split()),
+                        bool(ctx.explicit_sort),
+                    )
+                    sql_dup_map = (
+                        policy_turn.setdefault("_sql_dup_counts", {})
+                        if isinstance(policy_turn, MutableMapping)
+                        else None
+                    )
+                    if isinstance(sql_dup_map, dict):
+                        prev_count, prev_ref = sql_dup_map.get(sql_key, (0, ""))
+                        if prev_count >= 2:
+                            ref_hint = f"（上次结果表：{prev_ref}）" if prev_ref else ""
+                            return LoopToolResult(
+                                f"相同 SQL 在当前行表未变化的情况下已连续执行 {prev_count} 次，结果恒等{ref_hint}；"
+                                "请勿重复执行同一查询。如仍有尚未查询的关联行表（如 *_sib）或其它接口请改查新表，否则请直接调用 finish 如实交付。",
+                                kind="read",
+                                state="refused",
+                                error_code="duplicate_sql_query",
+                            )
                     data = store.query(args["query"], preserve_default_order=not ctx.explicit_sort)
+                    if isinstance(sql_dup_map, dict):
+                        prev_count, prev_ref = sql_dup_map.get(sql_key, (0, ""))
+                        new_ref = str(data.get("table_ref") or prev_ref) if isinstance(data, dict) else prev_ref
+                        sql_dup_map[sql_key] = (prev_count + 1, new_ref)
                     if policy_turn is not None and isinstance(data, dict):
                         if re.search(
                             r"\b(?:FROM|JOIN)\s+[\"'`]?(?:t\d+(?:_sib\d*)?|q\d+|q_prev)[\"'`]?\b",

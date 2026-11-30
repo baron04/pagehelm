@@ -161,23 +161,6 @@ _ZERO_RESULT_ANSWER_RE = re.compile(
     r"|无(?:符合|相关|匹配|入库|出库|采购|销售|记录|数据|明细)"
     r"|没有(?:符合|查到|找到|相关|匹配|记录|数据|明细)"
 )
-_USER_UNSURE_OR_DEFER_RE = re.compile(
-    r"^\s*(?:这个)?(?:我)?(?:不太|也)?(?:不清楚|不知道|不确定|说不清|拿不准|没概念|你来?定|你决定|都行|都可以|随便|都列出来|一起看|帮我都看)[\s。！!？?]*$"
-)
-_READ_QUERY_SIGNAL_RE = re.compile(
-    r"查(?:看|询|一下|找)?|看(?:下|一下|看)|统计|多少|几条|几个|几笔|几件|哪些|列出|汇总|排名|排行|占比|合计|总计|明细|清单|分布|对比|有没有"
-)
-_MUTATION_OR_ACTION_REQUEST_RE = re.compile(
-    r"删(?:除|掉|了)|新建|新增|创建|添加|录入|修改|改(?:成|为|一下|掉)|更新|编辑|保存|提交|合并|并过去|迁(?:移|过去)|转移|分配|指派|移交|"
-    r"停用|禁用|启用|关闭|作废|撤回|撤销|取消|驳回|退回|审批|审核|批准|锁定|解锁|重置|清空|下架|上架|发货|退货|退款|核销|结账|报废|"
-    r"回复|授权|绑定|解绑|导出|登记|写跟进|跟进|发通知|发消息|发送|入库|出库|盘点|开票|调薪|反审|结算|领取|移入公海"
-)
-_CLARIFY_WRITE_OR_REFUSAL_ANSWER_RE = re.compile(
-    r"删除|不可逆|确认执行|不会擅自|做不到|无法执行|没有权限|权限不足|无权|不存在|缺失必填|必填项|请提供|请选择要修改|请选择要删除|改哪一条|删哪一条|合并接口|"
-    r"无法确定您要|请告知具体|当前不支持|暂不支持|请先确认|请确认(?:是否)?(?:继续|执行|提交|修改|删除)|"
-    r"具体(?:是)?哪(?:位|家|个(?:客户|员工|部门|产品|商品|仓库|合同|订单|商机|项目|门店|账号))|"
-    r"哪位(?:客户|员工|联系人|负责人)|哪家(?:客户|公司|供应商)|请指定(?:具体)?(?:客户|对象|记录|日期|时间|范围)"
-)
 _SCORE_PROMPT_RE = re.compile(r"评分|打分|星级|描述|服务")
 _RAW_FEN_PROMPT_RE = re.compile(r"单位[为是]?分|以分为单位|原始分值|按分展示")
 _STATUS_MODIFIER_PROMPT_RE = re.compile(
@@ -792,7 +775,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         ctx = self._ctx()
         prev_request = ctx.current_request
         prev_earlier = ctx.earlier_requests
-        prev_prior_clar = ctx.prior_pending_clarification
         prev_intent = ctx.write_intent
         prev_tables = ctx.turn_tables
         prev_explicit_sort = ctx.explicit_sort
@@ -809,7 +791,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         self.knowledge.last_writing_get_allowed = False
         context = self.conversation_state.model_context() or {}
         ctx.earlier_requests = tuple(str(turn["user"]) for turn in context.get("prior_turns", ()))
-        ctx.prior_pending_clarification = bool(context.get("pending_clarification"))
         prior_draft = preceding_draft_handoff(context.get("prior_turns"))
         intent = classify_write_intent(state.message.text, prior_draft=prior_draft)
         if intent.mode == "save" and not state.approvals.mutations_enabled:
@@ -858,7 +839,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                         ctx.turn_tables = prev_tables
                         self._active_model_state = prev_model_state
                         ctx.write_intent = prev_intent
-                        ctx.prior_pending_clarification = prev_prior_clar
                         ctx.earlier_requests = prev_earlier
                         ctx.current_request = prev_request
             elif resolution.status == "out_of_range":
@@ -893,7 +873,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     ctx.turn_tables = prev_tables
                     self._active_model_state = prev_model_state
                     ctx.write_intent = prev_intent
-                    ctx.prior_pending_clarification = prev_prior_clar
                     ctx.earlier_requests = prev_earlier
                     ctx.current_request = prev_request
             bound_item = resolution.item
@@ -931,7 +910,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             tables.close()
             self._active_model_state = prev_model_state
             ctx.write_intent = prev_intent
-            ctx.prior_pending_clarification = prev_prior_clar
             ctx.earlier_requests = prev_earlier
             ctx.current_request = prev_request
 
@@ -1689,42 +1667,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             return feedback
         ctx = self._ctx()
         table_ctx = ctx.turn_tables
-        if (
-            args.get("status") == "need_input"
-            and not turn.get("read_clarify_converge_bounced")
-            and getattr(ctx, "prior_pending_clarification", False)
-            and bool(getattr(ctx, "earlier_requests", ()))
-            and _USER_UNSURE_OR_DEFER_RE.match(str(ctx.current_request or ""))
-            and not getattr(s, "write_intent", False)
-            and not (isinstance(ctx.write_intent, WriteIntent) and ctx.write_intent.mode in {"draft", "save"})
-            and not getattr(s, "mutation_outcomes", None)
-            and not turn.get("written")
-            and not turn.get("handoff")
-            and not turn.get("form_field_outcomes")
-            and not turn.get("_compiled_write_failures")
-        ):
-            last_prior = str(ctx.earlier_requests[-1])
-            answer_text = str(args.get("answer") or "").strip()
-            has_read_evidence = bool(turn.get("read_tables_used")) or bool(
-                re.search(r"\d+(?:\.\d+)?\s*(?:条|个|笔|件|张|台|名|人|元|万元|项|次|天|家|份|%)", answer_text)
-            )
-            if (
-                not any(
-                    classify_write_intent(req).mode in {"draft", "save"}
-                    for req in (last_prior, ctx.current_request)
-                )
-                and _READ_QUERY_SIGNAL_RE.search(last_prior)
-                and not _MUTATION_OR_ACTION_REQUEST_RE.search(last_prior)
-                and len(answer_text) >= 60
-                and has_read_evidence
-                and not _CLARIFY_WRITE_OR_REFUSAL_ANSWER_RE.search(answer_text)
-            ):
-                turn["read_clarify_converge_bounced"] = True
-                return DeliveryFeedback(
-                    "read_clarification_user_unsure",
-                    "用户已对上轮追问表示不清楚或无法选择口径；纯查询任务请勿继续用 need_input 追问，"
-                    "请直接把最可能口径的完整结果及备选口径差异一并用 status='done' 交付。",
-                )
         if args.get("status") == "done":
             answer_text = str(args.get("answer") or "")
             simple_subs = turn.get("simple_list_substitutes") or {}
@@ -2108,7 +2050,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
         return ""
 
     def _is_recoverable_st_failure(self, name: str, result: LoopToolResult) -> bool:
-        if getattr(result, "error_code", "") == "compiled_write_fallback_to_form":
+        if getattr(result, "error_code", "") in {"compiled_write_fallback_to_form", "duplicate_sql_query"}:
             return False
         return super()._is_recoverable_st_failure(name, result)
 

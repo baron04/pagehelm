@@ -2178,18 +2178,21 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin):
                 if (
                     st_enabled
                     and turn.get("_st_used", 0) < st_max_calls
-                    and (since_last >= 2 or (pre_finish_review and since_last >= 1))
+                    and since_last >= 1
                     and not stalled_summary
                     and not (forced_at and taken > forced_at)
                 ):
-                    if taken == 1:
+                    if taken == 1 and since_last >= 2:
                         st_reason = str(self._selective_thinking_step1_reason(s, prompt, turn) or "")
                     elif pre_finish_review:
                         st_reason = "pre_finish_review"
                     elif step_failed:
-                        st_reason = "recovery"
+                        if since_last >= 2:
+                            st_reason = "recovery"
                     else:
-                        st_reason = str(self._selective_thinking_step_reason(s, prompt, turn, taken=taken) or "")
+                        cand_reason = str(self._selective_thinking_step_reason(s, prompt, turn, taken=taken) or "")
+                        if cand_reason == "sibling_disambiguation" or since_last >= 2:
+                            st_reason = cand_reason
                     if st_reason:
                         effective_thinking = True
                         call_kwargs["options"] = scenario_options(

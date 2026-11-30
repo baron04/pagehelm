@@ -1800,6 +1800,50 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         self.assertEqual([m for m in fx_sr._messages if m.get("role") == "user"], [{"role": "user", "content": "check query"}])
         self._assert_deepseek_protocol_compliant(self, calls_sr[1]["messages"], thinking_enabled=True)
 
+        # 6. Step N recovery -> Step N+1 sibling_disambiguation fires at since_last == 1,
+        #    while back-to-back step_failed recovery still requires since_last >= 2
+        sib_results = [
+            LoopToolResult("bad args", kind="read", state="refused", error_code="invalid_arguments"),
+            LoopToolResult("ok with sib", kind="read", state="completed"),
+        ]
+        replies_sib = [
+            reply(call("probe")),  # step 1: fails -> step 2 gets recovery
+            {**reply(call("probe")), "reasoning_content": "step2-recovery"},  # step 2: succeeds -> step 3 has since_last==1
+            {**reply(call("finish", status="done", answer="ok5")), "reasoning_content": "step3-sib"},
+        ]
+        fx_sib, calls_sib = self._fixture(replies_sib, lambda *_a: sib_results.pop(0))
+        def _sib_reason(_s, _p, t, *, taken):
+            if taken == 3 and not t.get("_st_sib_reviewed"):
+                t["_st_sib_reviewed"] = True
+                return "sibling_disambiguation"
+            return ""
+        fx_sib._selective_thinking_step_reason = _sib_reason
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_sib.run("sib after recovery"), "ok5")
+        self.assertEqual(
+            [e[1]["reason"] for e in fx_sib.events if e[0] == "selective_thinking_enabled"],
+            ["recovery", "sibling_disambiguation"],
+        )
+        self._assert_deepseek_protocol_compliant(self, calls_sib[2]["messages"], thinking_enabled=True)
+
+        # Back-to-back step_failed stays suppressed at since_last == 1 (only step 2 gets recovery, not step 3)
+        b2b_results = [
+            LoopToolResult("bad 1", kind="read", state="refused", error_code="invalid_arguments"),
+            LoopToolResult("bad 2", kind="read", state="refused", error_code="invalid_arguments"),
+        ]
+        replies_b2b = [
+            reply(call("probe")),
+            {**reply(call("probe")), "reasoning_content": "step2-rec"},
+            reply(call("finish", status="done", answer="ok6")),
+        ]
+        fx_b2b, _calls_b2b = self._fixture(replies_b2b, lambda *_a: b2b_results.pop(0))
+        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
+            self.assertEqual(fx_b2b.run("back-to-back fail"), "ok6")
+        self.assertEqual(
+            [e[1]["reason"] for e in fx_b2b.events if e[0] == "selective_thinking_enabled"],
+            ["recovery"],
+        )
+
     def test_non_recoverable_policy_write_and_format_rejections_do_not_trigger_recovery(self):
         import os
 
