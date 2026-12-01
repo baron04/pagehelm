@@ -73,7 +73,6 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 | `fill` | 交接前结构化表单预填与一键撤销（`undoFormFill`） |
 | `search` | 绑定页面搜索栏并核验已应用的搜索条件摘要 |
 | `source` | 白名单源码规则检索与只读路由候选 |
-| `values` | 发起修改提案前按当前操作员身份检索合法候选值 |
 | `updates` | 对称平铺 `ConventionWritePort`（`update_record` 与可逆 `toggle_record_status`） |
 
 ### `ConventionWritePort` 可选能力（`WRITE_PORT_OPTIONAL`）

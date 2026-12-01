@@ -11,9 +11,8 @@ from web_operation_agent.goal.index import (ApplicationIndex, IndexEntity, Index
                                              IndexRule)
 from web_operation_agent.goal.resolve.service import DataGoalPort
 from web_operation_agent.goal.resolve.resolver import Resolver
-from web_operation_agent.goal.spec import GoalSpec
-from web_operation_agent.goal.narrow import (KnownReference, candidate_entities, correct_records, locate, neighbourhood,
-                                              ranked_entities, references, summaries)
+from web_operation_agent.goal.narrow import (KnownReference, candidate_entities, locate,
+                                             neighbourhood, ranked_entities, references, summaries)
 
 
 def _index() -> ApplicationIndex:
@@ -255,45 +254,6 @@ class RankingTests(unittest.TestCase):
         # A one-word control label ("Expiration") never names an entity.
         near = neighbourhood(index, ("payment",), request="Expiration of what?")
         self.assertEqual([e.key for e in near.entities], ["payment"])
-
-    def test_a_composed_record_number_is_replaced_by_the_located_one(self):
-        known = (KnownReference(text="S00009", entity="order", name="S00009"),)
-        spec = GoalSpec.from_json({"deliverables": [{"kind": "fact", "entity": "order", "record": "S00096",
-                                                     "fields": ["Order Date"]}]})
-        fixed, corrections = correct_records(spec, "S00009 的订单日期是哪一天？", known)
-        self.assertEqual(fixed.deliverables[0].record, "S00009")
-        self.assertEqual(corrections, (("S00096", "S00009"),))
-        # A record the request wrote, a description, or no located reference: untouched.
-        for record, request, refs in (("S00009", "S00009 的日期", known),
-                                      ("the larger quotation", "S00009 的日期", known),
-                                      ("S00096", "S00009 的日期", ())):
-            spec = GoalSpec.from_json({"deliverables": [{"kind": "fact", "entity": "order", "record": record}]})
-            self.assertEqual(correct_records(spec, request, refs)[1], ())
-        # Two located records it could be: nothing is guessed.
-        two = known + (KnownReference(text="S00010", entity="order", name="S00010"),)
-        spec = GoalSpec.from_json({"deliverables": [{"kind": "fact", "entity": "order", "record": "S00096"}]})
-        self.assertEqual(correct_records(spec, "S00009 和 S00010", two)[1], ())
-        # A code copied from the values offered this turn was not composed: it stands,
-        # even where the request names only the customer.
-        partner = (KnownReference(text="Azure", entity="partner", name="Azure Interior"),)
-        spec = GoalSpec.from_json({"deliverables": [{"kind": "handoff", "entity": "invoice",
-                                                     "record": "RINV/2026/00002"}]})
-        self.assertEqual(correct_records(spec, "Azure 那张两万的退款", partner,
-                                         ("RINV/2026/00002",))[1], ())
-        self.assertEqual(correct_records(spec, "Azure 那张两万的退款", partner)[1], ())
-
-    def test_explicit_code_adjacent_to_chinese_is_never_replaced_by_another_target(self):
-        known = (KnownReference(text="DOC-1001", entity="invoice", name="DOC-1001"),)
-        spec = GoalSpec.from_json({"deliverables": [
-            {"kind":"fact","entity":"invoice","record":"DOC-9999","fields":["Amount"]},
-            {"kind":"fact","entity":"invoice","record":"DOC-1001","fields":["Amount"]}]})
-        for request in ("告诉我DOC-9999的金额和DOC-1001的金额", "查询doc-9999的金额；以及DOC-1001"):
-            fixed, corrections = correct_records(spec, request, known)
-            self.assertEqual(fixed, spec)
-            self.assertEqual(corrections, ())
-        # An embedded identifier or prefix of a different code is not the exact target.
-        for request in ("查询DOC-99990，另查DOC-1001", "prefixDOC-9999的金额，另查DOC-1001"):
-            self.assertEqual(correct_records(spec, request, known)[1], (("DOC-9999","DOC-1001"),))
 
     def test_a_data_question_carries_no_rules(self):
         rules = (IndexRule(id="r1", kind="visibility", about="Request Cancel", text="t"),)

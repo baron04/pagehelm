@@ -16,7 +16,7 @@ from typing import Protocol
 from ...state.identity import OperationContext
 from ..data import DataPort, DataRefused, Schema
 from ..index import ApplicationIndex
-from ..ports import Candidate, Resolution, capabilities_of
+from ..ports import Resolution, capabilities_of
 from ..spec import GoalSpec
 from .resolver import Ambiguous, Resolver
 from .words import norm
@@ -59,12 +59,6 @@ class DataGoalPort:
     def resolve(self, spec: GoalSpec, *, context: OperationContext | None = None,
                 current_path: str = "") -> Resolution:
         return self._resolver(self.index(context=context)).resolve(spec)
-
-    def candidates(self, *, entities: tuple[str, ...] = (), known: tuple = (),
-                   dates: tuple[str, ...] = (), context: OperationContext | None = None
-                   ) -> tuple[Candidate, ...]:
-        return self._resolver(self.index(context=context)).candidates(
-            entities=entities, known=known, dates=dates)
 
     def locate_reference(self, text: str, *, context: OperationContext | None = None,
                          entities: tuple[str, ...] = ()):

@@ -73,7 +73,6 @@ Enabled only when the host injects an allowlisted `SourceTree` (`runtime_source=
 | `fill` | Structured pre-handover form prefill with `undoFormFill` |
 | `search` | Binding native page search inputs and verifying applied search criteria |
 | `source` | Compiled source rules and read-only route candidates |
-| `values` | Looking up valid same-actor candidate values before write proposals |
 | `updates` | Symmetric flat `ConventionWritePort` (`update_record`, `toggle_record_status`) |
 
 ### `ConventionWritePort` Optional Capabilities (`WRITE_PORT_OPTIONAL`)

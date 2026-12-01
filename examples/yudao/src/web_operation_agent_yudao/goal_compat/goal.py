@@ -178,8 +178,7 @@ class YudaoGoalData:
             self._index = self._rules_index = None
 
     def capabilities(self) -> frozenset[str]:
-        # Candidate values are records found by name, which every entity here offers.
-        return frozenset({"values", "lines"} | ({"sections"} if self._native_sections else set())
+        return frozenset({"lines"} | ({"sections"} if self._native_sections else set())
                          | ({"source"} if self._source is not None else set()))
 
     def index(self, *, context=None) -> ApplicationIndex:
@@ -797,7 +796,7 @@ class YudaoGoalData:
             return ()
         exact = re.fullmatch(r"(.+)（ID=([0-9]+)）", text.strip())
         if exact is not None:
-            # Candidate references carry both the actor-read name and ID. Re-read
+            # An exact reference carries both the actor-read name and ID. Re-read
             # the exact record rather than searching a possibly truncated list or
             # choosing one of several records with the same name. Neither part of
             # the reference is authority; both must agree with this actor's read.

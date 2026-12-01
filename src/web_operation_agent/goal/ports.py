@@ -28,24 +28,6 @@ class Fact:
 
 
 @dataclass(frozen=True)
-class Candidate:
-    """A real value of the application offered to the model before it declares ("values"):
-    a record, one of a record's lines, a linked record, a field. The core numbers them;
-    `display` is the exact name a declaration is bound to."""
-    #: record | line | link | field | choice | filter
-    kind: str
-    entity: str
-    display: str
-    #: What tells it apart from its neighbours: a date, an amount, a quantity.
-    detail: str = ""
-    id: str = ""
-    #: The conditions this value stands for as (field label, exact value) pairs, when a
-    #: name alone does not pick it out: one line of one record is its record and its
-    #: item, since the same item is on many records' lines.
-    binds: tuple[tuple[str, str], ...] = ()
-
-
-@dataclass(frozen=True)
 class Aggregate:
     subject: str
     count: int
@@ -219,12 +201,10 @@ REQUIRED = ("index", "records", "facts", "aggregates", "pages")
 #: tabs on a record's page ("sections"), the lines a record's form embeds ("lines"),
 #: business controls to point at ("handoffs"), entering a value before handing over
 #: ("fill"), free text searched on a page ("search"), rules compiled from the
-#: deployment's source ("source"), real values offered before the declaration --
-#: a named record's lines, a named partner's documents -- through
-#: `candidates(entities=, known=, context=)` ("values"), and symmetric flat record
-#: updates / two-state status toggles over same-actor readback ("updates").
+#: deployment's source ("source"), and symmetric flat record updates / two-state status
+#: toggles over same-actor readback ("updates").
 OPTIONAL = frozenset({"facets", "paging", "sections", "lines", "handoffs", "fill", "search", "source",
-                      "values", "updates"})
+                      "updates"})
 
 
 class GoalPort(Protocol):
@@ -251,5 +231,5 @@ def capabilities_of(port) -> frozenset[str]:
     return frozenset(str(name) for name in method()) & OPTIONAL
 
 
-__all__ = ["Aggregate", "Candidate", "Fact", "FormPlan", "GoalPort", "OPTIONAL", "PagePlan", "REQUIRED", "Resolution",
+__all__ = ["Aggregate", "Fact", "FormPlan", "GoalPort", "OPTIONAL", "PagePlan", "REQUIRED", "Resolution",
            "Resolved", "capabilities_of"]

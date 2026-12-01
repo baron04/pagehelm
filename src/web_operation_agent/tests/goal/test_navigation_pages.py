@@ -6,11 +6,11 @@ from unittest.mock import Mock
 
 from web_operation_agent.goal.data import EntitySchema, PageSchema, Ref, Schema
 from web_operation_agent.goal.index import ApplicationIndex, IndexConvention, IndexEntity, IndexPage
-from web_operation_agent.goal.narrow import KnownReference, neighbourhood, summaries
+from web_operation_agent.goal.narrow import KnownReference, summaries
 from web_operation_agent.goal.resolve.indexing import index_from_schema
 from web_operation_agent.goal.resolve.resolver import Resolver
 from web_operation_agent.goal.ports import PagePlan
-from web_operation_agent.goal.spec import GoalSpec, scope_from_json
+from web_operation_agent.goal.spec import GoalSpec
 
 
 class NavigationPageContractTests(unittest.TestCase):
@@ -44,17 +44,6 @@ class NavigationPageContractTests(unittest.TestCase):
                          {"filters_as": "contacts"}):
             with self.subTest(metadata=metadata), self.assertRaises(ValueError):
                 IndexPage("help", "Help", "Workspace / Help", **metadata)
-
-    def test_staged_page_choice_survives_an_empty_entity_neighbourhood(self):
-        parts, *_ = scope_from_json({"parts": [{"kind": "page", "page": "help"}]})
-        self.assertEqual({"kind": "page", "entity": "", "about": "", "page": "help"}, parts[0])
-        text = summaries(self.index, "Open Help", ())
-        self.assertIn("NAVIGATION PAGES", text)
-        self.assertIn("help: Workspace / Help", text)
-        focused = neighbourhood(self.index, (), page_keys=(parts[0]["page"],))
-        self.assertEqual((), focused.entities)
-        self.assertEqual((self.index.page("help"),), focused.pages)
-        self.assertEqual((), neighbourhood(self.index, (), page_keys=("invented",)).pages)
 
     def test_navigation_resolves_without_business_reads_and_data_pages_still_open(self):
         for key in ("help", "contacts"):

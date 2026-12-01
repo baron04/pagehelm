@@ -20,7 +20,6 @@ from .lines import LinesMixin
 from .locate import LocateMixin
 from .phrases import Phrases
 from .scope import ScopeMixin
-from .values import ValuesMixin
 from .view import EntityView
 from .words import foreign, norm, period, tokens
 
@@ -51,7 +50,7 @@ class Found(tuple):
         return ref.display
 
 
-class Resolver(ScopeMixin, LocateMixin, LinesMixin, ValuesMixin):
+class Resolver(ScopeMixin, LocateMixin, LinesMixin):
     """Resolves one declaration against one index and one port; not shared across turns."""
 
     def __init__(self, port: DataPort, index: ApplicationIndex, schema: Schema, *,

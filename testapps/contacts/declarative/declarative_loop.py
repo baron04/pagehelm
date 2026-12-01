@@ -31,7 +31,6 @@ from web_operation_agent.execution.turn_tables import (
     date_range,
 )
 from web_operation_agent.goal.index import ApplicationIndex, IndexEntity, IndexField, IndexPage
-from web_operation_agent.goal.ports import Candidate
 from web_operation_agent.privacy import SessionHandoffPolicy, redact_sensitive_assignments
 from web_operation_agent.state.identity import OperationContext, PrincipalError
 from .declarative import DeclarativeApplicationAdapter
@@ -136,8 +135,6 @@ class DeclarativeGoalPort:
 
     def capabilities(self) -> frozenset[str]:
         caps: set[str] = set()
-        if self._entities:
-            caps.add("values")
         if any(p.sections for p in self._adapter.spec.pages):
             caps.add("sections")
         if self._forms or any(e.detail_route_template for e in self._entities):
@@ -150,35 +147,6 @@ class DeclarativeGoalPort:
 
     def _rows_for(self, spec: EntitySpec) -> list[dict]:
         return self._executor.fetch_rows(spec.name)
-
-    def candidates(
-        self, *, entities: tuple[str, ...] = (), known: tuple = (), dates: tuple[str, ...] = (), context: OperationContext | None = None,
-    ) -> tuple[Candidate, ...]:
-        self._require_actor(context)
-        matched = [spec for spec in self._entities if any(self._entity_matches(spec, e) for e in entities)]
-        out: list[Candidate] = []
-        for spec in matched:
-            obs = self.page_reader(context) if self.page_reader is not None else None
-            rows = self._rows_for(spec)
-            current = None
-            if obs is not None and spec.detail_route_template:
-                path = urlsplit(obs.url).path
-                if obs.render_state == "ready" and obs.record_route == path and obs.page_route == path:
-                    current = next((row for row in rows if path == spec.detail_route_template.format(id=row[spec.id_field])), None)
-                fresh = self.page_reader(context)
-                if fresh.epoch != obs.epoch or fresh.content_digest != obs.content_digest:
-                    current = None
-            ordinary = [
-                Candidate(kind="record", entity=spec.name, display=str(row.get(spec.name_field, row[spec.id_field])), detail=_display_cell(row.get(spec.detail_field)) if spec.detail_field else "")
-                for row in rows[:20] if current is None or row[spec.id_field] != current[spec.id_field]
-            ]
-            if current is not None:
-                ordinary.insert(0, Candidate(kind="record", entity=spec.name, display=f"{current.get(spec.name_field, current[spec.id_field])}（ID={current[spec.id_field]}）", detail="Currently rendered record read under the active actor."))
-            out.extend(ordinary)
-            if len(out) >= 20:
-                break
-        return tuple(out[:20])
-
 
 class DeclarativeModelGoalPort:
     """Model-loop GoalPort exposing implemented UI/update capabilities."""

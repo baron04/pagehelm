@@ -8,12 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import re
-from urllib.parse import urlsplit
 
 from web_operation_agent.goal.index import (ApplicationIndex, IndexEntity, IndexField,
                                              IndexPage)
-from web_operation_agent.goal.ports import (Aggregate, Candidate, Fact, FormPlan, PagePlan, Resolution,
-                                            Resolved)
+from web_operation_agent.goal.ports import Aggregate, Fact, FormPlan, PagePlan, Resolution, Resolved
 from web_operation_agent.goal.spec import Deliverable, GoalSpec
 from web_operation_agent.goal.resolve.resolver import navigation_only, navigation_refused
 from web_operation_agent.state.identity import OperationContext, PrincipalError
@@ -84,43 +82,11 @@ class ContactsGoalPort:
                 entry.reference: entry.route for entry in catalog.entries if entry.route}
 
     def capabilities(self) -> frozenset[str]:
-        """Beyond the required level this application offers tabs on its vendor desks,
-        the creation handoff and candidate values (its contacts); it has no page filters,
-        search box or lines."""
-        return frozenset({"sections", "handoffs", "values"}
+        """Beyond the required level this application offers tabs on its vendor desks
+        and the creation handoff; it has no page filters, search box or lines."""
+        return frozenset({"sections", "handoffs"}
                          | ({"fill"} if self._form_prefill else set())
                          | ({"updates"} if self._convention_updates else set()))
-
-    def candidates(self, *, entities: tuple[str, ...] = (), known: tuple = (),
-                   dates: tuple[str, ...] = (), context: OperationContext | None = None):
-        """The contacts this actor sees, when the request is about contacts: a small
-        application offers its records outright, each with the email that tells two
-        similar names apart."""
-        self._require_actor(context)
-        if not any(_norm(e) in {"contacts", "contact"} for e in entities):
-            return ()
-        observation = self.page_reader(context) if self.page_reader is not None else None
-        observed_epoch = observation.epoch if observation is not None else None
-        observed_digest = observation.content_digest if observation is not None else None
-        rows = self._executor._contact_rows()
-        current = None
-        if observation is not None:
-            path = urlsplit(observation.url).path
-            if (observation.render_state == "ready" and observation.record_route == path
-                    and observation.page_route == path):
-                current = next((row for row in rows if path == f"/contacts/{row['id']}"), None)
-            fresh = self.page_reader(context)
-            if (fresh.epoch != observed_epoch or fresh.content_digest != observed_digest):
-                current = None
-        ordinary = [Candidate(kind="record", entity="contacts", display=row["name"],
-                              detail=row.get("email") or "") for row in rows[:20]
-                    if current is None or row["id"] != current["id"]]
-        if current is not None:
-            ordinary.insert(0, Candidate(kind="record", entity="contacts",
-                display=f"{current['name']}（ID={current['id']}）",
-                detail="Currently rendered record; name read under the active actor. "
-                       "Use this candidate for current-record references, not the URL identifier."))
-        return tuple(ordinary[:20])
 
     def resolve(self, spec: GoalSpec, *, context: OperationContext | None = None,
                 current_path: str = "") -> Resolution:

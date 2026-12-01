@@ -164,9 +164,6 @@ class AgentTurnConfig:
     #: what was typed there and loses the page's own state, so it is on by default.
     confirm_page_operations: bool = True
     require_identity: bool = False
-    #: Refresh the Agent's own observation before resolving data reads. A page
-    #: query hint is not current merely because its declaration was current.
-    observe_before_reads: bool = False
     #: Start with only the request and registered tools. Browser context and its control
     #: lease are acquired on the first page tool; repository/API answers need neither.
     defer_page_context: bool = False
@@ -232,7 +229,6 @@ class AgentTurnConfig:
                 or not isinstance(self.skill_first, bool)
                 or not isinstance(self.confirm_page_operations, bool)
                 or not isinstance(self.require_identity, bool)
-                or not isinstance(self.observe_before_reads, bool)
                 or not isinstance(self.defer_page_context, bool)
                 or not isinstance(self.require_page_route, bool)
                 or not isinstance(self.require_task_contract, bool)):

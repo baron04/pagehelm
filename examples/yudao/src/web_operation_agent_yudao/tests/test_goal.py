@@ -531,7 +531,6 @@ class YudaoGoalDataTests(unittest.TestCase):
         self.data.rows("crm/contract", all_of(), fields=("name",))
         scenes = [p.get("sceneType") for path, p in self.client.calls if path == "crm/contract/page"]
         self.assertEqual(scenes, [1, 2, 3])
-        self.assertIn("values", self.data.capabilities())
 
     def test_a_condition_is_pushed_down_only_where_it_loses_no_match(self):
         self.data.count("crm/contract", all_of(Compare("customerId", "in", ("5",)),
@@ -1130,15 +1129,6 @@ class NameLookupTests(unittest.TestCase):
         # One entity's name alone begins with it: that record.
         self.assertEqual(self.port.locate_names(("瑞达",), entities=("crm/contract",)),
                          (("瑞达", "crm/contract", "瑞达实施服务合同"),))
-
-    def test_ambiguous_name_is_not_a_unique_reference_but_offers_full_candidates(self):
-        port = DataGoalPort(YudaoGoalData(_TwinClient(), DOCS))
-        found = port.locate_names(("云帆企业版合同",), entities=("crm/contract",))
-        self.assertEqual(found, ())
-        candidates = port.candidates(entities=("crm/contract",),
-                                     known=(("crm/contract", "云帆企业版合同"),))
-        self.assertEqual([c.display for c in candidates], [
-            "云帆企业版合同（杭州云帆科技有限公司）", "云帆企业版合同（苏州瑞达精密机械有限公司）"])
 
 
 if __name__ == "__main__":

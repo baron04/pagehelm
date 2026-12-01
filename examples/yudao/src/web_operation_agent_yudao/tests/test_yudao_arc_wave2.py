@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import inspect
 import json
@@ -23,7 +24,6 @@ from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
 from web_operation_agent.execution.turn_trace import TurnTrace
 from web_operation_agent.goal.data import DataRefused
 from web_operation_agent.goal.index import ApplicationIndex, IndexEntity, IndexPage
-from web_operation_agent.goal.ports import Candidate
 from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
 from web_operation_agent.schemas import ActionReceipt
 from web_operation_agent.schemas.browser import PageObservation
@@ -102,6 +102,14 @@ def _principal(actor_id: str = "1", workspace_id: str = "101", tenant_id: str = 
         scopes=("yudao.read",),
     )
 
+
+
+@dataclass(frozen=True)
+class _Record:
+    kind: str
+    entity: str
+    display: str
+    id: str = ""
 
 class _ConcurrentTestClient(Client):
     """Thread-safe synthetic Yudao client tracking actor-bound worker reads and optional delays."""
@@ -193,7 +201,7 @@ class _FakeGoalData:
     def _display(self, entity: str, record: dict) -> str:
         return str(record.get("name") or "")
 
-    def find(self, entity: str, query: str, *, limit: int = 8, context=None) -> tuple[Candidate, ...]:
+    def find(self, entity: str, query: str, *, limit: int = 8, context=None) -> tuple[_Record, ...]:
         scope = getattr(_TURN_ACTOR_LOCAL, "scope", None)
         if not isinstance(scope, dict) or scope.get("client") is not self._client:
             raise AssertionError("worker thread did not bind turn actor scope")
@@ -206,7 +214,7 @@ class _FakeGoalData:
         page = self._client.get("crm/customer/page", pageNo=1, pageSize=limit, name=query)
         rows = page["list"] if isinstance(page, dict) else []
         return tuple(
-            Candidate(
+            _Record(
                 kind="record",
                 entity=entity,
                 display=str(row["name"]),
@@ -215,8 +223,8 @@ class _FakeGoalData:
             for row in rows
         )
 
-    def read(self, entity: str, identifier: str, fields=()) -> Candidate:
-        return Candidate(kind="record", entity=entity, id=str(identifier), display="星河科技")
+    def read(self, entity: str, identifier: str, fields=()) -> _Record:
+        return _Record(kind="record", entity=entity, id=str(identifier), display="星河科技")
 
     def record_address(self, entity: str, identifier: str) -> str:
         return f"/{entity}/detail/{identifier}"
@@ -228,7 +236,7 @@ class _FakeGoalPort:
         self.review = None
 
     def capabilities(self):
-        return frozenset({"fill", "fields", "facets", "sections", "paging", "lines", "values", "handoffs"})
+        return frozenset({"fill", "fields", "facets", "sections", "paging", "lines", "handoffs"})
 
     def index(self, context=None):
         return self.data.index()

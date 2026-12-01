@@ -4,12 +4,9 @@ Source provenance proves copying, not semantic completeness or write authority.
 """
 from __future__ import annotations
 
-from copy import deepcopy
-import json
 import re
 
 from ..business.errors import BusinessToolRequestError
-from ..business.tools.registry import validate_input
 
 _QUOTED_TEXT = re.compile(r'''"([^"\n]*)"|(?<!\w)'([^'\n]*)'(?!\w)|“([^”]*)”|‘([^’]*)’|「([^」]*)」|『([^』]*)』|«([^»]*)»''')
 _LITERAL_TOKEN = re.compile(r"[A-Za-z0-9_]+(?:[.@+\-][A-Za-z0-9_]+)*")
@@ -174,29 +171,3 @@ def require_literal_inputs(
                 f"input.{path} must copy a value supplied by the person in full, preserving case")
 
 
-def bind_input_sources(inputs, definition, texts):
-    """Resolve literal source references before validating the installed inputs.
-
-    The task declaration is the only semantic reading. References can select
-    current or bounded historical user text, never assistant or application data.
-    A source reference cannot change case or copy a visibly truncated value.
-    """
-    result = deepcopy(inputs)
-    for path in definition.literal_inputs:
-        target = result
-        keys = path.split(".")
-        for key in keys[:-1]:
-            target = target.get(key) if isinstance(target, dict) else None
-        if not isinstance(target, dict) or keys[-1] not in target:
-            continue  # The installed schema diagnoses missing required fields.
-        source = target[keys[-1]]
-        if (not isinstance(source, dict) or set(source) != {"source", "text"}
-                or type(source["source"]) is not int or not 0 <= source["source"] < len(texts)
-                or not isinstance(source["text"], str)):
-            raise BusinessToolRequestError(f"input.{path} requires a user-text source reference")
-        value = source["text"]
-        if value and not literal_supplied(value, (texts[source["source"]],)):
-            raise BusinessToolRequestError(f"input.{path} must copy a value supplied by the person in full, preserving case")
-        target[keys[-1]] = value
-    validate_input(json.loads(definition.input_json), result)
-    return result

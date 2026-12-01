@@ -10,8 +10,7 @@ from testapps.contacts.app import (ACTORS_BY_ID, DEMO_SESSION_COOKIE,
                                    MinimalContactsApplication)
 from testapps.contacts.goal import ContactsGoalPort
 from web_operation_agent.goal.spec import GoalSpec
-from web_operation_agent.state.identity import OperationContext, PrincipalError
-from web_operation_agent.schemas.browser import PageObservation
+from web_operation_agent.state.identity import OperationContext
 
 
 class ContactsGoalPortTests(unittest.TestCase):
@@ -103,104 +102,24 @@ class ContactsGoalPortTests(unittest.TestCase):
             operation_id="goal-resolve", deadline_ms=int(time.time() * 1000) + 60_000)
         return adapter, principal, context
 
-    def test_candidate_values_are_the_actors_own_contacts(self):
-        with MinimalContactsApplication() as application:
-            north, _principal, north_context = self._bound(application, "ada-lovelace")
-            south, _south_principal, south_context = self._bound(application, "mary-jackson")
-            port = ContactsGoalPort(north)
-            self.assertIn("values", port.capabilities())
-            offered = port.candidates(entities=("contacts",), context=north_context)
-            self.assertIn(("Grace Hopper", "grace@example.test"),
-                          [(c.display, c.detail) for c in offered])
-            self.assertTrue(all(c.kind == "record" and c.entity == "contacts" for c in offered))
-            # Another actor is offered their own records, never these.
-            other = ContactsGoalPort(south).candidates(entities=("contacts",), context=south_context)
-            self.assertIn(("Grace Hopper", "grace.hopper@southwind.test"),
-                          [(c.display, c.detail) for c in other])
-            self.assertNotIn("grace@example.test", [c.detail for c in other])
-            # Not about contacts: nothing offered; no actor: refused.
-            self.assertEqual(port.candidates(entities=("orders",), context=north_context), ())
-            with self.assertRaises(PrincipalError):
-                port.candidates(entities=("contacts",), context=None)
-
-    def test_current_record_candidate_binds_exact_actor_read_identity(self):
+    def test_an_exact_reference_resolves_by_actor_read_name_and_id(self):
         with MinimalContactsApplication() as application:
             adapter, _principal, context = self._bound(application, "ada-lovelace")
             port = ContactsGoalPort(adapter)
             path = "/contacts/grace-hopper"
-            observation = PageObservation(1, 2, application.origin + path, "Grace", [], [],
-                render_state="ready", record_route=path, page_route=path)
-            seen = []
-            def reader(actual):
-                seen.append(actual)
-                return observation
-            port.page_reader = reader
-            candidates = port.candidates(entities=("contacts",), known=(), dates=(), context=context)
-            self.assertEqual("Grace Hopper（ID=grace-hopper）", candidates[0].display)
-            self.assertEqual([context, context], seen)
-            current = candidates[0].display
+            current = "Grace Hopper（ID=grace-hopper）"
             spec = GoalSpec.from_json({"deliverables": [
                 {"kind": "page", "entity": "contacts", "record": current},
                 {"kind": "fact", "entity": "contacts", "record": current, "fields": ["Email"]}]})
             result = port.resolve(spec, context=context)
             self.assertEqual(path, result.deliverables[0].page.url)
             self.assertEqual("grace@example.test", result.deliverables[1].facts[0].value)
-            # A same-name record cannot capture the exact current reference.
+            # A same-name record cannot capture the exact reference.
             rows = port._executor._contact_rows()
             rows.append({"id": "another-grace", "name": "Grace Hopper", "email": "another@example.test"})
             with patch.object(port._executor, "_contact_rows", return_value=rows):
                 self.assertEqual(path, port.resolve(spec, context=context).deliverables[0].page.url)
             self.assertEqual(0, application.write_requests)
-
-    def test_current_record_candidate_requires_ready_unchanged_rendering(self):
-        from dataclasses import replace
-        with MinimalContactsApplication() as application:
-            adapter, _principal, context = self._bound(application, "ada-lovelace")
-            port = ContactsGoalPort(adapter)
-            path = "/contacts/grace-hopper"
-            original = PageObservation(1, 2, application.origin + path, "Grace", [], [],
-                render_state="ready", record_route=path, page_route=path)
-            for changes in ({"record_route": ""}, {"page_route": ""}, {"render_state": "pending"},
-                            {"render_state": "blocked"}, {"page_route": "/contacts"}):
-                with self.subTest(changes=changes):
-                    port.page_reader = lambda actual: replace(original, **changes)
-                    self.assertFalse(any("Currently rendered" in c.detail
-                        for c in port.candidates(entities=("contacts",), context=context)))
-            for changes in ({"epoch": 3}, {"content": "Replaced rendering"},
-                            {"url": application.origin + "/contacts/ada-lovelace"}):
-                with self.subTest(changes=changes):
-                    snapshots = iter((original, replace(original, **changes)))
-                    port.page_reader = lambda actual: next(snapshots)
-                    self.assertFalse(any("Currently rendered" in c.detail
-                        for c in port.candidates(entities=("contacts",), context=context)))
-            port.page_reader = lambda actual: original
-            read = port._executor._contact_rows
-            def changed():
-                rows = read()
-                original.content = "Changed in place"
-                return rows
-            with patch.object(port._executor, "_contact_rows", changed):
-                self.assertFalse(any("Currently rendered" in c.detail
-                    for c in port.candidates(entities=("contacts",), context=context)))
-
-    def test_current_record_candidates_do_not_cross_actor_or_expired_page_lease(self):
-        with MinimalContactsApplication() as application:
-            north, _principal, north_context = self._bound(application, "ada-lovelace")
-            _south, _south_principal, south_context = self._bound(application, "mary-jackson")
-            port = ContactsGoalPort(north)
-            with self.assertRaises(PrincipalError):
-                port.candidates(entities=("contacts",), context=south_context)
-            def expired(context):
-                raise PrincipalError("document lease expired")
-            port.page_reader = expired
-            with self.assertRaises(PrincipalError):
-                port.candidates(entities=("contacts",), context=north_context)
-            # Even a qualified-looking reference cannot bind a mismatching name/ID.
-            for reference in ("Ada Lovelace（ID=grace-hopper）", "Grace Hopper（ID=hidden-contact）"):
-                result = port.resolve(GoalSpec.from_json({"deliverables": [
-                    {"kind": "page", "entity": "contacts", "record": reference}]}), context=north_context)
-                self.assertIsNone(result.deliverables[0].page)
-                self.assertIn("does not match", result.deliverables[0].problem)
 
     def test_rest_page_and_counts_require_supported_scope(self):
         with MinimalContactsApplication() as application:

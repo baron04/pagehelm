@@ -552,56 +552,5 @@ DECLARE_SCOPE_TOOL = {
             "required": ["parts"]}}}
 
 
-def scope_from_json(payload: object) -> tuple[list[dict], bool, str, bool]:
-    """The first step's answer: (parts, write_intent, unsupported, about_assistant),
-    leniently read."""
-    if isinstance(payload, str):
-        payload = json.loads(payload)
-    if isinstance(payload, list):
-        payload = {"parts": payload}
-    if not isinstance(payload, dict):
-        raise ValueError("scope must be an object")
-    raw = payload.get("parts")
-    if raw is None and payload.get("kind"):
-        raw = [payload]
-    raw = raw or []
-    if isinstance(raw, str):
-        # The parts written as a JSON string inside the object.
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError("parts must be an array") from exc
-    if isinstance(raw, dict):
-        raw = [raw] if raw.get("kind") else list(raw.values())
-    if not isinstance(raw, list):
-        raise ValueError(f"parts must be an array, not {type(raw).__name__}")
-    parts = []
-    for item in raw[:_MAX_DELIVERABLES]:
-        if not isinstance(item, dict):
-            continue
-        kind = _text(item.get("kind"), "kind").lower()
-        if kind not in KINDS:
-            raise ValueError(f"part kind must be one of {', '.join(KINDS)}")
-        part = {"kind": kind, "entity": _text(item.get("entity"), "entity"),
-                "about": _text(item.get("about"), "about")}
-        if item.get("page") is not None:
-            part["page"] = _text(item.get("page"), "scope page")
-        if item.get("rules") is True:
-            part["rules"] = True
-        names = item.get("names")
-        if isinstance(names, list):
-            written = [" ".join(str(n).split())[:80] for n in names if isinstance(n, str) and n.strip()][:4]
-            if written:
-                part["names"] = written
-        terms = item.get("terms")
-        if isinstance(terms, list):
-            words = [" ".join(str(t).split())[:40] for t in terms if isinstance(t, str) and t.strip()][:3]
-            if words:
-                part["terms"] = words
-        parts.append(part)
-    return (parts, bool(payload.get("write_intent", False)),
-            _reason(payload.get("unsupported")), payload.get("about_assistant") is True)
-
-
 __all__ = ["DECLARE_GOAL_TOOL", "DECLARE_SCOPE_TOOL", "Deliverable", "Filter", "GoalSpec", "KINDS",
            "Metric", "PageSpec", "scope_from_json"]
