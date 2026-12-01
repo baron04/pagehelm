@@ -6,6 +6,10 @@
 
 Once added to your web app, PageHelm lets users handle everyday tasks in natural language—querying data, opening screens, filtering lists, filling forms, or updating records. Instead of clicking through menus, configuring filters, and typing fields by hand, users simply state their goal and let the assistant plan and run the steps.
 
+## Demo Video
+
+https://github.com/user-attachments/assets/e8ea45a7-0a71-40b8-bf3d-3381f071d2fd
+
 ## Try Asking
 
 These examples come from the bundled Yudao admin demo (its UI is in Chinese; the prompts are translated):
