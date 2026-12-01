@@ -7,7 +7,9 @@
  * application integrations can offset viewport-fixed overlays and clamp wide dialogs/drawers
  * (`position: fixed`) away from the pushed drawer without altering closed-panel layout.
  */
-import {useEffect} from 'react'
+import {useEffect, useLayoutEffect} from 'react'
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
 export function narrowPage(root: HTMLElement, width: number): () => void {
   const hadStyle = root.hasAttribute('style')
@@ -52,7 +54,9 @@ export function narrowPage(root: HTMLElement, width: number): () => void {
 
 /** Narrow the page while `width` is a number; restore it when it is null or on unmount. */
 export function usePageNarrowing(width: number | null): void {
-  useEffect(() => {
+  // Layout-phase effect keeps host page width and drawer width atomic in the same frame,
+  // avoiding a 1-frame overlap while dragging the drawer edge.
+  useIsomorphicLayoutEffect(() => {
     if (width === null || typeof document === 'undefined') return
     return narrowPage(document.documentElement, width)
   }, [width])
