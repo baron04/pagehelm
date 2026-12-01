@@ -189,6 +189,7 @@ class NativeSubmitTests(_Setup, unittest.TestCase):
         card = self.ex.s.approvals.cards[0]
         texts = {d.label: d.text for d in card.details}
         self.assertEqual(texts["手机"], "13800000000 → 13900000000")
+        self.assertFalse([k for k in texts if k.startswith("值来源：")])   # the person's own words
         self.assertEqual(self.ex.native_submit.record["mobile"], "13900000000")
         self.assertEqual([a for a, _ in self.ex.dispatched].count("form_submit"), 1)
         kinds = [e for e, _ in self.ex.s.events]
@@ -334,6 +335,8 @@ class ReviewRegressionTests(_Setup, unittest.TestCase):
         self.assertEqual(out.state, "completed", out.feedback)
         checks = [f for e, f in self.ex.s.events if e == "native_submit_value_sources"][0]["checks"]
         self.assertEqual(checks[0]["source"], "candidate")
+        texts = {d.label: d.text for d in self.ex.s.approvals.cards[0].details}
+        self.assertEqual(texts["值来源：手机"], "13911112222：取自页面或本轮读到的记录，不是你的原话")
 
     def test_a_receipt_for_another_field_does_not_source_a_value(self):
         self.ex.form = {**LOADED, "mobile": "13911112222"}

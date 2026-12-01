@@ -40,6 +40,12 @@ from ..schemas.approval_details import ApprovalDetail
 
 MAX_MODEL_BYTES = 200_000
 MAX_CHANGES = 150
+#: How the card names a value that did not come from the person's own words.
+_SOURCE_NOTES = {
+    "candidate": "取自页面或本轮读到的记录，不是你的原话",
+    "receipt": "取自本轮的查询或换算结果，不是你的原话",
+    "mixed": "部分来自你的话，部分取自页面或本轮读到的记录",
+}
 MODES = frozenset({"create", "update", "action"})
 _TOKEN = re.compile(r"[0-9a-f]{32}")
 _DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?$")
@@ -384,9 +390,10 @@ class SubmitCard:
             out.append(derived_detail(("页面打开时：" + label)[:200],
                 f"改成了 {_show(change.before)}，已还原为 {_show(change.after)}"))
         for label, value, source in self.value_sources:
-            if not source:
-                out.append(derived_detail(("值来源：" + label)[:200],
-                    f"{_show(value)}：没在你的话里找到这个值"))
+            if source == "user_text":
+                continue                    # the person's own words need no label
+            note = _SOURCE_NOTES.get(source, "没在你的话里找到这个值")
+            out.append(derived_detail(("值来源：" + label)[:200], f"{_show(value)}：{note}"[:2000]))
         return normalize_approval_details(out)
 
     def effect(self) -> str:

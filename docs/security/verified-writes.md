@@ -18,6 +18,8 @@ Prompts, Skill files, source excerpts, and prior session turns grant no write pe
 
 A host can also roll writes out to listed tenants or people with `WOA_WRITE_ACTORS` (unset = everyone) and cap how many approved writes one actor dispatches per rolling hour with `WOA_WRITE_LIMIT_PER_HOUR` (unset = unlimited). Both apply to API writes and native submits alike, the cap is shared by the actor's sessions, and both are checked before the approval card, so nobody is asked to approve a write that would then be refused.
 
+On a native form submit, every new value must come from the person's words, a record or result read this turn, or the field's loaded text. The approval card labels each value that did not come from the person's own words, so they can see which values were taken from the page.
+
 ## 2. `WritePipeline` Stages
 
 `WritePipeline` unifies all four write routes (typed Skill writes, convention flat updates/toggles, typed status operations, and native form submission) across six stages `(a)–(f)`:
