@@ -75,10 +75,10 @@ def _fold_dict_label(text: object) -> str:
 
 
 def get_compiled_writes_mode() -> str:
-    """Resolve `WOA_COMPILED_WRITES_MODE` (`full` default | `clean_flat` | `skills_plus_light` | `skills_only`)."""
+    """Resolve `WOA_COMPILED_WRITES_MODE` (`clean_flat` default | `full` | `skills_plus_light` | `skills_only`)."""
     raw = str(os.environ.get("WOA_COMPILED_WRITES_MODE") or "").strip().lower()
     if not raw:
-        return "full"
+        return "clean_flat"
     if raw not in COMPILED_WRITES_MODES:
         raise ValueError(
             f"WOA_COMPILED_WRITES_MODE must be one of {', '.join(sorted(COMPILED_WRITES_MODES))}"

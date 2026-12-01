@@ -30,8 +30,8 @@ services:
   agent:
     # The assistant host, on when the owner has put the model provider's settings in
     # /opt/yudao/agent.env (deploy.sh then enables the profile). It reads yudao as each
-    # signed-in person, with their own token. This release keeps typed writes and
-    # edit prefill disabled. Page work runs under
+    # signed-in person, with their own token. Form prefill and reviewed writes are enabled
+    # by default (set WOA_READ_ONLY=true in /opt/yudao/agent.env for a read-only host). Page work runs under
     # release-reviewed handlers (cloud/native-policy/pages.json), the method fence and
     # the server's own read-only window (patches/server); the host's nginx sends the API
     # and /woa/page-guard through port 48093 (cloud/nginx.native-guard.locations.conf).
@@ -47,8 +47,7 @@ services:
               "--native-read-policy", "/opt/native-policy/fence.json",
               "--native-page-policy", "/opt/native-policy/pages.json",
               "--native-money-policy", "/opt/native-policy/verified-money.json",
-              "--native-filter-semantics", "/opt/native-policy/filters.json",
-              "--read-only", "--no-native-edit-prefill"]
+              "--native-filter-semantics", "/opt/native-policy/filters.json"]
     volumes:
       - agent-state:/var/lib/woa-yudao
       - ${YUDAO_CACHE}/native-policy:/opt/native-policy:ro

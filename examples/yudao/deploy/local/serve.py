@@ -234,6 +234,8 @@ def main():
         "WOA_DAILY_ALLOWANCE_CNY", "WOA_DAILY_TOTAL_CAP_CNY",
         "WOA_MONTHLY_TOTAL_CAP_CNY", "WOA_MAX_SESSIONS", "WOA_TURN_TIMEOUT_S",
         "WOA_COMPILED_WRITES_MODE", "WOA_REASONING_SCENARIO",
+        "WOA_SELECTIVE_THINKING", "WOA_SELECTIVE_THINKING_EFFORT",
+        "WOA_SELECTIVE_THINKING_MAX_CALLS", "WOA_SELECTIVE_THINKING_MAX_TOKENS",
     )
     env = {key: os.environ[key] for key in keys if os.environ.get(key)}
     settings = Settings(environment, os.environ["WOA_LOCAL_CHECKOUT_ID"], os.environ["WOA_LOCAL_PUBLIC_ORIGIN"],

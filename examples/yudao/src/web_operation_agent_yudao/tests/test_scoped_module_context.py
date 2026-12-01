@@ -425,8 +425,9 @@ class ScopedModuleContextTests(unittest.TestCase):
                 self.assertNotIn("create_record", rendered)
                 self.assertNotIn("assign_record_relations", rendered)
 
-        # 2. `clean_flat`: keeps clean flat `wms/warehouse` (`code` + `name`), prunes unbound required `*Id` (`mes/dv/check-plan` `machineryTypeId`)
-        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "clean_flat"}):
+        # 2. Default (unset `WOA_COMPILED_WRITES_MODE`) resolves to `clean_flat`: keeps clean flat `wms/warehouse` (`code` + `name`), prunes unbound required `*Id` (`mes/dv/check-plan` `machineryTypeId`)
+        env_no_mode = {k: v for k, v in os.environ.items() if k != "WOA_COMPILED_WRITES_MODE"}
+        with patch.dict(os.environ, env_no_mode, clear=True):
             self.assertEqual(get_compiled_writes_mode(), "clean_flat")
             self.assertEqual(get_yudao_write_route_capability(), YUDAO_WRITE_ROUTE_CAPABILITY)
             wdir = build_yudao_write_directory(docs=docs)

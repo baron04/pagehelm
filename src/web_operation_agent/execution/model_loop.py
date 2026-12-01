@@ -42,10 +42,14 @@ def _normalize_compiled_inputs(op_name: str, raw: object) -> object:
 
 
 def _selective_thinking_config() -> tuple[bool, int, str, int]:
-    """Read opt-in server policy bounds for selective lightweight thinking."""
-    enabled = str(os.environ.get("WOA_SELECTIVE_THINKING") or "").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
+    """Read server policy bounds for selective lightweight recovery thinking (enabled by default; opt out via false/0/off/no)."""
+    raw_enabled = str(os.environ.get("WOA_SELECTIVE_THINKING") or "").strip().lower()
+    if not raw_enabled:
+        enabled = True
+    elif raw_enabled in {"0", "false", "no", "off"}:
+        enabled = False
+    else:
+        enabled = True
     try:
         max_calls = int(str(os.environ.get("WOA_SELECTIVE_THINKING_MAX_CALLS") or "2").strip())
     except ValueError:

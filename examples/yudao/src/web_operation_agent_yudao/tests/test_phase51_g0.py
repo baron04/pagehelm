@@ -108,6 +108,13 @@ class _MockWriteClient:
 
 
 class Phase51G0Tests(unittest.TestCase):
+    def setUp(self) -> None:
+        import os
+
+        env_patch = patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "full"}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
     def test_resident_convention_skill_silently_loaded_and_select_compatible(self):
         client = _MockWriteClient()
         docs = {"paths": {}, "components": {"schemas": {}}}

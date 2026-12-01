@@ -371,6 +371,14 @@ class FakeGoalData:
 
 
 class YudaoConventionWritesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        env_patch = patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "full"}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
     def test_compiler_filters_non_flat_and_extracts_vue_scales_and_dicts(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = _write_synthetic_release(Path(tmp))
