@@ -310,7 +310,7 @@ scan cannot resolve stay unannotated. The labels describe how a read filters; th
 withhold no data and refuse no read. The cloud example and `./local` supply the file.
 This is not the removed legacy page-filtering `--native-filter-policy`.
 
-Without `--native-writes` it has no write path; with it, see the end of this section.
+Reviewed writes (in `clean_flat` mode by default via `WOA_COMPILED_WRITES_MODE`) and form prefill are enabled on the hosted server unless `--read-only` or `WOA_READ_ONLY=true` is set; see the end of this section.
 What the model is shown leaves out the application's navigation menu and
 names the regions that scroll; only an element listed there may be acted on. A dropdown,
 a radio group and a date box are marked as what they are, and the two boxes of a date
@@ -532,10 +532,7 @@ field entry and submit remain disabled until their separate form qualification.
 - `conventions/reference.json` holds what the reference organisation means by some words, as the owner reviewed them (客户 is the CRM customer, 产品 the ERP product unless the person is on a CRM product page, 成交 an approved contract, 新签 a contract dated by its 下单日期, 订单 every ERP sales order, 回款 money received, 公告 a 通知公告 record of type 公告, an approval process one of the person's own, 我能看的 every record the account may read). `YudaoApplication` loads it unless given another file or none; `--no-conventions` runs without it.
 - `YudaoSource` optionally compiles the deployment's rules from the bound release's server and admin UI (`--source-root` holding `server/` and `ui/`, `--source-release` naming the release): when a button shows (its `v-if` and `v-hasPermi`), when a form field cannot be changed (its input's `:disabled` condition on the record or on how the form was opened; conditions on the page's own state are left out), and what the operation a button calls refuses (the service method's `throw exception(...)` under its `if`, with the module's error message), both tied to the operation's URL and cited as `path:lines@release sha256:...`. The rules are shown to the model only for a question about how the application behaves; a question about data is read with the same index as without them.
 
-`YudaoApplication` composes generic read tools under `yudao.read`. Mutations are off
-by default; the host's explicit `--native-writes` (goal or slim executor) enables thirty-nine reviewed CRM, ERP (including units, settlement accounts and twelve document status transitions), system organisation/notice, mall catalog/promotion status, member tag/group, OA announcement and workflow category
-operations with a persistent mutation journal, supporting Skill, fresh visible approval
-and same-actor readback. It does not enable browser submission. The identity port refuses
+`YudaoApplication` composes generic read tools under `yudao.read` (`native_writes=False` in direct Python composition unless opted in). On the hosted CLI and Docker deployments (`./local` and `compose.cloud.yaml`), form prefill and reviewed writes (curated domain Skills plus `clean_flat` flat convention writes, configurable via `WOA_COMPILED_WRITES_MODE`) are enabled by default unless `--read-only` or `WOA_READ_ONLY=true` is set, with a persistent mutation journal, fresh visible approval and same-actor readback. It does not enable unapproved browser submission. The identity port refuses
 unless the browser token and the server reader
 identify the same user and tenant. Credential renewal invalidates data caches and metadata
 bindings; expired or denied reads preserve authentication/permission errors. The shared

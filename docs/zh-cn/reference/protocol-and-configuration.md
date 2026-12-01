@@ -20,6 +20,7 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 | `AGENT_OPENAI_API_KEY` | 字符串密钥 | 通用 OpenAI 兼容端点密钥（`"ollama"` 与自托管端点可留空） |
 | `AGENT_MODEL_SELF_HOSTED` | `"true"` \| `"false"`；托管商业厂商禁止设为 `"true"` | `"ollama"` 默认 `"true"`，其余默认 `"false"`；启用后按零成本参考计价，免登记 `policies/prices.json` |
 | `WOA_READ_ONLY` | `"true"` \| `"false"` | 可选熔断开关：默认 `"false"`（表单预填与适配器已注册写操作默认可用）；设为 `"true"` 时关闭全部后台写入（与 `WOA_NATIVE_WRITES` 冲突时拒绝启动） |
+| `WOA_SELECTIVE_THINKING` | `"true"` \| `"false"` | 默认 `"true"`：对支持思考的模型启用受限低档恢复思考（默认 `WOA_SELECTIVE_THINKING_EFFORT=low`、`MAX_CALLS=2`、`MAX_TOKENS=2048`）；不支持或自托管模型自动忽略；设为 `"false"` 可显式关闭 |
 | `WOA_DAILY_ALLOWANCE_CNY` | 有限正数 `> 0` 且 `<= 1,000,000` | 单用户每日 CNY 上限（线上默认 `5.0`，`./local` 默认 `20.0`） |
 | `WOA_DAILY_TOTAL_CAP_CNY` | 有限正数 `> 0` 且 `<= 1,000,000` | 全进程每日原子预留上限（未设不启用） |
 | `WOA_MONTHLY_TOTAL_CAP_CNY` | 有限正数 `> 0` 且 `<= 1,000,000` | 全进程每月原子预留上限（未设不启用） |

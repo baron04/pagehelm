@@ -20,6 +20,7 @@ This reference covers PageHelm configuration rules, the HTTP/SSE transport proto
 | `AGENT_OPENAI_API_KEY` | Secret string | Generic OpenAI-compatible API key (optional for `"ollama"` and self-hosted endpoints) |
 | `AGENT_MODEL_SELF_HOSTED` | `"true"` \| `"false"`; rejected for `"deepseek"`, `"qwen"`, `"openai"` | `"true"` for `"ollama"`, `"false"` otherwise; uses explicit zero-cost reference pricing instead of `policies/prices.json` |
 | `WOA_READ_ONLY` | `"true"` \| `"false"` | Optional kill-switch: defaults to `"false"` (form prefill and adapter-registered writes enabled); set `"true"` to disable all backend writes (conflicts with `WOA_NATIVE_WRITES` fail at startup) |
+| `WOA_SELECTIVE_THINKING` | `"true"` \| `"false"` | Defaults to `"true"`: enables bounded low-effort recovery thinking on supported models (`WOA_SELECTIVE_THINKING_EFFORT=low`, `MAX_CALLS=2`, `MAX_TOKENS=2048`); silently ignored for unsupported/self-hosted models; set `"false"` to disable |
 | `WOA_DAILY_ALLOWANCE_CNY` | Finite float `> 0` and `<= 1,000,000` | Per-actor daily CNY cap (`5.0` hosted, `20.0` local) |
 | `WOA_DAILY_TOTAL_CAP_CNY` | Finite float `> 0` and `<= 1,000,000` | Process-wide daily atomic reserve cap (unset = disabled) |
 | `WOA_MONTHLY_TOTAL_CAP_CNY` | Finite float `> 0` and `<= 1,000,000` | Process-wide monthly atomic reserve cap (unset = disabled) |

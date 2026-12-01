@@ -1503,15 +1503,9 @@ def run_all_scenarios() -> list[dict[str, Any]]:
         steps=[
             _tool_reply(("call_api", {"path": "/admin-api/orders/page", "params": json.dumps({"pageNo": 1, "pageSize": 10})})),
             _tool_reply(("sql", {"query": "SELECT COUNT(*) AS cnt, SUM(amount) AS total_amount FROM t1"})),
-            lambda msgs, _tools: _tool_reply(("finish", {
+            _tool_reply(("finish", {
                 "status": "done",
                 "answer": "共 2 条销售订单，总金额 1300。",
-                "items": [{
-                    "item": "共 2 条销售订单，总金额 1300",
-                    "kind": "data",
-                    "status": "delivered",
-                    "receipts": _extract_all_receipts(msgs),
-                }],
             })),
         ],
     ))
@@ -1525,15 +1519,9 @@ def run_all_scenarios() -> list[dict[str, Any]]:
                 ("search_api", {"keyword": "优惠券"}),
             ),
             _tool_reply(("sql", {"query": "SELECT COUNT(*) AS cnt FROM t1"})),
-            lambda msgs, _tools: _tool_reply(("finish", {
+            _tool_reply(("finish", {
                 "status": "done",
                 "answer": "共 2 条销售订单，已检索优惠券接口。",
-                "items": [{
-                    "item": "共 2 条销售订单",
-                    "kind": "data",
-                    "status": "delivered",
-                    "receipts": _extract_all_receipts(msgs),
-                }],
             })),
         ],
     ))
@@ -1561,15 +1549,9 @@ def run_all_scenarios() -> list[dict[str, Any]]:
         confirm_page_operations=True,
         steps=[
             _tool_reply(("goto", {"path": "/crm/customer"})),
-            lambda msgs, _tools: _tool_reply(("finish", {
+            _tool_reply(("finish", {
                 "status": "done",
                 "answer": "已打开客户管理页面。",
-                "items": [{
-                    "item": "打开客户管理页面",
-                    "kind": "page",
-                    "status": "delivered",
-                    "receipts": [_extract_receipt(msgs)],
-                }],
             })),
         ],
     ))
@@ -1582,15 +1564,9 @@ def run_all_scenarios() -> list[dict[str, Any]]:
         steps=[
             _tool_reply(("load_skill", {"skill": "crm-contact-update"})),
             _tool_reply(("crm_contact_update", {"target": "林舟", "changes": {"mobile": "13800000002"}})),
-            lambda msgs, _tools: _tool_reply(("finish", {
+            _tool_reply(("finish", {
                 "status": "done",
                 "answer": "已将林舟的手机改为 13800000002。",
-                "items": [{
-                    "item": "修改林舟手机号为 13800000002",
-                    "kind": "write",
-                    "status": "delivered",
-                    "receipts": [_extract_receipt(msgs)],
-                }],
             })),
         ],
     ))
@@ -1651,15 +1627,9 @@ def run_all_scenarios() -> list[dict[str, Any]]:
         row_state=_coupon_row_state(),
         steps=[
             _tool_reply(("request_submit", {"index": 1})),
-            lambda msgs, _tools: _tool_reply(("finish", {
+            _tool_reply(("finish", {
                 "status": "done",
                 "answer": "已停用优惠券模板合成满减券。",
-                "items": [{
-                    "item": "停用优惠券模板合成满减券",
-                    "kind": "write",
-                    "status": "delivered",
-                    "receipts": [_extract_receipt(msgs)],
-                }],
             })),
         ],
     ))
@@ -1697,15 +1667,9 @@ def run_all_scenarios() -> list[dict[str, Any]]:
         steps=[
             _tool_reply(("input", {"index": 1, "text": "13800000002"})),
             _tool_reply(("request_submit", {"index": 2})),
-            lambda msgs, _tools: _tool_reply(("finish", {
+            _tool_reply(("finish", {
                 "status": "done",
                 "answer": "已将联系人林舟的手机号预填为 13800000002，尚未提交。",
-                "items": [{
-                    "item": "预填林舟手机号为 13800000002 并标出保存",
-                    "kind": "page",
-                    "status": "delivered",
-                    "receipts": [_extract_receipt(msgs)],
-                }],
             })),
         ],
     ))
@@ -1816,15 +1780,9 @@ def run_all_scenarios() -> list[dict[str, Any]]:
                     "changes": [{"field": "description", "value": "新说明"}],
                 },
             })),
-            lambda msgs, _tools: _tool_reply(("finish", {
+            _tool_reply(("finish", {
                 "status": "done",
                 "answer": "已将合成满减券的使用说明改为新说明。",
-                "items": [{
-                    "item": "修改合成满减券使用说明为新说明",
-                    "kind": "write",
-                    "status": "delivered",
-                    "receipts": [_extract_receipt(msgs)],
-                }],
             })),
         ],
     ))
