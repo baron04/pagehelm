@@ -86,6 +86,25 @@ class CardTests(unittest.TestCase):
         self.assertIn("编号 7", card.target)
         self.assertEqual(card.proposal().tool, "native_form_update")
 
+    def test_value_source_labels_never_push_a_card_past_its_bounds(self):
+        from dataclasses import replace
+        card = update_card(mobile="13900000000")
+        base = len(card.details())
+        many = tuple((f"字段{i}", "x" * 1900, "candidate") for i in range(400))
+        details = replace(card, value_sources=many).details()   # no ValueError
+        self.assertEqual(len(details), 200)
+        self.assertLessEqual(sum(len(d.label.encode()) + len(d.text.encode()) for d in details), 64000)
+        self.assertGreater(len(details), base)
+        wide = tuple((f"字段{i}", "汉" * 160, "candidate") for i in range(400))
+        details = replace(card, value_sources=wide).details()     # stops at the byte bound
+        self.assertLess(len(details), 200)
+        self.assertLessEqual(sum(len(d.label.encode()) + len(d.text.encode()) for d in details), 64000)
+        labelled = replace(card, value_sources=(("手机", "13900000000", "user_text"),
+                                                ("客户", "甲公司", "receipt"))).details()
+        labels = [d.label for d in labelled]
+        self.assertNotIn("值来源：手机", labels)
+        self.assertIn("值来源：客户", labels)
+
     def test_changes_the_person_did_not_ask_for_are_listed_apart(self):
         card = build_card(conventions=CONVENTIONS, loaded=form(LOADED), form=form({**LOADED, "mobile": "1", "ownerUserId": 9}),
                           page="/crm/contact", button="保存", mode="update", record_id="7",

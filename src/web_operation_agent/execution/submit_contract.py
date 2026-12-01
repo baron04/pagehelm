@@ -36,7 +36,7 @@ from ..business.write_pipeline import (
     normalize_approval_details,
     target_rule_detail,
 )
-from ..schemas.approval_details import ApprovalDetail
+from ..schemas.approval_details import MAX_DETAIL_BYTES, MAX_DETAILS, ApprovalDetail
 
 MAX_MODEL_BYTES = 200_000
 MAX_CHANGES = 150
@@ -389,11 +389,20 @@ class SubmitCard:
             label, _ = self._line(change, form)
             out.append(derived_detail(("页面打开时：" + label)[:200],
                 f"改成了 {_show(change.before)}，已还原为 {_show(change.after)}"))
+        out = list(normalize_approval_details(out))
+        # Source labels are informational: they take only the room the card has left,
+        # so they can never push a card past its bounded projection.
+        used = sum(len(d.label.encode()) + len(d.text.encode()) for d in out)
         for label, value, source in self.value_sources:
             if source == "user_text":
                 continue                    # the person's own words need no label
             note = _SOURCE_NOTES.get(source, "没在你的话里找到这个值")
-            out.append(derived_detail(("值来源：" + label)[:200], f"{_show(value)}：{note}"[:2000]))
+            row = derived_detail(("值来源：" + label)[:200], f"{_show(value)}：{note}"[:2000])
+            size = len(row.label.encode()) + len(row.text.encode())
+            if len(out) >= MAX_DETAILS or used + size > MAX_DETAIL_BYTES:
+                break
+            out.append(row)
+            used += size
         return normalize_approval_details(out)
 
     def effect(self) -> str:

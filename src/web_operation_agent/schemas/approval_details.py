@@ -1,6 +1,10 @@
 """Full user-reviewable effects, separate from private native request bodies."""
 from dataclasses import dataclass
 
+#: Bounds of one card's projected details: row count and label+text bytes.
+MAX_DETAILS = 200
+MAX_DETAIL_BYTES = 64000
+
 
 @dataclass(frozen=True, slots=True)
 class ApprovalDetail:
@@ -21,7 +25,7 @@ class ApprovalDetail:
 
 
 def validate_details(details):
-    if (not isinstance(details, tuple) or len(details) > 200
+    if (not isinstance(details, tuple) or len(details) > MAX_DETAILS
             or any(not isinstance(d, ApprovalDetail) for d in details)
-            or sum(len(d.label.encode()) + len(d.text.encode()) for d in details) > 64000):
+            or sum(len(d.label.encode()) + len(d.text.encode()) for d in details) > MAX_DETAIL_BYTES):
         raise ValueError("approval details exceed their bounded projection")
