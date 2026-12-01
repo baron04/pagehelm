@@ -23,6 +23,16 @@ from ..host.accounts import load_account
 
 #: yudao's "not logged in" code.
 _UNAUTHORIZED = 401
+_MAX_RECORDED_CALLS = 2000
+_REAL_URLOPEN = urllib.request.urlopen
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect())
 _READ_CHECKPOINT = ContextVar("yudao_read_checkpoint", default=None)
 _FENCED_GETS_GUARD: ContextVar[frozenset[str] | None] = ContextVar("yudao_fenced_gets_guard", default=None)
 
@@ -183,15 +193,14 @@ class YudaoClient:
         request = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False,
             allow_nan=False).encode(), method=method, headers={"tenant-id": self._tenant,
             "Content-Type": "application/json", "Authorization": f"Bearer {token}"})
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl): return None
-        opener = urllib.request.build_opener(NoRedirect())
         with self._lock:
             self.calls.append(f"{method} {path}")
+            if len(self.calls) > _MAX_RECORDED_CALLS:
+                del self.calls[:-_MAX_RECORDED_CALLS]
         from web_operation_agent.business.dispatch_evidence import mutation_transport
         with mutation_transport() as transport:
             try:
-                with opener.open(request, timeout=self._timeout) as response:
+                with _NO_REDIRECT_OPENER.open(request, timeout=self._timeout) as response:
                     payload = json.load(response)
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
@@ -293,9 +302,14 @@ class YudaoClient:
         data = json.dumps(body).encode() if body is not None else None
         with self._lock:
             self.calls.append(f"{method} {path}")
+            if len(self.calls) > _MAX_RECORDED_CALLS:
+                del self.calls[:-_MAX_RECORDED_CALLS]
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
+            open_fn = (_NO_REDIRECT_OPENER.open
+                       if urllib.request.urlopen is _REAL_URLOPEN
+                       else urllib.request.urlopen)
+            with open_fn(request, timeout=self._timeout) as response:
                 payload = json.load(response)
         except urllib.error.HTTPError as exc:
             # The transport's authorization status must not turn into a retryable

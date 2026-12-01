@@ -377,6 +377,7 @@ class YudaoHost:
             if (config.native_writes or config.native_write_preparation) else None
         )
         self._lock = threading.RLock()
+        self._key_locks: dict[tuple[str, str, str], list] = {}
         self._writes_cond = threading.Condition(self._lock)
         self._warm_lock = threading.RLock()
         self._warm_done = threading.Event()
@@ -483,6 +484,28 @@ class YudaoHost:
                 self._api_documents = documents
             return self._api_documents
 
+    @contextlib.contextmanager
+    def _bootstrap_key_lock(self, key: tuple[str, str, str]):
+        """Serialize concurrent bootstraps for the same (tenant, actor, instance) without holding `_lock`."""
+        with self._lock:
+            key_locks = getattr(self, "_key_locks", None)
+            if key_locks is None:
+                key_locks = self._key_locks = {}
+            entry = key_locks.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                key_locks[key] = entry
+            entry[1] += 1
+        entry[0].acquire()
+        try:
+            yield
+        finally:
+            entry[0].release()
+            with self._lock:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    key_locks.pop(key, None)
+
     def bootstrap(self, token: str, tenant: str, instance: str) -> dict:
         from .page_guard import WINDOW_KEY
         if self.draining:
@@ -494,6 +517,7 @@ class YudaoHost:
         if (not token or not tenant.isdigit() or not isinstance(instance, str)
                 or len(instance) > 80 or not WINDOW_KEY.fullmatch(instance)):
             raise BootstrapRefused(401, "sign_in_required")
+        self.forget_closed()
         client = YudaoClient.for_token(self.config.api_base, token, tenant)
         try:
             # Verify the browser token before assembling optional write tools: their
@@ -502,17 +526,19 @@ class YudaoHost:
             identity_port = YudaoIdentityPort(self.config.api_base, client, native_writes=native_writes)
             page = identity_port.page_identity(token)
             key = (tenant, page.actor_id, instance)
-            with self._lock:
-                if self._draining:
-                    raise BootstrapRefused(503, "server_draining")
-                self.forget_closed()
-                active = self._sessions.get(key)
+            with self._bootstrap_key_lock(key):
+                with self._lock:
+                    if self._draining:
+                        raise BootstrapRefused(503, "server_draining")
+                    active = self._sessions.get(key)
                 if active is not None:
                     try:
                         active.session.channel.validate_live()
                     except Exception:  # noqa: BLE001 -- a session that ended is replaced
+                        with self._lock:
+                            if self._sessions.get(key) is active:
+                                self._sessions.pop(key, None)
                         active.session.close("bootstrap_replaced")
-                        self._sessions.pop(key, None)
                         gc.collect()
                     else:
                         # The same person, the page's newer token: the session goes on reading
@@ -535,9 +561,16 @@ class YudaoHost:
                     page, delegation_id="yudao-" + uuid.uuid4().hex,
                     lifetime_s=self.config.principal_lifetime_s)
                 session = self._open(app, principal, key, page_window)
-                self.forget_closed()
-                self._sessions[key] = _Active(session=session, client=client,
-                                              delegation_id=principal.delegation_id)
+                with self._lock:
+                    if self._draining:
+                        draining = True
+                    else:
+                        draining = False
+                        self._sessions[key] = _Active(session=session, client=client,
+                                                      delegation_id=principal.delegation_id)
+                if draining:
+                    session.close("server_draining")
+                    raise BootstrapRefused(503, "server_draining")
                 return self._browser_bootstrap(session)
         except PrincipalError as exc:
             raise BootstrapRefused(401, "sign_in_required") from exc
@@ -1035,8 +1068,33 @@ def _rotate_and_prune_audit(
     return rotated, pruned, preserved
 
 
+_REAL_THREADING_HTTP_SERVER = ThreadingHTTPServer
+
+
+class _BootstrapHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exception(), (BrokenPipeError, ConnectionResetError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
+_BOOTSTRAP_SOCKET_TIMEOUT_S = 30.0
+
+
 def _handler(host: YudaoHost):
     class Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(_BOOTSTRAP_SOCKET_TIMEOUT_S)
+
+        def handle_one_request(self) -> None:
+            try:
+                super().handle_one_request()
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
+
         def log_message(self, _format, *_args):  # requests carry tokens; nothing is logged
             pass
 
@@ -1074,12 +1132,20 @@ def _handler(host: YudaoHost):
                 self._json(404, {"error": "not_found"})
                 return
             try:
-                length = int(self.headers.get("Content-Length") or 0)
+                raw_length = self.headers.get("Content-Length")
+                try:
+                    length = int(raw_length) if raw_length is not None and raw_length != "" else 0
+                except ValueError as exc:
+                    raise BootstrapRefused(400, "invalid_request") from exc
+                if length < 0:
+                    raise BootstrapRefused(400, "invalid_request")
                 if length > _MAX_BODY:
                     raise BootstrapRefused(413, "too_large")
                 try:
                     body = json.loads(self.rfile.read(length) or b"{}")
-                except json.JSONDecodeError:
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise BootstrapRefused(400, "invalid_request") from exc
+                if not isinstance(body, dict):
                     raise BootstrapRefused(400, "invalid_request")
                 auth = self.headers.get("Authorization") or ""
                 token = auth[7:].strip() if auth.startswith("Bearer ") else ""
@@ -1302,7 +1368,8 @@ def main(argv=None) -> int:
     # Read the API documentation once in the background, so the first person to ask after
     # a start waits for a document already on its way instead of starting the slow read.
     threading.Thread(target=host._warm_api_docs, daemon=True).start()
-    http = ThreadingHTTPServer((host.config.bootstrap_host, host.config.bootstrap_port), _handler(host))
+    server_cls = _BootstrapHTTPServer if ThreadingHTTPServer is _REAL_THREADING_HTTP_SERVER else ThreadingHTTPServer
+    http = server_cls((host.config.bootstrap_host, host.config.bootstrap_port), _handler(host))
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: (host.begin_drain(), stop.set()))
     threading.Thread(target=http.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()

@@ -106,11 +106,12 @@ def _etag_matches(header: str, etag: str) -> bool:
 
 class _QuietThreadingHTTPServer(ThreadingHTTPServer):
     """Suppress transport noise when a document closes its long-poll sockets."""
+    daemon_threads = True
 
     def handle_error(self, request, client_address) -> None:
         import sys
 
-        if isinstance(sys.exception(), (BrokenPipeError, ConnectionResetError)):
+        if isinstance(sys.exception(), (BrokenPipeError, ConnectionResetError, TimeoutError)):
             return
         super().handle_error(request, client_address)
 
@@ -218,6 +219,10 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
         server_version = "WOAEmbeddedGateway/1"
         protocol_version = "HTTP/1.1"
 
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(max(30.0, float(sse_wait_s) + 15.0))
+
         def log_message(self, _format, *_args):
             # Request paths contain a session id and Authorization contains a capability.
             # The product ledger records semantic events explicitly; default access logs do not.
@@ -226,7 +231,7 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
         def handle_one_request(self) -> None:
             try:
                 super().handle_one_request()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 self.close_connection = True
 
         def finish(self) -> None:

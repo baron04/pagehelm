@@ -1245,6 +1245,136 @@ class NativeCliTests(unittest.TestCase):
             self.assertEqual(host.bootstrap.call_count, 4)
             self.assertEqual(sleep_mock.call_count, 3)
 
+    def test_bootstrap_endpoint_rejects_malformed_content_length_and_non_object_json(self):
+        import http.client
+        import threading
+        from unittest.mock import Mock
+        from web_operation_agent_yudao.host import native_server as native
+
+        self.assertTrue(native._BootstrapHTTPServer.daemon_threads)
+        host = Mock()
+        httpd = native._BootstrapHTTPServer(("127.0.0.1", 0), native._handler(host))
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        for raw_headers, body in (
+            ({"Content-Length": "-1"}, b""),
+            ({"Content-Length": "abc"}, b""),
+            ({"Content-Length": "2"}, b"[]"),
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=5)
+            try:
+                conn.putrequest("POST", "/bootstrap", skip_accept_encoding=True)
+                for k, v in raw_headers.items():
+                    conn.putheader(k, v)
+                conn.endheaders()
+                if body:
+                    conn.send(body)
+                resp = conn.getresponse()
+                payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(resp.status, 400, (raw_headers, body, payload))
+                self.assertEqual(payload, {"error": "invalid_request"})
+            finally:
+                conn.close()
+        host.bootstrap.assert_not_called()
+
+    def test_yudao_client_blocks_read_redirects_and_bounds_recorded_calls(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from web_operation_agent.goal.data import DataRefused
+        from web_operation_agent_yudao.reads import client as yclient
+
+        seen_paths: list[str] = []
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_GET(self):
+                seen_paths.append(self.path)
+                if self.path.endswith("/redirect-me"):
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/admin-api/target")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps({"code": 0, "data": {"ok": True}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        t.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        c = yclient.YudaoClient.for_token(f"http://127.0.0.1:{srv.server_port}", "tok-1", "1", timeout_s=5)
+        with self.assertRaises(DataRefused):
+            c.get("redirect-me")
+        self.assertEqual(seen_paths, ["/admin-api/redirect-me"])
+
+        with patch.object(yclient, "_MAX_RECORDED_CALLS", 3):
+            for i in range(6):
+                c.get(f"ok-{i}")
+        self.assertEqual(len(c.calls), 3)
+        self.assertEqual(c.calls[-1], "GET ok-5")
+
+    def test_bootstrap_key_lock_does_not_hold_global_lock_and_cleans_up(self):
+        import threading
+        from web_operation_agent_yudao.host.native_server import YudaoHost
+
+        host = YudaoHost.__new__(YudaoHost)
+        host._lock = threading.RLock()
+        host._key_locks = {}
+        key = ("1", "actor-1", "tab-1")
+        with host._bootstrap_key_lock(key):
+            # Global `_lock` must remain acquirable from another thread while a key lock is held.
+            acquired = threading.Event()
+
+            def probe():
+                if host._lock.acquire(timeout=1.0):
+                    try:
+                        acquired.set()
+                    finally:
+                        host._lock.release()
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=2.0)
+            self.assertTrue(acquired.is_set())
+        self.assertEqual(host._key_locks, {})
+
+    def test_actor_knowledge_reuses_compiled_openapi_index_across_instances(self):
+        from unittest.mock import Mock
+        from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
+
+        docs = {
+            "paths": {
+                "/admin-api/crm/customer/page": {
+                    "get": {"summary": "获得客户分页", "tags": ["管理后台 - CRM 客户"]},
+                },
+                "/admin-api/crm/customer/export": {
+                    "get": {"summary": "导出客户", "tags": ["管理后台 - CRM 客户"]},
+                },
+            },
+            "components": {"schemas": {"CustomerRespVO": {"type": "object"}}},
+        }
+        client = Mock()
+        client.get.return_value = {"user": {"nickname": "Tester"}, "menus": []}
+        k1 = ActorKnowledge(client, docs)
+        k2 = ActorKnowledge(client, docs)
+        k1._load()
+        k2._load()
+        self.assertIs(k1._ops, k2._ops)
+        self.assertIs(k1._by_path, k2._by_path)
+        self.assertIs(k1._schemas, k2._schemas)
+        self.assertEqual([op["path"] for op in k1._ops], ["/admin-api/crm/customer/page"])
+
 
 if __name__ == "__main__":
     unittest.main()

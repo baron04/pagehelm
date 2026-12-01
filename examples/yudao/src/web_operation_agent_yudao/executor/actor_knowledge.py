@@ -1,6 +1,7 @@
 """Actor-scoped menu and OpenAPI read-only knowledge for Yudao."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime
 import inspect
@@ -284,6 +285,43 @@ def _cell_values(rows, column_names=None, cap=400, *, entity_slug: str = ""):
     return bound + raw_keys + records + ref_cands, bound
 
 
+_OPENAPI_INDEX_LOCK = threading.Lock()
+_OPENAPI_INDEX_CACHE: OrderedDict[int, tuple[dict, dict, tuple[dict, ...], dict[str, dict]]] = OrderedDict()
+_OPENAPI_INDEX_CACHE_LIMIT = 8
+
+
+def _compiled_openapi_index(docs: dict) -> tuple[dict, tuple[dict, ...], dict[str, dict]]:
+    """Build or reuse the actor-independent OpenAPI GET index for a loaded docs object."""
+    doc_id = id(docs)
+    with _OPENAPI_INDEX_LOCK:
+        hit = _OPENAPI_INDEX_CACHE.get(doc_id)
+        if hit is not None and hit[0] is docs:
+            _OPENAPI_INDEX_CACHE.move_to_end(doc_id)
+            return hit[1], hit[2], hit[3]
+    schemas = (docs.get("components") or {}).get("schemas") or {}
+    ops_list = []
+    for path, item in (docs.get("paths") or {}).items():
+        op = item.get("get") if isinstance(item, dict) else None
+        if not path.startswith("/admin-api/") or not isinstance(op, dict):
+            continue
+        if any(mark in path for mark in ("/export", "/import", "/download")):
+            continue
+        ops_list.append({
+            "path": path,
+            "summary": op.get("summary") or "",
+            "tag": (op.get("tags") or [""])[0].replace("管理后台 - ", ""),
+            "op": op,
+        })
+    ops = tuple(ops_list)
+    by_path = {op["path"]: op for op in ops}
+    with _OPENAPI_INDEX_LOCK:
+        _OPENAPI_INDEX_CACHE[doc_id] = (docs, schemas, ops, by_path)
+        _OPENAPI_INDEX_CACHE.move_to_end(doc_id)
+        while len(_OPENAPI_INDEX_CACHE) > _OPENAPI_INDEX_CACHE_LIMIT:
+            _OPENAPI_INDEX_CACHE.popitem(last=False)
+    return schemas, ops, by_path
+
+
 class ActorKnowledge:
     """The signed-in actor's menu pages and the application's read-only API, searchable."""
 
@@ -329,17 +367,10 @@ class ActorKnowledge:
     def _learn(self):
         docs = self._docs() if callable(self._docs) else self._docs
         self._loaded_docs = docs if isinstance(docs, dict) else None
-        self._schemas = (docs.get("components") or {}).get("schemas") or {}
-        ops = []
-        for path, item in (docs.get("paths") or {}).items():
-            op = item.get("get") if isinstance(item, dict) else None
-            if not path.startswith("/admin-api/") or not isinstance(op, dict):
-                continue
-            if any(mark in path for mark in ("/export", "/import", "/download")):
-                continue
-            ops.append({"path": path, "summary": op.get("summary") or "",
-                        "tag": (op.get("tags") or [""])[0].replace("管理后台 - ", ""), "op": op})
-        self._by_path = {op["path"]: op for op in ops}
+        if isinstance(docs, dict):
+            self._schemas, ops, self._by_path = _compiled_openapi_index(docs)
+        else:
+            self._schemas, ops, self._by_path = {}, (), {}
         info = self.client.get("system/auth/get-permission-info") or {}
         self.user_name = str((info.get("user") or {}).get("nickname") or "")
         self._menu = []
