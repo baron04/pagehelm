@@ -9,7 +9,7 @@ own source reads a list endpoint that the adapter did not take is a defect.
 Mapping is not readability: a list may require a parent, an account set or an accounting period
 before it answers. `--probe` calls each mapped entity's endpoint once and reports what it did.
 
-    PYTHONPATH=src:examples/yudao/src python -m web_operation_agent_yudao.coverage \\
+    PYTHONPATH=src:examples/yudao/src python -m web_operation_agent_yudao.rules.coverage \\
         --account evaluator --ui-source $YUDAO_CACHE/ui
 """
 from __future__ import annotations
@@ -24,11 +24,25 @@ from web_operation_agent.goal.data import DataRefused
 
 from ..host.accounts import add_account_arguments
 from ..reads.client import YudaoAccount, YudaoClient
-from ..goal_compat.goal import YudaoGoalData, _leaves, _page_item
+from ..goal_compat.goal import YudaoGoalData, _page_item
 from .ui_source import UiSource
 
 #: The endpoint shapes the adapter takes as a page's record list.
 _LIST_ENDPOINT = re.compile(r"[/-](page|list|tree)$")
+
+
+def _leaves(menus, names=(), path=()):
+    """(menu, (menu names from the top, path words from the top)) for each page menu."""
+    for menu in menus:
+        words = tuple(w for w in str(menu.get("path") or "").strip("/").split("/") if w)
+        if str(menu.get("path") or "").startswith("http"):
+            continue
+        here = (names + (str(menu.get("name") or ""),), path + words)
+        children = menu.get("children") or []
+        if children:
+            yield from _leaves(children, *here)
+        elif str(menu.get("component") or "").endswith("index"):
+            yield menu, here
 
 
 def _source_reason(ui: UiSource, paths: dict, schemas: dict, component: str) -> str:
