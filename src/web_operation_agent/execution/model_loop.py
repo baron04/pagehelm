@@ -1159,6 +1159,767 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin, ModelLoopDispatchMixin):
         finally:
             self._active_turn = prev_turn
 
+    def _check_step_budget_and_nudges(
+        self, s, turn: dict, *, taken: int, forced_at, stalled_at, harness, trace
+    ) -> str | None:
+        if stalled_at and taken > stalled_at + 2:
+            record_check_fired(
+                s.ledger,
+                s=s,
+                trace=trace,
+                check=SAME_STEP_STALLED_SPEC.name,
+                outcome="blocked",
+                attempt=turn.get("stalled", 3) + 1,
+                answer_preserved=False,
+            )
+            s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
+            harness.set_stop_reason(s, "same_step_stalled", trace=trace)
+            return "同一步重复了几次都没有效果，本次没有完成。"
+        if forced_at and taken > forced_at + 2:
+            if turn.get("forced_summary_kind") == "read":
+                s.terminal_reason, s.detail = "agent_refused", "empty reads exceeded the summary allowance"
+                harness.set_stop_reason(s, "empty_reads_exceeded", trace=trace)
+                return "连续查询没有读到新记录，已停止重复读取；本次未能确认完整结果。"
+            if turn.get("forced_summary_kind") == "tools":
+                s.terminal_reason, s.detail = "agent_refused", "tool executions exceeded the summary allowance"
+                harness.set_stop_reason(s, "tool_calls_exceeded", trace=trace)
+                return "工具执行次数已用完，本次未能确认完整结果。"
+            s.terminal_reason, s.detail = "agent_refused", "page failures exceeded the summary allowance"
+            harness.set_stop_reason(s, "page_failures_exceeded", trace=trace)
+            return "多次页面操作未完成；已停止尝试，请核对已查到的结果并手动处理剩余部分。"
+        if forced_at and taken == forced_at + 1:
+            if turn.get("forced_summary_kind") == "read":
+                self._messages.append({"role": "user", "content":
+                    "同一数据来源连续四次查询均为空，不能再靠改查询参数猜测。现在只根据已读到的记录"
+                    "调用 finish：能完整核实才用 done，否则用 cannot 说明已知事实和未核实的条件。"})
+            elif turn.get("forced_summary_kind") == "tools":
+                self._messages.append({"role": "user", "content":
+                    "本轮工具执行次数已达上限。现在只根据已核实的结果调用 finish；"
+                    "未核实的部分用 cannot 说明，不要再尝试工具。"})
+            else:
+                self._messages.append({"role": "user", "content":
+                    "页面动作已失败六次。只剩两步：汇总已核实的事实，用 finish(cannot) 说明未完成的部分；"
+                    "不要再尝试同一页面动作。"})
+        if taken == self.model_steps - 1 and taken > 1:
+            # What was found so far is worth more to the person than "ran out of steps".
+            self._messages.append({"role": "user", "content":
+                                   "只剩最后两步：现在就调用 finish。已经查到的值照实写出；用户要的都做到了用 done，"
+                                   "还有没做到的部分就用 cannot，说明哪些查到了、哪些没做到。"})
+        return None
+
+    def _call_model_step(
+        self, s, prompt: str, turn: dict, *, taken: int, forced_at, stalled_at, harness, trace
+    ) -> tuple[dict | None, bool, str | None]:
+        if s.obs is not None and isinstance(turn, MutableMapping):
+            turn["obs"] = s.obs
+        stalled_summary = bool(stalled_at and taken > stalled_at)
+        step_failed = bool(turn.pop("_st_step_failed", False))
+        pre_finish_review = bool(turn.pop("_st_pre_finish_review", False))
+        call_kwargs: dict[str, object] = {
+            "cancelled": s.cancelled,
+            "timeout_s": max(1.0, s.budget.remaining()),
+        }
+        scenario = getattr(self, "reasoning_scenario", None) or (
+            ReasoningScenario.COMPLEX_PLAN
+            if str(os.environ.get("WOA_REASONING_SCENARIO") or "").strip().lower()
+            == ReasoningScenario.COMPLEX_PLAN.value
+            else ReasoningScenario.ROUTINE
+        )
+        st_reason = ""
+        effective_thinking = scenario != ReasoningScenario.ROUTINE
+        if effective_thinking:
+            call_kwargs["options"] = scenario_options(scenario)
+        else:
+            st_enabled, st_max_calls, st_effort, st_max_tokens = _selective_thinking_config()
+            since_last = taken - turn.get("_st_last_taken", -99)
+            if (
+                st_enabled
+                and turn.get("_st_used", 0) < st_max_calls
+                and since_last >= 1
+                and not stalled_summary
+                and not (forced_at and taken > forced_at)
+            ):
+                if taken == 1 and since_last >= 2:
+                    st_reason = str(self._selective_thinking_step1_reason(s, prompt, turn) or "")
+                elif pre_finish_review:
+                    st_reason = "pre_finish_review"
+                elif step_failed:
+                    if since_last >= 2:
+                        st_reason = "recovery"
+                else:
+                    cand_reason = str(self._selective_thinking_step_reason(s, prompt, turn, taken=taken) or "")
+                    if cand_reason == "sibling_disambiguation" or since_last >= 2:
+                        st_reason = cand_reason
+                if st_reason:
+                    effective_thinking = True
+                    call_kwargs["options"] = scenario_options(
+                        ReasoningScenario.SELECTIVE_RECOVERY, effort=st_effort
+                    )
+                    call_kwargs["max_tokens"] = st_max_tokens
+                    turn["_st_used"] = turn.get("_st_used", 0) + 1
+                    turn["_st_last_taken"] = taken
+                    s.ledger.append(
+                        "selective_thinking_enabled",
+                        step=taken,
+                        reason=st_reason,
+                        effort=st_effort,
+                        max_tokens=st_max_tokens,
+                        used=turn["_st_used"],
+                    )
+        self._forget_old_observations()
+        last_user_idx = max(
+            (idx for idx, m in enumerate(self._messages) if m.get("role") == "user"),
+            default=-1,
+        )
+        append_wire_anchor = False
+        if effective_thinking:
+            needs_anchor = any(
+                m.get("role") == "assistant"
+                and (not isinstance(m.get("reasoning_content"), str) or not m.get("reasoning_content").strip())
+                for m in self._messages[last_user_idx + 1:]
+            )
+            if needs_anchor:
+                append_wire_anchor = True
+                s.ledger.append(
+                    "selective_thinking_anchor_inserted",
+                    step=taken,
+                    reason=st_reason or scenario.value,
+                )
+        wire = [
+            {
+                k: v
+                for k, v in m.items()
+                if not k.startswith("_")
+                and (effective_thinking or k != "reasoning_content")
+                and not (k == "reasoning_content" and (append_wire_anchor or idx < last_user_idx))
+            }
+            for idx, m in enumerate(self._messages)
+        ]
+        if append_wire_anchor:
+            wire.append({
+                "role": "user",
+                "content": _recovery_anchor_text(st_reason),
+            })
+        try:
+            tools = ([self._finish_tool(turn)] if (
+                     (forced_at and turn.get("forced_summary_kind") in {"read", "tools"} and taken > forced_at)
+                     or stalled_summary
+                     ) else self._tools(turn))
+            message = s.chat.complete_cancellable(wire, tools, s.run_id, **call_kwargs)
+        except (ProviderError, TimeoutError) as exc:
+            s.ledger.append("slim_model_failed", error_type=type(exc).__name__)
+            pending = turn.get("pending_delivery")
+            if pending is not None:
+                failed = self._delivery_correction(s, turn, *pending, terminal=True)
+                s.terminal_reason, s.detail = "agent_refused", "delivery correction unavailable"
+                harness.set_stop_reason(s, "delivery_correction_unavailable", trace=trace)
+                return None, effective_thinking, self._with_not_executed(s, turn, failed["answer"])
+            numeric = turn.pop("pending_numeric_finish", None)
+            if numeric is not None:
+                failed = self._finalize_untraced(s, turn, *numeric)
+                if failed["status"] != "done":
+                    s.terminal_reason, s.detail = "agent_refused", "numeric delivery correction unavailable"
+                    harness.set_stop_reason(s, "numeric_delivery_correction_unavailable", trace=trace)
+                return None, effective_thinking, self._with_not_executed(s, turn, failed["answer"])
+            cancelled = (
+                (callable(getattr(s, "cancelled", None)) and s.cancelled())
+                or getattr(exc, "code", "") == "provider_cancelled"
+            )
+            if not cancelled:
+                verified_summary = self._verified_mutation_completion_summary(s, turn)
+                if verified_summary is not None:
+                    s.ledger.append(
+                        "verified_mutation_synthesized_delivery",
+                        mutations=len(getattr(s, "mutation_outcomes", ()) or ()),
+                        error_type=type(exc).__name__,
+                    )
+                    s.terminal_reason = "agent_finished"
+                    harness.set_stop_reason(s, "agent_finished", trace=trace)
+                    return None, effective_thinking, self._with_not_executed(s, turn, verified_summary)
+            s.terminal_reason, s.detail = "agent_refused", "the model request failed"
+            harness.set_stop_reason(s, "model_request_failed", trace=trace)
+            return None, effective_thinking, "模型请求失败，本次没有完成。"
+        return message, effective_thinking, None
+
+    def _execute_response_calls(
+        self, s, prompt: str, turn: dict, calls: list, *, taken: int, stalled_summary: bool, harness, trace
+    ) -> tuple[dict | None, str | None]:
+        finish, changed_page, unwritten, unseen = None, False, False, ""
+        # A single model response may contain several independent read calls. The
+        # first read refreshes the page; later reads can use that same observation
+        # while it remains the latest receipt in this response. This preserves the
+        # observation handed to the model while avoiding redundant browser round trips
+        # and repeated page text.
+        observation_delivered = self._observation_cache_valid(s, turn)
+        read_observation_available = observation_delivered
+        position = 0
+        while position < len(calls):
+            batch_outcome = None if stalled_summary else self._try_concurrent_read_batch(
+                s, prompt, turn, calls, position, taken,
+                finish=finish, changed_page=changed_page, unwritten=unwritten,
+                unseen=unseen, observation_delivered=observation_delivered,
+                read_observation_available=read_observation_available,
+            )
+            if batch_outcome is not None:
+                (
+                    consumed,
+                    terminal_exit,
+                    finish,
+                    changed_page,
+                    unwritten,
+                    unseen,
+                    observation_delivered,
+                    read_observation_available,
+                ) = batch_outcome
+                if terminal_exit is not None:
+                    return None, terminal_exit
+                position += consumed
+                continue
+            call = calls[position]
+            name = (call.get("function") or {}).get("name") or ""
+            try:
+                args = json.loads((call.get("function") or {}).get("arguments") or "{}")
+            except ValueError:
+                args = None
+            if not isinstance(args, dict):
+                unseen = unseen or name
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                                       "content": "未执行：工具参数必须是合法的 JSON 对象。"})
+                position += 1
+                continue
+            if stalled_summary and name != "finish":
+                turn["stalled"] = turn.get("stalled", 3) + 1
+                record_check_fired(
+                    s.ledger,
+                    s=s,
+                    trace=trace,
+                    check=SAME_STEP_STALLED_SPEC.name,
+                    outcome="blocked",
+                    attempt=turn["stalled"],
+                    answer_preserved=False,
+                )
+                s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
+                harness.set_stop_reason(s, "same_step_stalled", trace=trace)
+                return None, "同一步重复了几次都没有效果，本次没有完成。"
+            if (not stalled_summary and turn.get("stalled_summary_at") is not None
+                    and taken >= turn["stalled_summary_at"] and name != "finish"):
+                unseen = unseen or name
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                                       "未执行：本轮操作已停滞，下一步只允许调用 finish 汇总已核实结果。"})
+                position += 1
+                continue
+            if (turn.get("forced_summary_at") and turn.get("forced_summary_kind") in {"read", "tools"}
+                    and taken >= turn["forced_summary_at"] and name != "finish"):
+                unseen = unseen or name
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                                       "content": ("未执行：工具执行次数已达上限，只允许用 finish 汇总已核实的结果。"
+                                                   if turn["forced_summary_kind"] == "tools" else
+                                                   "未执行：连续空读后只允许用 finish 汇总已核实的结果。")})
+                position += 1
+                continue
+            if name == "finish" and unwritten:
+                # Written before the proposal's refusal could be read: not an ending.
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                                       "没有结束：同一次回复里的写入提案没有执行。先按它返回的原因处理，再决定怎么结束。"})
+                position += 1
+                continue
+            if name == "finish" and unseen:
+                # Written before that step's result could be read. Only a page the
+                # program saw opened, a control it saw marked or a write it verified
+                # can be ended on unseen; a step it skipped or refused cannot.
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                                       f"没有结束：同一次回复里 {unseen} 的结果你还没有看到。先看它返回了什么，再决定怎么结束。"})
+                position += 1
+                continue
+            if name == "finish":
+                try:
+                    validate_input(self._finish_tool(turn)["function"]["parameters"], args)
+                    if args.get("options") is not None:
+                        if args.get("status") != "need_input":
+                            raise BusinessToolRequestError("options may only be supplied with status=need_input")
+                        normalized_options = normalize_input_options(args["options"])
+                        args = {**args, "options": [dict(opt) for opt in normalized_options]}
+                    feedback = self._finish_feedback(s, turn, args)
+                    if feedback:
+                        corrected = self._delivery_correction(s, turn, args, feedback)
+                        if corrected is None:
+                            message = feedback.message if isinstance(feedback, DeliveryFeedback) else feedback
+                            self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                                                   "content": "没有结束：" + message})
+                            position += 1
+                            continue
+                        args = corrected
+                    else:
+                        turn.pop("pending_delivery", None)
+                    table_payload = None
+                    if args.get("status") == "done":
+                        raw_table = self._resolve_finish_table(s, args)
+                        if raw_table is not None:
+                            table_payload = normalize_table_payload(raw_table)
+                        elif args.get("table_ref"):
+                            raise BusinessToolRequestError("unknown or unavailable table_ref")
+                    selected = args.get("read_answer")
+                    if selected is not None or args["status"] == "done" and turn.get("query_answers"):
+                        projection = turn.get("query_answers", {}).get(selected)
+                        if (args["status"] != "done" or args["answer"].strip() or projection is None
+                                or not projection.complete):
+                            raise BusinessToolRequestError("a complete actor-read answer must be selected")
+                        if projection.actor_digest:
+                            principal = getattr(getattr(s, "approvals", None), "principal", None)
+                            if (principal is None or
+                                    projection.actor_digest != principal.actor_authority_digest):
+                                raise BusinessToolRequestError("read answer belongs to a different actor")
+                        renderer = render_summary if isinstance(projection, SummaryResult) else render_structured_query_answer
+                        # The model's free-text limit is independent of the configured
+                        # server-rendered delivery budget; both remain bounded.
+                        rendering = renderer(projection, user_text=prompt,
+                            max_chars=getattr(getattr(self, "config", None), "max_user_answer_chars",
+                                FINISH_TOOL["function"]["parameters"]["properties"]["answer"]["maxLength"]))
+                        if rendering.presentation_truncated:
+                            raise BusinessToolRequestError("the complete read answer exceeds the delivery budget")
+                        args = {**args, "answer": rendering.text}
+                        s.ledger.append("read_answer_selected", ref=selected,
+                            records=len(projection.records), digest=projection.content_digest)
+                        if trace is not None:
+                            trace.record_delivery(reference=selected, projection=projection.to_json(),
+                                rendered_text=rendering.text, presented_records=rendering.presented_records,
+                                presentation_complete=not rendering.presentation_truncated,
+                                source_reference=turn.get("query_answer_sources", {}).get(selected, ""),
+                                structured_table=table_payload)
+                    if table_payload is not None:
+                        if hasattr(s, "finish_table"):
+                            s.finish_table = table_payload
+                        expanded_text = render_expanded_table_text(table_payload)
+                        if trace is not None and selected is None:
+                            trace.record_delivery(
+                                reference=str(args.get("table_ref") or "table-1"),
+                                projection={
+                                    "columns": table_payload["columns"],
+                                    "total_rows": table_payload["total_rows"],
+                                    **({"title": table_payload["title"]} if table_payload.get("title") else {}),
+                                },
+                                rendered_text=expanded_text,
+                                presented_records=len(table_payload["rows"]),
+                                presentation_complete=len(table_payload["rows"]) >= table_payload["total_rows"],
+                                source_reference=str(args.get("table_ref") or ""),
+                                structured_table=table_payload,
+                            )
+                            turn["finish_table_trace_recorded"] = True
+                        if not str(args.get("answer") or "").strip():
+                            title = table_payload.get("title")
+                            total_rows = table_payload["total_rows"]
+                            auto_ans = (
+                                f"{title}（共 {total_rows} 条，详见下方表格）。"
+                                if title else f"共 {total_rows} 条记录，详见下方表格。"
+                            )
+                            args = {**args, "answer": auto_ans}
+                    if turn.get("sources") is not None:
+                        args = {**args, "answer": turn["sources"].finish(args,
+                            runtime_used=turn["runtime_used"], user_text=prompt,
+                            max_chars=self.config.max_user_answer_chars)}
+                        if selected is not None and rendering.text not in args["answer"]:
+                            raise BusinessToolRequestError("source composition would omit read-answer rows")
+                except BusinessToolRequestError:
+                    has_items = "items" in self._finish_tool(turn)["function"]["parameters"].get("properties", ())
+                    feedback = DeliveryFeedback(
+                        "invalid_finish_schema",
+                        "结束参数不符合工具定义；请核对交付项、状态及本轮回执。"
+                        if has_items else "结束参数不符合工具定义；请按 finish 定义提供 status 与 answer。",
+                    )
+                    corrected = self._delivery_correction(s, turn, args, feedback)
+                    if corrected is not None:
+                        finish = corrected
+                        self._messages.append({"role":"tool", "tool_call_id":call.get("id"),
+                                               "content":"本轮以未完成结束。"})
+                        position += 1
+                        continue
+                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                        "content": "没有结束：结束参数不符合工具定义。" + (
+                            "已经请求列表交付时，done必须选择工具给出的read_answer且answer为空；"
+                            "所选结果须完整并能在最终文本预算内全部显示。不完整或超出预算时用cannot如实说明，"
+                            "不可压缩为规律后声称全部列出。" if self.program_read_delivery else (
+                                "请按 finish 的定义提供交付项、状态和回执。"
+                                if has_items else "请按 finish 的定义提供 status 与 answer。"
+                            ))})
+                    position += 1
+                    continue
+                except (ValueError, KeyError):
+                    feedback = DeliveryFeedback("source_conclusion_refused",
+                        "源码结论须引用本轮同类型证据及原文支持；当前交付尚未核实。")
+                    corrected = self._delivery_correction(s, turn, args, feedback)
+                    if corrected is not None:
+                        finish = corrected
+                        self._messages.append({"role":"tool", "tool_call_id":call.get("id"),
+                                               "content":"本轮以未完成结束。"})
+                        position += 1
+                        continue
+                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                        "content": "没有结束：source_conclusions 必须引用本轮同类型证据，support 必须是原文，"
+                                   "statement 不得包含代码、路径或哈希。请核对工具结果。"
+                                   " error_code=source_conclusion_refused"})
+                    position += 1
+                    continue
+                finish = self._closing(s, turn, args)
+                harness.note_first_route(s, "finish", trace=trace)
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": "已收到。"})
+                position += 1
+                continue
+            if turn.get("tool_calls", 0) >= self.model_steps:
+                unseen = unseen or name
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                                       "未执行：本轮工具执行次数已达上限，只能汇总已核实结果。"})
+                position += 1
+                continue
+            # A step that names an element by its number was chosen on a page that is no
+            # longer there; one that names a path, a field or a record was not.
+            numbered = name in ("click", "input", "select", "highlight") or (
+                name == "scroll" and args.get("index") is not None)
+            if finish is not None or (changed_page and numbered):
+                unseen = unseen or name
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                                       "content": "未执行：页面已变化，请根据新的观察重新决定。"})
+                position += 1
+                continue
+            acts = name in ("click", "input", "select", "scroll", "fill_fields")
+            target = (self._element(s, args.get("index")) if name in ("click", "input", "select", "highlight")
+                      and isinstance(args.get("index"), int) else None)
+            failure_base = self._failure_base(name, args, target)
+            if failure_base is not None and failure_base in turn.get("blocked_failures", set()):
+                unseen = unseen or name
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                    "未执行：同一目标和值此前已连续失败两次；请换方法或如实说明做不到。"})
+                position += 1
+                continue
+            call_key = ((name, json.dumps(args, sort_keys=True, ensure_ascii=False))
+                         if self._procedure_kind(name) in {"read", "metadata"} else None)
+            failed_before = turn.setdefault("failed_reads", {}).get(call_key) if call_key else None
+            if failed_before is not None:
+                # The same read with the same arguments fails the same way; it is
+                # not sent again, and a third copy ends the turn on what was read.
+                repeats = turn.setdefault("failed_repeats", {})
+                repeats[call_key] = repeats.get(call_key, 0) + 1
+                s.ledger.append("failed_read_repeated", tool=name, error_code=failed_before,
+                                repeats=repeats[call_key])
+                if repeats[call_key] >= 2:
+                    record_check_fired(
+                        s.ledger,
+                        s=s,
+                        trace=trace,
+                        check=FAILED_READ_REPEATED_SPEC.name,
+                        outcome="blocked",
+                        attempt=1,
+                        answer_preserved=False,
+                    )
+                    s.terminal_reason, s.detail = "agent_refused", "a failed read was repeated unchanged"
+                    harness.set_stop_reason(s, "failed_read_repeated", trace=trace)
+                    return None, self._repeat_fallback(s, prompt, turn, name, failed_before)
+                unseen = unseen or name
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                    f"未执行：同一调用（参数完全相同）此前已失败（error_code={failed_before}），程序不会再执行。"
+                    "按上次的错误说明改正参数、换用其它已发布的接口，或如实说明做不到。"})
+                position += 1
+                continue
+            where = (name, json.dumps(args, sort_keys=True, ensure_ascii=False), self._page_fingerprint(s.obs))
+            goto_route = _goto_cycle_route(name, args)
+            if goto_route and not turn.get("handoff"):
+                goto_counts = turn.setdefault("goto_route_counts", {})
+                seen_count = goto_counts.get(goto_route, 0)
+                if seen_count >= 3:
+                    turn["stalled"] = max(turn.get("stalled", 0), 3) + (1 if seen_count > 3 else 0)
+                    goto_counts[goto_route] = seen_count + 1
+                    if turn["stalled"] > 3:
+                        record_check_fired(
+                            s.ledger,
+                            s=s,
+                            trace=trace,
+                            check=SAME_STEP_STALLED_SPEC.name,
+                            outcome="blocked",
+                            attempt=turn["stalled"],
+                            answer_preserved=False,
+                        )
+                        s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
+                        harness.set_stop_reason(s, "same_step_stalled", trace=trace)
+                        return None, "同一步重复了几次都没有效果，本次没有完成。"
+                    unseen = unseen or name
+                    if "stalled_summary_at" not in turn:
+                        turn["stalled_summary_at"] = taken
+                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
+                        "未执行：本轮已连续多次重复跳转同一页面但未取得新进展。"
+                        "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"})
+                    position += 1
+                    continue
+                goto_counts[goto_route] = seen_count + 1
+            if acts and where in turn["done"]:
+                # The same step from a page that shows the same: it led nowhere the first time.
+                turn["stalled"] += 1
+                if turn["stalled"] > 3:
+                    record_check_fired(
+                        s.ledger,
+                        s=s,
+                        trace=trace,
+                        check=SAME_STEP_STALLED_SPEC.name,
+                        outcome="blocked",
+                        attempt=turn["stalled"],
+                        answer_preserved=False,
+                    )
+                    s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
+                    harness.set_stop_reason(s, "same_step_stalled", trace=trace)
+                    return None, "同一步重复了几次都没有效果，本次没有完成。"
+                unseen = unseen or name
+                if turn["stalled"] >= 3 and "stalled_summary_at" not in turn:
+                    turn["stalled_summary_at"] = taken
+                stalled_msg = (
+                    "未执行：这一步在同样的页面状态下已经连续重复三次，没有带来进展。"
+                    "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"
+                    if turn["stalled"] >= 3 else
+                    "未执行：这一步在同样的页面状态下已经做过，没有带来进展。换一种做法"
+                    "（用 input 直接填值、用 select 选、先 scroll 找控件），或者如实说明做不到。"
+                )
+                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": stalled_msg})
+                position += 1
+                continue
+            if acts:
+                turn["done"].add(where)
+            self._tool_receipts = []
+            self._uncertain_page_dispatch = False
+            before = self._page_fingerprint(s.obs)
+            before_epoch = s.obs.epoch if s.obs is not None else None
+            tool_started = time.monotonic()
+            turn["tool_calls"] = turn.get("tool_calls", 0) + 1
+            if turn["tool_calls"] >= self.model_steps and "forced_summary_at" not in turn:
+                turn["forced_summary_at"] = taken
+                turn["forced_summary_kind"] = "tools"
+            observe_suppressed = False
+            if (name == "observe" and not args
+                    and settled_action_observation_valid(turn, s.obs, getattr(self, "channel", None))):
+                settled = turn.pop("settled_action_observation", None) or {}
+                observe_suppressed = True
+                s.ledger.append(
+                    "observe_suppressed",
+                    reason="settled_action_observation",
+                    action=settled.get("action", ""),
+                    epoch=s.obs.epoch if s.obs is not None else None,
+                )
+                summary_txt = format_observation_summary(settled.get("summary"))
+                msg = "已直接使用上一动作返回的最新页面观察，跳过重复 observe。" + (
+                    f"\n页面变化摘要：{summary_txt}" if summary_txt else ""
+                )
+                result = LoopToolResult(msg, kind="page", state="completed")
+            else:
+                result = self._run_tool_safely(s, lambda: self._invoke_tool(s, name, args, turn))
+            tool_elapsed = time.monotonic() - tool_started
+            (
+                terminal_exit,
+                finish,
+                changed_page,
+                unwritten,
+                unseen,
+                observation_delivered,
+                read_observation_available,
+            ) = self._apply_tool_result(
+                s, prompt, turn, call, name, args, target, failure_base, call_key, taken,
+                calls, position, result, tool_elapsed,
+                before=before, before_epoch=before_epoch, finish=finish,
+                changed_page=changed_page, unwritten=unwritten, unseen=unseen,
+                observation_delivered=observation_delivered,
+                read_observation_available=read_observation_available,
+                observe_suppressed=observe_suppressed,
+            )
+            if terminal_exit is not None:
+                return None, terminal_exit
+            position += 1
+        return finish, None
+
+    def _finalize_finish(
+        self, s, prompt: str, turn: dict, finish: dict, *, verified: bool, harness, trace
+    ) -> str:
+        status, answer = str(finish.get("status") or "done"), str(finish.get("answer") or "").strip()
+        if status == "done" and (answer or finish.get("items")) and not finish.get("read_answer"):
+            # One reading of the stated values against the turn's own sources,
+            # while the step budget can still carry the correction. Feedback,
+            # then close according to the affected item/narrative scope.
+            number_text = "\n".join([answer, *(str(item.get("item") or "")
+                for item in finish.get("items", ()) if isinstance(item, dict))])
+            untraced = self._untraced_numbers(prompt, number_text, turn)
+            if untraced:
+                if (not turn.get("numbers_sent_back") and turn.get("model_calls", 0) < self.model_steps
+                        and s.budget.remaining() > 1):
+                    turn["numbers_sent_back"] = True
+                    turn["pending_numeric_finish"] = (dict(finish), tuple(untraced))
+                    s.ledger.append("untraced_numbers", numbers=list(untraced), sent_back=True)
+                    record_check_fired(
+                        s.ledger,
+                        s=s,
+                        trace=trace,
+                        check=UNTRACED_NUMBERS_SPEC.name,
+                        outcome="returned",
+                        attempt=1,
+                        answer_preserved=False,
+                    )
+                    turn["_st_step_failed"] = True
+                    self._messages.append({"role": "user", "content":
+                        "以下值在本轮读取中找不到：" + "、".join(untraced)
+                        + "；请改用读到的值。编号必须逐字保留；若需多行合计、差额或比例，请先调用 sql（如 SELECT SUM(...)）在内存行表上算出结果后再交付；其它数值可说明计算依据或无法核实，然后重新调用 finish。"})
+                    return self._loop(s, prompt, turn, verified=verified)
+                # Once no correction turn remains (retry spent or budget exhausted),
+                # explicit finish(status="done") answers are preserved and remaining
+                # untraced values are appended as an explicit note at the end.
+                finish = self._finalize_untraced(s, turn, finish, untraced)
+                status, answer = finish["status"], finish["answer"]
+        turn.pop("pending_numeric_finish", None)
+        if status == "done" and turn.get("review_completion") and not turn.get("read_only"):
+            self._note(s, stage="check")
+            review = self._verify(s, prompt, answer, turn)
+            count = turn["completion_reviews"] = turn.get("completion_reviews", 0) + 1
+            s.ledger.append("completion_review", state=review.state, attempt=count)
+            if review.state == "unavailable" or review.state == "disputed" and count >= 2:
+                record_check_fired(
+                    s.ledger,
+                    s=s,
+                    trace=trace,
+                    check=COMPLETION_REVIEW_SPEC.name,
+                    outcome="blocked",
+                    attempt=count,
+                    answer_preserved=False,
+                )
+                s.terminal_reason, s.detail = "agent_refused", "completion verification unresolved"
+                harness.set_stop_reason(s, "completion_review_unresolved", trace=trace)
+                return ("尚未核对到用户要求的完整结果，请核对当前记录后重新发起。"
+                        if getattr(s, "chinese", True) else
+                        "The complete requested result could not be verified. Check the current record and try again.")
+            if review.state == "disputed":
+                record_check_fired(
+                    s.ledger,
+                    s=s,
+                    trace=trace,
+                    check=COMPLETION_REVIEW_SPEC.name,
+                    outcome="returned",
+                    attempt=count,
+                    answer_preserved=False,
+                )
+                self._messages.append({"role": "user", "_observation": True, "content":
+                    "尚未完成原请求：" + "；".join(review.problems)
+                    + "。请核对完整原话和当前真实页面，修正目标后再结束；已执行的写入不能重发。\n"
+                    + self._page(s, turn)})
+                return self._loop(s, prompt, turn, verified=True)
+            turn.pop("review_completion", None)
+        if status == "done" and not verified and not turn.get("read_only") and self._unsaid(prompt, turn):
+            self._note(s, stage="check")
+            verification = self._verify(s, prompt, answer, turn)
+            if verification.state == "unavailable":
+                s.terminal_reason, s.detail = "agent_refused", "completion verification unavailable"
+                harness.set_stop_reason(s, "completion_verification_unavailable", trace=trace)
+                s.ledger.append("model_loop_verification_unavailable")
+                record_check_fired(
+                    s.ledger,
+                    s=s,
+                    trace=trace,
+                    check=SLIM_VERIFY_SPEC.name,
+                    outcome="blocked",
+                    attempt=1,
+                    answer_preserved=False,
+                )
+                return "结果复核未能完成，请核对当前页面；已执行的操作不会重发。"
+            problems = verification.problems
+            if verification.state == "disputed":
+                s.ledger.append("slim_verify_sent_back", problems=len(problems))
+                record_check_fired(
+                    s.ledger,
+                    s=s,
+                    trace=trace,
+                    check=SLIM_VERIFY_SPEC.name,
+                    outcome="returned",
+                    attempt=1,
+                    answer_preserved=False,
+                )
+                # A second reading, not a ruling: it has been wrong about a right
+                # answer, and a model told "failed" gives the right answer up.
+                self._messages.append({"role": "user", "_observation": True, "content":
+                                       "验收提出了疑点（只是复核意见，可能有错）：" + "；".join(problems)
+                                       + "。逐条对照你手里的证据：意见对，就修正；意见不对，就保持原来的结果，"
+                                       "不要为了迁就它去改答案、改页面或改表单。然后重新 finish；"
+                                       "确实做不到的，用 cannot 或 need_input 如实说明。\n"
+                                       + self._page(s, turn)})
+                return self._loop(s, prompt, turn, verified=True)
+        finish = self._after_verified_finish(s, turn, finish)
+        status, answer = str(finish.get("status") or "done"), str(finish.get("answer") or "").strip()
+        handoff = turn.get("handoff")
+        form_handed_over = bool(handoff and handoff[0] == self._page_fingerprint(s.obs))
+        handed_off_cleanly = (
+            form_handed_over
+            and not turn.get("submit_handoff_blocked")
+            and not turn.get("handoff_incomplete")
+            and not turn.get("not_executed")
+            and not turn.get("delivery_terminal_refused")
+            and not s.mutation_outcomes
+            and not any(
+                isinstance(item, dict)
+                and item.get("status") == "undelivered"
+                and item.get("kind") == "data"
+                for item in (finish.get("items") or ())
+            )
+        )
+        effective_status = "done" if status == "cannot" and handed_off_cleanly else status
+        if effective_status == "need_input":
+            s.terminal_reason = "needs_clarification"
+            harness.set_stop_reason(s, "needs_clarification", trace=trace)
+            cleaned_question = self._clean_answer(answer or "请补充信息。")
+            s.clarification = {"schema_version": 1, "clarification_id": f"{s.run_id}-ask"[:100],
+                               "task_id": s.run_id[:100], "question": (cleaned_question or "请补充信息。")[:500],
+                               "response_kind": "free_text", "choices": []}
+            raw_opts = finish.get("options") or turn.get("pending_tool_input_options")
+            if raw_opts and hasattr(s, "input_options"):
+                try:
+                    s.input_options = [dict(opt) for opt in normalize_input_options(raw_opts)]
+                except ValueError:
+                    pass
+        elif effective_status == "cannot":
+            s.terminal_reason = "agent_refused"
+            harness.set_stop_reason(s, "agent_refused", trace=trace)
+            if hasattr(s, "reason_category"):
+                s.reason_category = (
+                    "fault"
+                    if turn.get("delivery_terminal_refused")
+                    else classify_cannot_reason(
+                        explicit=str(finish.get("reason_category") or ""),
+                        tool_error_codes=tuple(turn.get("tool_error_codes") or ()),
+                        terminal_reason=s.terminal_reason,
+                        stop_reason=getattr(s, "stop_reason", ""),
+                        detail=getattr(s, "detail", ""),
+                        has_restricted_handoff=bool(
+                            (getattr(s, "handoff_payload", None) or {}).get("restricted_controls")
+                        ),
+                    )
+                )
+        elif s.mutation_outcomes:
+            # Said outright, as the goal turn's Skill path says it: settlement names
+            # the verified writes ahead of the answer of any turn it is not told
+            # finished, which is for a turn that stopped part-way.
+            s.terminal_reason = "agent_finished"
+            harness.set_stop_reason(s, "agent_finished", trace=trace)
+        else:
+            harness.set_stop_reason(s, "agent_finished", trace=trace)
+        answer = answer or "已完成。"
+        reason_cat = getattr(s, "reason_category", "")
+        allow_targets = (
+            (effective_status == "done" and not s.terminal_reason)
+            or (effective_status == "cannot" and reason_cat in NON_FAULT_REASON_CATEGORIES)
+        )
+        s.answer_targets = answer_targets_for(tuple(turn.get("issued_targets", ())),
+            answer[:getattr(getattr(self, "config", None), "max_user_answer_chars", 4000)],
+            finished=allow_targets and not form_handed_over and not s.mutation_outcomes)
+        if (
+            effective_status == "done"
+            and form_handed_over
+            and turn.get("handoff_wait_outcome") not in ("verified", "rejected")
+        ):
+            # The explicit handoff belongs to the server's verified outcome,
+            # not to whether the model remembered to mention manual submission.
+            answer += f"\n\n**请核对后，手动点击「{handoff[1]}」提交。**"
+        if effective_status == "done":
+            answer = self._ensure_unverified_companion_disclosure(s, answer)
+        return self._with_not_executed(s, turn, answer)
+
     def _loop_body(self, s, prompt: str, turn: dict, *, verified: bool, harness, trace) -> str:
         nudges = 0
         while turn.get("model_calls", 0) < self.model_steps and not s.terminal_reason:
@@ -1168,178 +1929,19 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin, ModelLoopDispatchMixin):
                 s.model_calls = max(s.model_calls, taken)
             forced_at = turn.get("forced_summary_at")
             stalled_at = turn.get("stalled_summary_at")
-            if stalled_at and taken > stalled_at + 2:
-                record_check_fired(
-                    s.ledger,
-                    s=s,
-                    trace=trace,
-                    check=SAME_STEP_STALLED_SPEC.name,
-                    outcome="blocked",
-                    attempt=turn.get("stalled", 3) + 1,
-                    answer_preserved=False,
-                )
-                s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
-                harness.set_stop_reason(s, "same_step_stalled", trace=trace)
-                return "同一步重复了几次都没有效果，本次没有完成。"
-            if forced_at and taken > forced_at + 2:
-                if turn.get("forced_summary_kind") == "read":
-                    s.terminal_reason, s.detail = "agent_refused", "empty reads exceeded the summary allowance"
-                    harness.set_stop_reason(s, "empty_reads_exceeded", trace=trace)
-                    return "连续查询没有读到新记录，已停止重复读取；本次未能确认完整结果。"
-                if turn.get("forced_summary_kind") == "tools":
-                    s.terminal_reason, s.detail = "agent_refused", "tool executions exceeded the summary allowance"
-                    harness.set_stop_reason(s, "tool_calls_exceeded", trace=trace)
-                    return "工具执行次数已用完，本次未能确认完整结果。"
-                s.terminal_reason, s.detail = "agent_refused", "page failures exceeded the summary allowance"
-                harness.set_stop_reason(s, "page_failures_exceeded", trace=trace)
-                return "多次页面操作未完成；已停止尝试，请核对已查到的结果并手动处理剩余部分。"
-            if forced_at and taken == forced_at + 1:
-                if turn.get("forced_summary_kind") == "read":
-                    self._messages.append({"role": "user", "content":
-                        "同一数据来源连续四次查询均为空，不能再靠改查询参数猜测。现在只根据已读到的记录"
-                        "调用 finish：能完整核实才用 done，否则用 cannot 说明已知事实和未核实的条件。"})
-                elif turn.get("forced_summary_kind") == "tools":
-                    self._messages.append({"role": "user", "content":
-                        "本轮工具执行次数已达上限。现在只根据已核实的结果调用 finish；"
-                        "未核实的部分用 cannot 说明，不要再尝试工具。"})
-                else:
-                    self._messages.append({"role": "user", "content":
-                        "页面动作已失败六次。只剩两步：汇总已核实的事实，用 finish(cannot) 说明未完成的部分；"
-                        "不要再尝试同一页面动作。"})
-            if taken == self.model_steps - 1 and taken > 1:
-                # What was found so far is worth more to the person than "ran out of steps".
-                self._messages.append({"role": "user", "content":
-                                       "只剩最后两步：现在就调用 finish。已经查到的值照实写出；用户要的都做到了用 done，"
-                                       "还有没做到的部分就用 cannot，说明哪些查到了、哪些没做到。"})
-            if s.obs is not None and isinstance(turn, MutableMapping):
-                turn["obs"] = s.obs
+            budget_exit = self._check_step_budget_and_nudges(
+                s, turn, taken=taken, forced_at=forced_at, stalled_at=stalled_at,
+                harness=harness, trace=trace,
+            )
+            if budget_exit is not None:
+                return budget_exit
             stalled_summary = bool(stalled_at and taken > stalled_at)
-            step_failed = bool(turn.pop("_st_step_failed", False))
-            pre_finish_review = bool(turn.pop("_st_pre_finish_review", False))
-            call_kwargs: dict[str, object] = {
-                "cancelled": s.cancelled,
-                "timeout_s": max(1.0, s.budget.remaining()),
-            }
-            scenario = getattr(self, "reasoning_scenario", None) or (
-                ReasoningScenario.COMPLEX_PLAN
-                if str(os.environ.get("WOA_REASONING_SCENARIO") or "").strip().lower()
-                == ReasoningScenario.COMPLEX_PLAN.value
-                else ReasoningScenario.ROUTINE
+            message, effective_thinking, model_exit = self._call_model_step(
+                s, prompt, turn, taken=taken, forced_at=forced_at, stalled_at=stalled_at,
+                harness=harness, trace=trace,
             )
-            st_reason = ""
-            effective_thinking = scenario != ReasoningScenario.ROUTINE
-            if effective_thinking:
-                call_kwargs["options"] = scenario_options(scenario)
-            else:
-                st_enabled, st_max_calls, st_effort, st_max_tokens = _selective_thinking_config()
-                since_last = taken - turn.get("_st_last_taken", -99)
-                if (
-                    st_enabled
-                    and turn.get("_st_used", 0) < st_max_calls
-                    and since_last >= 1
-                    and not stalled_summary
-                    and not (forced_at and taken > forced_at)
-                ):
-                    if taken == 1 and since_last >= 2:
-                        st_reason = str(self._selective_thinking_step1_reason(s, prompt, turn) or "")
-                    elif pre_finish_review:
-                        st_reason = "pre_finish_review"
-                    elif step_failed:
-                        if since_last >= 2:
-                            st_reason = "recovery"
-                    else:
-                        cand_reason = str(self._selective_thinking_step_reason(s, prompt, turn, taken=taken) or "")
-                        if cand_reason == "sibling_disambiguation" or since_last >= 2:
-                            st_reason = cand_reason
-                    if st_reason:
-                        effective_thinking = True
-                        call_kwargs["options"] = scenario_options(
-                            ReasoningScenario.SELECTIVE_RECOVERY, effort=st_effort
-                        )
-                        call_kwargs["max_tokens"] = st_max_tokens
-                        turn["_st_used"] = turn.get("_st_used", 0) + 1
-                        turn["_st_last_taken"] = taken
-                        s.ledger.append(
-                            "selective_thinking_enabled",
-                            step=taken,
-                            reason=st_reason,
-                            effort=st_effort,
-                            max_tokens=st_max_tokens,
-                            used=turn["_st_used"],
-                        )
-            self._forget_old_observations()
-            last_user_idx = max(
-                (idx for idx, m in enumerate(self._messages) if m.get("role") == "user"),
-                default=-1,
-            )
-            append_wire_anchor = False
-            if effective_thinking:
-                needs_anchor = any(
-                    m.get("role") == "assistant"
-                    and (not isinstance(m.get("reasoning_content"), str) or not m.get("reasoning_content").strip())
-                    for m in self._messages[last_user_idx + 1:]
-                )
-                if needs_anchor:
-                    append_wire_anchor = True
-                    s.ledger.append(
-                        "selective_thinking_anchor_inserted",
-                        step=taken,
-                        reason=st_reason or scenario.value,
-                    )
-            wire = [
-                {
-                    k: v
-                    for k, v in m.items()
-                    if not k.startswith("_")
-                    and (effective_thinking or k != "reasoning_content")
-                    and not (k == "reasoning_content" and (append_wire_anchor or idx < last_user_idx))
-                }
-                for idx, m in enumerate(self._messages)
-            ]
-            if append_wire_anchor:
-                wire.append({
-                    "role": "user",
-                    "content": _recovery_anchor_text(st_reason),
-                })
-            try:
-                tools = ([self._finish_tool(turn)] if (
-                         (forced_at and turn.get("forced_summary_kind") in {"read", "tools"} and taken > forced_at)
-                         or stalled_summary
-                         ) else self._tools(turn))
-                message = s.chat.complete_cancellable(wire, tools, s.run_id, **call_kwargs)
-            except (ProviderError, TimeoutError) as exc:
-                s.ledger.append("slim_model_failed", error_type=type(exc).__name__)
-                pending = turn.get("pending_delivery")
-                if pending is not None:
-                    failed = self._delivery_correction(s, turn, *pending, terminal=True)
-                    s.terminal_reason, s.detail = "agent_refused", "delivery correction unavailable"
-                    harness.set_stop_reason(s, "delivery_correction_unavailable", trace=trace)
-                    return self._with_not_executed(s, turn, failed["answer"])
-                numeric = turn.pop("pending_numeric_finish", None)
-                if numeric is not None:
-                    failed = self._finalize_untraced(s, turn, *numeric)
-                    if failed["status"] != "done":
-                        s.terminal_reason, s.detail = "agent_refused", "numeric delivery correction unavailable"
-                        harness.set_stop_reason(s, "numeric_delivery_correction_unavailable", trace=trace)
-                    return self._with_not_executed(s, turn, failed["answer"])
-                cancelled = (
-                    (callable(getattr(s, "cancelled", None)) and s.cancelled())
-                    or getattr(exc, "code", "") == "provider_cancelled"
-                )
-                if not cancelled:
-                    verified_summary = self._verified_mutation_completion_summary(s, turn)
-                    if verified_summary is not None:
-                        s.ledger.append(
-                            "verified_mutation_synthesized_delivery",
-                            mutations=len(getattr(s, "mutation_outcomes", ()) or ()),
-                            error_type=type(exc).__name__,
-                        )
-                        s.terminal_reason = "agent_finished"
-                        harness.set_stop_reason(s, "agent_finished", trace=trace)
-                        return self._with_not_executed(s, turn, verified_summary)
-                s.terminal_reason, s.detail = "agent_refused", "the model request failed"
-                harness.set_stop_reason(s, "model_request_failed", trace=trace)
-                return "模型请求失败，本次没有完成。"
+            if model_exit is not None:
+                return model_exit
             calls = message.get("tool_calls") or []
             keep = {"role": "assistant", "content": message.get("content") or ""}
             if calls:
@@ -1396,578 +1998,17 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin, ModelLoopDispatchMixin):
                         )) +
                     "不能引用未发送的‘上一条答复’；未核实或未完整交付的部分如实说明。"})
                 continue
-            finish, changed_page, unwritten, unseen = None, False, False, ""
-            # A single model response may contain several independent read calls. The
-            # first read refreshes the page; later reads can use that same observation
-            # while it remains the latest receipt in this response. This preserves the
-            # observation handed to the model while avoiding redundant browser round trips
-            # and repeated page text.
-            observation_delivered = self._observation_cache_valid(s, turn)
-            read_observation_available = observation_delivered
-            position = 0
-            while position < len(calls):
-                batch_outcome = None if stalled_summary else self._try_concurrent_read_batch(
-                    s, prompt, turn, calls, position, taken,
-                    finish=finish, changed_page=changed_page, unwritten=unwritten,
-                    unseen=unseen, observation_delivered=observation_delivered,
-                    read_observation_available=read_observation_available,
-                )
-                if batch_outcome is not None:
-                    (
-                        consumed,
-                        terminal_exit,
-                        finish,
-                        changed_page,
-                        unwritten,
-                        unseen,
-                        observation_delivered,
-                        read_observation_available,
-                    ) = batch_outcome
-                    if terminal_exit is not None:
-                        return terminal_exit
-                    position += consumed
-                    continue
-                call = calls[position]
-                name = (call.get("function") or {}).get("name") or ""
-                try:
-                    args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                except ValueError:
-                    args = None
-                if not isinstance(args, dict):
-                    unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                                           "content": "未执行：工具参数必须是合法的 JSON 对象。"})
-                    position += 1
-                    continue
-                if stalled_summary and name != "finish":
-                    turn["stalled"] = turn.get("stalled", 3) + 1
-                    record_check_fired(
-                        s.ledger,
-                        s=s,
-                        trace=trace,
-                        check=SAME_STEP_STALLED_SPEC.name,
-                        outcome="blocked",
-                        attempt=turn["stalled"],
-                        answer_preserved=False,
-                    )
-                    s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
-                    harness.set_stop_reason(s, "same_step_stalled", trace=trace)
-                    return "同一步重复了几次都没有效果，本次没有完成。"
-                if (not stalled_summary and turn.get("stalled_summary_at") is not None
-                        and taken >= turn["stalled_summary_at"] and name != "finish"):
-                    unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                                           "未执行：本轮操作已停滞，下一步只允许调用 finish 汇总已核实结果。"})
-                    position += 1
-                    continue
-                if (turn.get("forced_summary_at") and turn.get("forced_summary_kind") in {"read", "tools"}
-                        and taken >= turn["forced_summary_at"] and name != "finish"):
-                    unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                                           "content": ("未执行：工具执行次数已达上限，只允许用 finish 汇总已核实的结果。"
-                                                       if turn["forced_summary_kind"] == "tools" else
-                                                       "未执行：连续空读后只允许用 finish 汇总已核实的结果。")})
-                    position += 1
-                    continue
-                if name == "finish" and unwritten:
-                    # Written before the proposal's refusal could be read: not an ending.
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                                           "没有结束：同一次回复里的写入提案没有执行。先按它返回的原因处理，再决定怎么结束。"})
-                    position += 1
-                    continue
-                if name == "finish" and unseen:
-                    # Written before that step's result could be read. Only a page the
-                    # program saw opened, a control it saw marked or a write it verified
-                    # can be ended on unseen; a step it skipped or refused cannot.
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                                           f"没有结束：同一次回复里 {unseen} 的结果你还没有看到。先看它返回了什么，再决定怎么结束。"})
-                    position += 1
-                    continue
-                if name == "finish":
-                    try:
-                        validate_input(self._finish_tool(turn)["function"]["parameters"], args)
-                        if args.get("options") is not None:
-                            if args.get("status") != "need_input":
-                                raise BusinessToolRequestError("options may only be supplied with status=need_input")
-                            normalized_options = normalize_input_options(args["options"])
-                            args = {**args, "options": [dict(opt) for opt in normalized_options]}
-                        feedback = self._finish_feedback(s, turn, args)
-                        if feedback:
-                            corrected = self._delivery_correction(s, turn, args, feedback)
-                            if corrected is None:
-                                message = feedback.message if isinstance(feedback, DeliveryFeedback) else feedback
-                                self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                                                       "content": "没有结束：" + message})
-                                position += 1
-                                continue
-                            args = corrected
-                        else:
-                            turn.pop("pending_delivery", None)
-                        table_payload = None
-                        if args.get("status") == "done":
-                            raw_table = self._resolve_finish_table(s, args)
-                            if raw_table is not None:
-                                table_payload = normalize_table_payload(raw_table)
-                            elif args.get("table_ref"):
-                                raise BusinessToolRequestError("unknown or unavailable table_ref")
-                        selected = args.get("read_answer")
-                        if selected is not None or args["status"] == "done" and turn.get("query_answers"):
-                            projection = turn.get("query_answers", {}).get(selected)
-                            if (args["status"] != "done" or args["answer"].strip() or projection is None
-                                    or not projection.complete):
-                                raise BusinessToolRequestError("a complete actor-read answer must be selected")
-                            if projection.actor_digest:
-                                principal = getattr(getattr(s, "approvals", None), "principal", None)
-                                if (principal is None or
-                                        projection.actor_digest != principal.actor_authority_digest):
-                                    raise BusinessToolRequestError("read answer belongs to a different actor")
-                            renderer = render_summary if isinstance(projection, SummaryResult) else render_structured_query_answer
-                            # The model's free-text limit is independent of the configured
-                            # server-rendered delivery budget; both remain bounded.
-                            rendering = renderer(projection, user_text=prompt,
-                                max_chars=getattr(getattr(self, "config", None), "max_user_answer_chars",
-                                    FINISH_TOOL["function"]["parameters"]["properties"]["answer"]["maxLength"]))
-                            if rendering.presentation_truncated:
-                                raise BusinessToolRequestError("the complete read answer exceeds the delivery budget")
-                            args = {**args, "answer": rendering.text}
-                            s.ledger.append("read_answer_selected", ref=selected,
-                                records=len(projection.records), digest=projection.content_digest)
-                            if trace is not None:
-                                trace.record_delivery(reference=selected, projection=projection.to_json(),
-                                    rendered_text=rendering.text, presented_records=rendering.presented_records,
-                                    presentation_complete=not rendering.presentation_truncated,
-                                    source_reference=turn.get("query_answer_sources", {}).get(selected, ""),
-                                    structured_table=table_payload)
-                        if table_payload is not None:
-                            if hasattr(s, "finish_table"):
-                                s.finish_table = table_payload
-                            expanded_text = render_expanded_table_text(table_payload)
-                            if trace is not None and selected is None:
-                                trace.record_delivery(
-                                    reference=str(args.get("table_ref") or "table-1"),
-                                    projection={
-                                        "columns": table_payload["columns"],
-                                        "total_rows": table_payload["total_rows"],
-                                        **({"title": table_payload["title"]} if table_payload.get("title") else {}),
-                                    },
-                                    rendered_text=expanded_text,
-                                    presented_records=len(table_payload["rows"]),
-                                    presentation_complete=len(table_payload["rows"]) >= table_payload["total_rows"],
-                                    source_reference=str(args.get("table_ref") or ""),
-                                    structured_table=table_payload,
-                                )
-                                turn["finish_table_trace_recorded"] = True
-                            if not str(args.get("answer") or "").strip():
-                                title = table_payload.get("title")
-                                total_rows = table_payload["total_rows"]
-                                auto_ans = (
-                                    f"{title}（共 {total_rows} 条，详见下方表格）。"
-                                    if title else f"共 {total_rows} 条记录，详见下方表格。"
-                                )
-                                args = {**args, "answer": auto_ans}
-                        if turn.get("sources") is not None:
-                            args = {**args, "answer": turn["sources"].finish(args,
-                                runtime_used=turn["runtime_used"], user_text=prompt,
-                                max_chars=self.config.max_user_answer_chars)}
-                            if selected is not None and rendering.text not in args["answer"]:
-                                raise BusinessToolRequestError("source composition would omit read-answer rows")
-                    except BusinessToolRequestError:
-                        has_items = "items" in self._finish_tool(turn)["function"]["parameters"].get("properties", ())
-                        feedback = DeliveryFeedback(
-                            "invalid_finish_schema",
-                            "结束参数不符合工具定义；请核对交付项、状态及本轮回执。"
-                            if has_items else "结束参数不符合工具定义；请按 finish 定义提供 status 与 answer。",
-                        )
-                        corrected = self._delivery_correction(s, turn, args, feedback)
-                        if corrected is not None:
-                            finish = corrected
-                            self._messages.append({"role":"tool", "tool_call_id":call.get("id"),
-                                                   "content":"本轮以未完成结束。"})
-                            position += 1
-                            continue
-                        self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                            "content": "没有结束：结束参数不符合工具定义。" + (
-                                "已经请求列表交付时，done必须选择工具给出的read_answer且answer为空；"
-                                "所选结果须完整并能在最终文本预算内全部显示。不完整或超出预算时用cannot如实说明，"
-                                "不可压缩为规律后声称全部列出。" if self.program_read_delivery else (
-                                    "请按 finish 的定义提供交付项、状态和回执。"
-                                    if has_items else "请按 finish 的定义提供 status 与 answer。"
-                                ))})
-                        position += 1
-                        continue
-                    except (ValueError, KeyError):
-                        feedback = DeliveryFeedback("source_conclusion_refused",
-                            "源码结论须引用本轮同类型证据及原文支持；当前交付尚未核实。")
-                        corrected = self._delivery_correction(s, turn, args, feedback)
-                        if corrected is not None:
-                            finish = corrected
-                            self._messages.append({"role":"tool", "tool_call_id":call.get("id"),
-                                                   "content":"本轮以未完成结束。"})
-                            position += 1
-                            continue
-                        self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                            "content": "没有结束：source_conclusions 必须引用本轮同类型证据，support 必须是原文，"
-                                       "statement 不得包含代码、路径或哈希。请核对工具结果。"
-                                       " error_code=source_conclusion_refused"})
-                        position += 1
-                        continue
-                    finish = self._closing(s, turn, args)
-                    harness.note_first_route(s, "finish", trace=trace)
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": "已收到。"})
-                    position += 1
-                    continue
-                if turn.get("tool_calls", 0) >= self.model_steps:
-                    unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                                           "未执行：本轮工具执行次数已达上限，只能汇总已核实结果。"})
-                    position += 1
-                    continue
-                # A step that names an element by its number was chosen on a page that is no
-                # longer there; one that names a path, a field or a record was not.
-                numbered = name in ("click", "input", "select", "highlight") or (
-                    name == "scroll" and args.get("index") is not None)
-                if finish is not None or (changed_page and numbered):
-                    unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                                           "content": "未执行：页面已变化，请根据新的观察重新决定。"})
-                    position += 1
-                    continue
-                acts = name in ("click", "input", "select", "scroll", "fill_fields")
-                target = (self._element(s, args.get("index")) if name in ("click", "input", "select", "highlight")
-                          and isinstance(args.get("index"), int) else None)
-                failure_base = self._failure_base(name, args, target)
-                if failure_base is not None and failure_base in turn.get("blocked_failures", set()):
-                    unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                        "未执行：同一目标和值此前已连续失败两次；请换方法或如实说明做不到。"})
-                    position += 1
-                    continue
-                call_key = ((name, json.dumps(args, sort_keys=True, ensure_ascii=False))
-                             if self._procedure_kind(name) in {"read", "metadata"} else None)
-                failed_before = turn.setdefault("failed_reads", {}).get(call_key) if call_key else None
-                if failed_before is not None:
-                    # The same read with the same arguments fails the same way; it is
-                    # not sent again, and a third copy ends the turn on what was read.
-                    repeats = turn.setdefault("failed_repeats", {})
-                    repeats[call_key] = repeats.get(call_key, 0) + 1
-                    s.ledger.append("failed_read_repeated", tool=name, error_code=failed_before,
-                                    repeats=repeats[call_key])
-                    if repeats[call_key] >= 2:
-                        record_check_fired(
-                            s.ledger,
-                            s=s,
-                            trace=trace,
-                            check=FAILED_READ_REPEATED_SPEC.name,
-                            outcome="blocked",
-                            attempt=1,
-                            answer_preserved=False,
-                        )
-                        s.terminal_reason, s.detail = "agent_refused", "a failed read was repeated unchanged"
-                        harness.set_stop_reason(s, "failed_read_repeated", trace=trace)
-                        return self._repeat_fallback(s, prompt, turn, name, failed_before)
-                    unseen = unseen or name
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                        f"未执行：同一调用（参数完全相同）此前已失败（error_code={failed_before}），程序不会再执行。"
-                        "按上次的错误说明改正参数、换用其它已发布的接口，或如实说明做不到。"})
-                    position += 1
-                    continue
-                where = (name, json.dumps(args, sort_keys=True, ensure_ascii=False), self._page_fingerprint(s.obs))
-                goto_route = _goto_cycle_route(name, args)
-                if goto_route and not turn.get("handoff"):
-                    goto_counts = turn.setdefault("goto_route_counts", {})
-                    seen_count = goto_counts.get(goto_route, 0)
-                    if seen_count >= 3:
-                        turn["stalled"] = max(turn.get("stalled", 0), 3) + (1 if seen_count > 3 else 0)
-                        goto_counts[goto_route] = seen_count + 1
-                        if turn["stalled"] > 3:
-                            record_check_fired(
-                                s.ledger,
-                                s=s,
-                                trace=trace,
-                                check=SAME_STEP_STALLED_SPEC.name,
-                                outcome="blocked",
-                                attempt=turn["stalled"],
-                                answer_preserved=False,
-                            )
-                            s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
-                            harness.set_stop_reason(s, "same_step_stalled", trace=trace)
-                            return "同一步重复了几次都没有效果，本次没有完成。"
-                        unseen = unseen or name
-                        if "stalled_summary_at" not in turn:
-                            turn["stalled_summary_at"] = taken
-                        self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                            "未执行：本轮已连续多次重复跳转同一页面但未取得新进展。"
-                            "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"})
-                        position += 1
-                        continue
-                    goto_counts[goto_route] = seen_count + 1
-                if acts and where in turn["done"]:
-                    # The same step from a page that shows the same: it led nowhere the first time.
-                    turn["stalled"] += 1
-                    if turn["stalled"] > 3:
-                        record_check_fired(
-                            s.ledger,
-                            s=s,
-                            trace=trace,
-                            check=SAME_STEP_STALLED_SPEC.name,
-                            outcome="blocked",
-                            attempt=turn["stalled"],
-                            answer_preserved=False,
-                        )
-                        s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
-                        harness.set_stop_reason(s, "same_step_stalled", trace=trace)
-                        return "同一步重复了几次都没有效果，本次没有完成。"
-                    unseen = unseen or name
-                    if turn["stalled"] >= 3 and "stalled_summary_at" not in turn:
-                        turn["stalled_summary_at"] = taken
-                    stalled_msg = (
-                        "未执行：这一步在同样的页面状态下已经连续重复三次，没有带来进展。"
-                        "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"
-                        if turn["stalled"] >= 3 else
-                        "未执行：这一步在同样的页面状态下已经做过，没有带来进展。换一种做法"
-                        "（用 input 直接填值、用 select 选、先 scroll 找控件），或者如实说明做不到。"
-                    )
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": stalled_msg})
-                    position += 1
-                    continue
-                if acts:
-                    turn["done"].add(where)
-                self._tool_receipts = []
-                self._uncertain_page_dispatch = False
-                before = self._page_fingerprint(s.obs)
-                before_epoch = s.obs.epoch if s.obs is not None else None
-                tool_started = time.monotonic()
-                turn["tool_calls"] = turn.get("tool_calls", 0) + 1
-                if turn["tool_calls"] >= self.model_steps and "forced_summary_at" not in turn:
-                    turn["forced_summary_at"] = taken
-                    turn["forced_summary_kind"] = "tools"
-                observe_suppressed = False
-                if (name == "observe" and not args
-                        and settled_action_observation_valid(turn, s.obs, getattr(self, "channel", None))):
-                    settled = turn.pop("settled_action_observation", None) or {}
-                    observe_suppressed = True
-                    s.ledger.append(
-                        "observe_suppressed",
-                        reason="settled_action_observation",
-                        action=settled.get("action", ""),
-                        epoch=s.obs.epoch if s.obs is not None else None,
-                    )
-                    summary_txt = format_observation_summary(settled.get("summary"))
-                    msg = "已直接使用上一动作返回的最新页面观察，跳过重复 observe。" + (
-                        f"\n页面变化摘要：{summary_txt}" if summary_txt else ""
-                    )
-                    result = LoopToolResult(msg, kind="page", state="completed")
-                else:
-                    result = self._run_tool_safely(s, lambda: self._invoke_tool(s, name, args, turn))
-                tool_elapsed = time.monotonic() - tool_started
-                (
-                    terminal_exit,
-                    finish,
-                    changed_page,
-                    unwritten,
-                    unseen,
-                    observation_delivered,
-                    read_observation_available,
-                ) = self._apply_tool_result(
-                    s, prompt, turn, call, name, args, target, failure_base, call_key, taken,
-                    calls, position, result, tool_elapsed,
-                    before=before, before_epoch=before_epoch, finish=finish,
-                    changed_page=changed_page, unwritten=unwritten, unseen=unseen,
-                    observation_delivered=observation_delivered,
-                    read_observation_available=read_observation_available,
-                    observe_suppressed=observe_suppressed,
-                )
-                if terminal_exit is not None:
-                    return terminal_exit
-                position += 1
+            finish, call_exit = self._execute_response_calls(
+                s, prompt, turn, calls, taken=taken, stalled_summary=stalled_summary,
+                harness=harness, trace=trace,
+            )
+            if call_exit is not None:
+                return call_exit
             if finish is None:
                 continue
-            status, answer = str(finish.get("status") or "done"), str(finish.get("answer") or "").strip()
-            if status == "done" and (answer or finish.get("items")) and not finish.get("read_answer"):
-                # One reading of the stated values against the turn's own sources,
-                # while the step budget can still carry the correction. Feedback,
-                # then close according to the affected item/narrative scope.
-                number_text = "\n".join([answer, *(str(item.get("item") or "")
-                    for item in finish.get("items", ()) if isinstance(item, dict))])
-                untraced = self._untraced_numbers(prompt, number_text, turn)
-                if untraced:
-                    if (not turn.get("numbers_sent_back") and turn.get("model_calls", 0) < self.model_steps
-                            and s.budget.remaining() > 1):
-                        turn["numbers_sent_back"] = True
-                        turn["pending_numeric_finish"] = (dict(finish), tuple(untraced))
-                        s.ledger.append("untraced_numbers", numbers=list(untraced), sent_back=True)
-                        record_check_fired(
-                            s.ledger,
-                            s=s,
-                            trace=trace,
-                            check=UNTRACED_NUMBERS_SPEC.name,
-                            outcome="returned",
-                            attempt=1,
-                            answer_preserved=False,
-                        )
-                        turn["_st_step_failed"] = True
-                        self._messages.append({"role": "user", "content":
-                            "以下值在本轮读取中找不到：" + "、".join(untraced)
-                            + "；请改用读到的值。编号必须逐字保留；若需多行合计、差额或比例，请先调用 sql（如 SELECT SUM(...)）在内存行表上算出结果后再交付；其它数值可说明计算依据或无法核实，然后重新调用 finish。"})
-                        return self._loop(s, prompt, turn, verified=verified)
-                    # Once no correction turn remains (retry spent or budget exhausted),
-                    # explicit finish(status="done") answers are preserved and remaining
-                    # untraced values are appended as an explicit note at the end.
-                    finish = self._finalize_untraced(s, turn, finish, untraced)
-                    status, answer = finish["status"], finish["answer"]
-            turn.pop("pending_numeric_finish", None)
-            if status == "done" and turn.get("review_completion") and not turn.get("read_only"):
-                self._note(s, stage="check")
-                review = self._verify(s, prompt, answer, turn)
-                count = turn["completion_reviews"] = turn.get("completion_reviews", 0) + 1
-                s.ledger.append("completion_review", state=review.state, attempt=count)
-                if review.state == "unavailable" or review.state == "disputed" and count >= 2:
-                    record_check_fired(
-                        s.ledger,
-                        s=s,
-                        trace=trace,
-                        check=COMPLETION_REVIEW_SPEC.name,
-                        outcome="blocked",
-                        attempt=count,
-                        answer_preserved=False,
-                    )
-                    s.terminal_reason, s.detail = "agent_refused", "completion verification unresolved"
-                    harness.set_stop_reason(s, "completion_review_unresolved", trace=trace)
-                    return ("尚未核对到用户要求的完整结果，请核对当前记录后重新发起。"
-                            if getattr(s, "chinese", True) else
-                            "The complete requested result could not be verified. Check the current record and try again.")
-                if review.state == "disputed":
-                    record_check_fired(
-                        s.ledger,
-                        s=s,
-                        trace=trace,
-                        check=COMPLETION_REVIEW_SPEC.name,
-                        outcome="returned",
-                        attempt=count,
-                        answer_preserved=False,
-                    )
-                    self._messages.append({"role": "user", "_observation": True, "content":
-                        "尚未完成原请求：" + "；".join(review.problems)
-                        + "。请核对完整原话和当前真实页面，修正目标后再结束；已执行的写入不能重发。\n"
-                        + self._page(s, turn)})
-                    return self._loop(s, prompt, turn, verified=True)
-                turn.pop("review_completion", None)
-            if status == "done" and not verified and not turn.get("read_only") and self._unsaid(prompt, turn):
-                self._note(s, stage="check")
-                verification = self._verify(s, prompt, answer, turn)
-                if verification.state == "unavailable":
-                    s.terminal_reason, s.detail = "agent_refused", "completion verification unavailable"
-                    harness.set_stop_reason(s, "completion_verification_unavailable", trace=trace)
-                    s.ledger.append("model_loop_verification_unavailable")
-                    record_check_fired(
-                        s.ledger,
-                        s=s,
-                        trace=trace,
-                        check=SLIM_VERIFY_SPEC.name,
-                        outcome="blocked",
-                        attempt=1,
-                        answer_preserved=False,
-                    )
-                    return "结果复核未能完成，请核对当前页面；已执行的操作不会重发。"
-                problems = verification.problems
-                if verification.state == "disputed":
-                    s.ledger.append("slim_verify_sent_back", problems=len(problems))
-                    record_check_fired(
-                        s.ledger,
-                        s=s,
-                        trace=trace,
-                        check=SLIM_VERIFY_SPEC.name,
-                        outcome="returned",
-                        attempt=1,
-                        answer_preserved=False,
-                    )
-                    # A second reading, not a ruling: it has been wrong about a right
-                    # answer, and a model told "failed" gives the right answer up.
-                    self._messages.append({"role": "user", "_observation": True, "content":
-                                           "验收提出了疑点（只是复核意见，可能有错）：" + "；".join(problems)
-                                           + "。逐条对照你手里的证据：意见对，就修正；意见不对，就保持原来的结果，"
-                                           "不要为了迁就它去改答案、改页面或改表单。然后重新 finish；"
-                                           "确实做不到的，用 cannot 或 need_input 如实说明。\n"
-                                           + self._page(s, turn)})
-                    return self._loop(s, prompt, turn, verified=True)
-            finish = self._after_verified_finish(s, turn, finish)
-            status, answer = str(finish.get("status") or "done"), str(finish.get("answer") or "").strip()
-            handoff = turn.get("handoff")
-            form_handed_over = bool(handoff and handoff[0] == self._page_fingerprint(s.obs))
-            handed_off_cleanly = (
-                form_handed_over
-                and not turn.get("submit_handoff_blocked")
-                and not turn.get("handoff_incomplete")
-                and not turn.get("not_executed")
-                and not turn.get("delivery_terminal_refused")
-                and not s.mutation_outcomes
-                and not any(
-                    isinstance(item, dict)
-                    and item.get("status") == "undelivered"
-                    and item.get("kind") == "data"
-                    for item in (finish.get("items") or ())
-                )
+            return self._finalize_finish(
+                s, prompt, turn, finish, verified=verified, harness=harness, trace=trace,
             )
-            effective_status = "done" if status == "cannot" and handed_off_cleanly else status
-            if effective_status == "need_input":
-                s.terminal_reason = "needs_clarification"
-                harness.set_stop_reason(s, "needs_clarification", trace=trace)
-                cleaned_question = self._clean_answer(answer or "请补充信息。")
-                s.clarification = {"schema_version": 1, "clarification_id": f"{s.run_id}-ask"[:100],
-                                   "task_id": s.run_id[:100], "question": (cleaned_question or "请补充信息。")[:500],
-                                   "response_kind": "free_text", "choices": []}
-                raw_opts = finish.get("options") or turn.get("pending_tool_input_options")
-                if raw_opts and hasattr(s, "input_options"):
-                    try:
-                        s.input_options = [dict(opt) for opt in normalize_input_options(raw_opts)]
-                    except ValueError:
-                        pass
-            elif effective_status == "cannot":
-                s.terminal_reason = "agent_refused"
-                harness.set_stop_reason(s, "agent_refused", trace=trace)
-                if hasattr(s, "reason_category"):
-                    s.reason_category = (
-                        "fault"
-                        if turn.get("delivery_terminal_refused")
-                        else classify_cannot_reason(
-                            explicit=str(finish.get("reason_category") or ""),
-                            tool_error_codes=tuple(turn.get("tool_error_codes") or ()),
-                            terminal_reason=s.terminal_reason,
-                            stop_reason=getattr(s, "stop_reason", ""),
-                            detail=getattr(s, "detail", ""),
-                            has_restricted_handoff=bool(
-                                (getattr(s, "handoff_payload", None) or {}).get("restricted_controls")
-                            ),
-                        )
-                    )
-            elif s.mutation_outcomes:
-                # Said outright, as the goal turn's Skill path says it: settlement names
-                # the verified writes ahead of the answer of any turn it is not told
-                # finished, which is for a turn that stopped part-way.
-                s.terminal_reason = "agent_finished"
-                harness.set_stop_reason(s, "agent_finished", trace=trace)
-            else:
-                harness.set_stop_reason(s, "agent_finished", trace=trace)
-            answer = answer or "已完成。"
-            reason_cat = getattr(s, "reason_category", "")
-            allow_targets = (
-                (effective_status == "done" and not s.terminal_reason)
-                or (effective_status == "cannot" and reason_cat in NON_FAULT_REASON_CATEGORIES)
-            )
-            s.answer_targets = answer_targets_for(tuple(turn.get("issued_targets", ())),
-                answer[:getattr(getattr(self, "config", None), "max_user_answer_chars", 4000)],
-                finished=allow_targets and not form_handed_over and not s.mutation_outcomes)
-            if (
-                effective_status == "done"
-                and form_handed_over
-                and turn.get("handoff_wait_outcome") not in ("verified", "rejected")
-            ):
-                # The explicit handoff belongs to the server's verified outcome,
-                # not to whether the model remembered to mention manual submission.
-                answer += f"\n\n**请核对后，手动点击「{handoff[1]}」提交。**"
-            if effective_status == "done":
-                answer = self._ensure_unverified_companion_disclosure(s, answer)
-            return self._with_not_executed(s, turn, answer)
         if not s.terminal_reason:
             s.terminal_reason, s.detail = "agent_refused", "the turn's model steps were used up"
             harness.set_stop_reason(s, "model_steps_exhausted", trace=trace)
