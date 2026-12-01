@@ -133,6 +133,7 @@ class NativePageGuard:
         if self.journal is not None:
             self.journal.parent.mkdir(parents=True, exist_ok=True)
             with self._journal_db() as db:
+                db.execute("PRAGMA journal_mode=WAL")
                 db.execute("CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, actor TEXT NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS windows (actor TEXT NOT NULL, owner TEXT NOT NULL, PRIMARY KEY(actor, owner))")
                 # A write whose outcome was never learned stays unknown across a restart.
@@ -150,7 +151,7 @@ class NativePageGuard:
 
     @contextmanager
     def _journal_db(self):
-        db = sqlite3.connect(self.journal)
+        db = sqlite3.connect(self.journal, timeout=5.0)
         try:
             with db:
                 yield db

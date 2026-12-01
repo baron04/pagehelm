@@ -12,6 +12,7 @@ import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -106,6 +107,7 @@ class YudaoClient:
         self._lock = threading.RLock()
         self.calls: list[str] = []
         self._read_generation = 0
+        self._perm_cache: tuple[int, float, dict] | None = None
 
     @staticmethod
     def for_token(base_url: str, token: str, tenant: str, *, timeout_s: float = 20) -> "YudaoClient":
@@ -121,7 +123,24 @@ class YudaoClient:
         with self._lock:
             if self._token != token:
                 self._read_generation += 1
+                self._perm_cache = None
             self._token = token
+
+    def permission_info(self, *, ttl_s: float = 5.0) -> dict:
+        """Short-lived read-only cache of `get-permission-info`, invalidated on token renewal."""
+        now = time.monotonic()
+        with self._lock:
+            gen = self._read_generation
+            cached = self._perm_cache
+            if cached is not None and cached[0] == gen and now < cached[1]:
+                return dict(cached[2])
+        data = self.get("system/auth/get-permission-info")
+        result = dict(data) if isinstance(data, dict) else {}
+        if ttl_s > 0 and isinstance(data, dict):
+            with self._lock:
+                if self._read_generation == gen:
+                    self._perm_cache = (gen, time.monotonic() + ttl_s, dict(result))
+        return result
 
     @property
     def read_generation(self) -> int:
@@ -147,6 +166,7 @@ class YudaoClient:
                 with self._lock:
                     self._token = None
                     self._read_generation += 1
+                    self._perm_cache = None
                 continue
             return self._data(path, code, body)
         raise DataRefused(f"{path}: not authorised")
@@ -331,7 +351,15 @@ class YudaoClient:
         return body.get("data")
 
 
-__all__ = ["YudaoAccount", "YudaoClient"]
+def cached_permission_info(client, *, ttl_s: float = 5.0) -> dict:
+    """Read `get-permission-info` via `YudaoClient.permission_info` when available."""
+    if isinstance(client, YudaoClient):
+        return client.permission_info(ttl_s=ttl_s)
+    data = client.get("system/auth/get-permission-info")
+    return data if isinstance(data, dict) else {}
+
+
+__all__ = ["YudaoAccount", "YudaoClient", "cached_permission_info"]
 
 
 def re_safe_native_path(path):

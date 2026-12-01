@@ -19,7 +19,8 @@ def _resolve_self_user_profile(client):
     except Exception:
         pass
     try:
-        info = client.get("system/auth/get-permission-info")
+        from ..reads.client import cached_permission_info
+        info = cached_permission_info(client)
         user = info.get("user") if isinstance(info, dict) else None
         if isinstance(user, dict) and type(user.get("id")) is int:
             return user

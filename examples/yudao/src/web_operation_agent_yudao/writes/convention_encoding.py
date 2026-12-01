@@ -27,7 +27,7 @@ from web_operation_agent.execution.submit_contract import scalar_text
 from web_operation_agent.execution.value_source import cn_number, note_candidates
 
 from ..reads.bound_data_reads import current_turn_read_scope
-from ..reads.client import YudaoReadRefused
+from ..reads.client import YudaoReadRefused, cached_permission_info
 
 
 _ORTHO_FOLD_TABLE = str.maketrans({"劵": "券", "帐": "账"})
@@ -495,7 +495,7 @@ class YudaoConventionEncodingMixin:
             except Exception:
                 user = None
             if not isinstance(user, dict) or user.get("id") is None:
-                info = self.client.get("system/auth/get-permission-info") or {}
+                info = cached_permission_info(self.client)
                 cand_user = info.get("user") if isinstance(info, dict) else None
                 if isinstance(cand_user, dict) and cand_user.get("id") is not None:
                     user = cand_user
@@ -997,7 +997,7 @@ class YudaoConventionEncodingMixin:
     ) -> tuple[object, str, dict | None]:
         if default_spec.kind == "actor":
             actor_int = int(actor_id) if str(actor_id).isdigit() else actor_id
-            info = self.client.get("system/auth/get-permission-info") or {}
+            info = cached_permission_info(self.client)
             nickname = str((info.get("user") or {}).get("nickname") or f"当前账号({actor_id})")
             return actor_int, f"{nickname}（ID={actor_id}）", None
         val = default_spec.value

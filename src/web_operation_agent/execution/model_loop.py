@@ -7,37 +7,23 @@ A model finish does not certify that it covered the person's complete request.
 from __future__ import annotations
 
 from collections.abc import MutableMapping
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import json
 import os
-import re
-import hashlib
-from dataclasses import replace
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from ..business.errors import (BusinessToolRequestError, BusinessToolPermissionError,
-                               BusinessToolAuthenticationError, BusinessToolUnavailableError)
-from ..state.identity import PrincipalError
+from ..business.errors import BusinessToolRequestError
 from ..state.conversation import ConversationState
 from ..state.ledger import SessionLedger
 from ..business.tools.registry import validate_input
 from ..composition.binding import BoundApplication
 from ..goal.skill_writes import SkillWrites
-from ..business.convention_writes import (
-    normalize_changes_argument,
-    normalize_create_arguments,
-    resolve_compiled_write_fallback,
-    resolve_write_route_capability,
-)
+from ..business.convention_writes import resolve_write_route_capability
 
 
 from .model_loop_dispatch import (
     ModelLoopDispatchMixin,
     WRITE_TOOLS,
-    _normalize_compiled_inputs,
-    _safe_identity_error_reason,
 )
 
 
@@ -128,13 +114,15 @@ import threading
 import time
 from pathlib import Path
 from ..modeling.provider import ProviderError
-from ..schemas import ActionReceipt, PageObservation
+from ..schemas import PageObservation
 from .model_loop_contracts import LoopToolResult, PageActionOutcome
-from .navigation import BoundAnswerTarget, answer_targets_for
-from .action_admission import (ADMITTED_ACTIONS, ActionAdmission,
-                               ActionIntent, ActionPermit, ActionAdmissionRefused, ActionResultPending)
-from ..business.draft_steps import DraftStepAdmission
-from .model_sources import TurnSources, SOURCE_TOOLS, SOURCE_NAMES, SOURCE_INSTRUCTIONS, source_finish_tool
+from .navigation import answer_targets_for
+from .model_sources import (
+    TurnSources,
+    SOURCE_TOOLS,
+    SOURCE_INSTRUCTIONS,
+    source_finish_tool,
+)
 from .native_submit import NativeSubmitMixin, REQUEST_SUBMIT_TOOL
 from .value_source import note_candidates
 from .submit_contract import scalar_text
@@ -146,7 +134,6 @@ from .product import (
     AgentTurnExecution,
     NON_FAULT_REASON_CATEGORIES,
     classify_cannot_reason,
-    page_observation_failure,
 )
 from ..answer.answering import render_structured_query_answer
 from .read_summary import SummaryResult, render_summary
@@ -160,14 +147,8 @@ from .checks import ProgramCheckSpec, record_check_fired
 from .loop_guard import (
     FAILED_READ_REPEATED_SPEC,
     SAME_STEP_STALLED_SPEC,
-    _ACTION_WORDS,
-    _NOT_EXECUTED,
-    _NOT_EXECUTED_EN,
-    _TRANSIENT_FAILURES,
     build_handoff_payload,
     format_observation_summary,
-    format_receipt_field_details,
-    merge_receipt_form_outcomes,
     settled_action_observation_valid,
 )
 from .turn_trace import render_expanded_table_text

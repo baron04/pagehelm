@@ -450,7 +450,8 @@ class _DomainOpsHandler:
                 return int(profile["id"])
         except Exception:
             pass
-        info = self.client.get("system/auth/get-permission-info") or {}
+        from ..reads.client import cached_permission_info
+        info = cached_permission_info(self.client)
         user = info.get("user") if isinstance(info, dict) else None
         if isinstance(user, dict) and type(user.get("id")) is int:
             return int(user["id"])

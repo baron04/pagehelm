@@ -430,11 +430,12 @@ NATIVE_SUBMIT_RULES = build_native_submit_rules(YUDAO_WRITE_ROUTE_CAPABILITY)
 SYSTEM = "".join((SYSTEM_INTRO, SYSTEM_READ, SYSTEM_PAGE, SYSTEM_FORM, SYSTEM_RULES))
 
 
-def scoped_page_tools(review=None):
-    """Reflect the deployment's page scope without removing its API read tools."""
-    disabled = getattr(review, "disabled_handlers", frozenset())
-    if not disabled:
-        return TOOLS
+from functools import lru_cache
+
+
+@lru_cache(maxsize=16)
+def _cached_scoped_page_tools(disabled_key: tuple[str, ...]) -> tuple[dict, ...]:
+    disabled = frozenset(disabled_key)
     available = {"query", "paging", "fields", "lines"} - disabled
     offered = []
     for original in TOOLS:
@@ -454,7 +455,15 @@ def scoped_page_tools(review=None):
                 "按最新观察中的字段名填写；本部署仅提供：" + "、".join(labels[k] for k in labels if k in available)
                 + "。逐项执行并回读核验，不自动提交。")
         offered.append(schema)
-    return offered
+    return tuple(offered)
+
+
+def scoped_page_tools(review=None):
+    """Reflect the deployment's page scope without removing its API read tools."""
+    disabled = getattr(review, "disabled_handlers", frozenset())
+    if not disabled:
+        return TOOLS
+    return list(_cached_scoped_page_tools(tuple(sorted(disabled))))
 
 
 def page_scope_notice(review=None):

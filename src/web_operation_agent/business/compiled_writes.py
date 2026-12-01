@@ -13,26 +13,14 @@ Zero application names, URL conventions, or UI framework strings live here.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
-import inspect
 import json
-import math
-import re
-from typing import Any, Callable, Literal, Protocol
 
-from ..execution.submit_contract import scalar_text
-from ..execution.value_source import Entry
 from ..goal.skill_literals import literal_supplied
 from .convention_writes import (
     _MISSING,
-    CompanionWriteSpec,
-    ConventionFieldSpec,
     ConventionStatusHandler,
     ConventionUpdateHandler,
-    ConventionUpdateSpec,
-    TwoStateStatusSpec,
-    ValidationRuleSpec,
     _values_equal,
     collect_provenance_context,
     effect_value as _effect_value,
@@ -41,7 +29,6 @@ from .convention_writes import (
     format_companion_details,
     normalize_create_arguments,
     normalize_update_arguments,
-    resolve_spec_field,
     resolve_write_route_capability,
     run_companion_readback,
     serialize_companion_specs,
@@ -53,24 +40,20 @@ from .errors import (
     BusinessMutationIndeterminate,
     BusinessMutationRefusedError,
     BusinessToolIdentityError,
-    BusinessToolReferenceError,
     BusinessToolRequestError,
 )
 from .tools.contracts import BusinessMutationSpec, BusinessToolResult, ToolOperation
 from .tools.registry import ToolDefinition
 from .write_pipeline import (
-    DEFAULT_SECRET_FIELD_PATTERN,
     ProposalDiff,
     change_detail,
     create_detail,
-    derived_detail,
     execute_verified_handler_write,
     non_volatile_snapshot,
     preserved_detail,
     restricted_snapshot_digests,
     verify_preservation_snapshot,
 )
-from ..execution.submit_contract import same_value
 
 from .compiled_create_handler import CompiledCreateHandler
 from .compiled_write_specs import (
@@ -85,19 +68,13 @@ from .compiled_write_specs import (
     CompiledWritePort,
     DefaultValueKind,
     _CANDIDATE_ID_SUFFIX,
-    _INDEX_MATCH,
     _SECRET_FIELD,
     _check_explicit_bounds,
     _find_relation_spec,
-    _line_change_effect_key,
     _match_child_line,
     _project_aggregate_values,
     _project_child_item,
-    _project_create_lines,
-    _project_create_values,
     _record_display_name,
-    _resolve_collection_from,
-    _resolve_field_from,
     _strip_secrets_deep,
     _verify_collection_match,
     _violates_optional_bounds,

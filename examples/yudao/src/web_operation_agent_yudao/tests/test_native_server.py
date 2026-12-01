@@ -1375,6 +1375,47 @@ class NativeCliTests(unittest.TestCase):
         self.assertIs(k1._schemas, k2._schemas)
         self.assertEqual([op["path"] for op in k1._ops], ["/admin-api/crm/customer/page"])
 
+    def test_yudao_client_permission_info_caches_and_invalidates_on_renew(self):
+        from web_operation_agent_yudao.reads.client import YudaoClient, cached_permission_info
+
+        c = YudaoClient.for_token("http://127.0.0.1:9", "tok-1", "1")
+        calls = []
+
+        def fake_get(path, **params):
+            calls.append((path, c._token))
+            return {"user": {"id": 7, "nickname": f"u-{len(calls)}"}, "menus": []}
+
+        with patch.object(c, "get", side_effect=fake_get):
+            a = cached_permission_info(c, ttl_s=60.0)
+            b = cached_permission_info(c, ttl_s=60.0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(a, b)
+            a["user"] = {"mutated": True}
+            self.assertEqual(cached_permission_info(c, ttl_s=60.0)["user"]["id"], 7)
+            c.renew("tok-2")
+            d = cached_permission_info(c, ttl_s=60.0)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(d["user"]["nickname"], "u-2")
+
+    def test_page_guard_journal_uses_wal_and_scoped_page_tools_caches(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from web_operation_agent_yudao.executor.page_prompts import scoped_page_tools
+        from web_operation_agent_yudao.host.page_guard import NativePageGuard
+
+        with tempfile.TemporaryDirectory() as td:
+            jpath = Path(td) / "guard.sqlite3"
+            NativePageGuard(frozenset(), journal=jpath)
+            with sqlite3.connect(jpath) as db:
+                mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+            self.assertEqual(str(mode).lower(), "wal")
+
+        review = SimpleNamespace(disabled_handlers=frozenset({"lines", "query"}))
+        t1 = scoped_page_tools(review)
+        t2 = scoped_page_tools(review)
+        self.assertEqual(t1, t2)
+        self.assertIs(t1[0], t2[0])
+
 
 if __name__ == "__main__":
     unittest.main()

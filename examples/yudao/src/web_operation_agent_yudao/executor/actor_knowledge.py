@@ -3,45 +3,27 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping
-from datetime import datetime
-import inspect
 import json
 import math
 import re
 import threading
 from zoneinfo import ZoneInfo
 
-from web_operation_agent.execution.read_summary import SummaryRefused, parse_summary_spec
 from web_operation_agent.goal.data import DataRefused
 from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
 
-from ..reads.api_content import REDACTED, composed, fenced, redacted
-from ..reads.turn_tables import TurnReadError
-from .page_prompts import _ALL_ROWS, _API_CHARS, _GROUPS
+from ..reads.api_content import (
+    fenced,
+    redacted,
+)
+from ..reads.client import cached_permission_info
 
 from .actor_knowledge_calls import (
     USER_READ_WRITING_GET_ALLOWLIST,
     ActorKnowledgeCallsMixin,
     QueryParametersError,
-    _DOC_NO_COL_RE,
-    _ENTITY_READ_SUFFIXES,
-    _EXCLUDED_ENTITY_ID_RE,
-    _FEN_DESC_RE,
-    _FEN_INTEGER_COL_RE,
-    _MONEY_COL_RE,
-    _NON_MONEY_COL_RE,
-    _NOT_A_QUANTITY,
-    _RECORD_KEY,
-    _REF_CELL_KEYS,
-    _RELATION_NAMES,
-    _SCORE_COL_RE,
-    _SCORE_LIKE_DESC_RE,
-    _SENSITIVE_COL_KEY,
-    _TIME_KEY,
-    _amount,
     _cell_values,
     _entity_slug_for_path,
-    _slim,
 )
 
 
@@ -227,7 +209,7 @@ class ActorKnowledge(ActorKnowledgeCallsMixin):
             self._schemas, ops, self._by_path = _compiled_openapi_index(docs)
         else:
             self._schemas, ops, self._by_path = {}, (), {}
-        info = self.client.get("system/auth/get-permission-info") or {}
+        info = cached_permission_info(self.client)
         self.user_name = str((info.get("user") or {}).get("nickname") or "")
         self._menu = []
         self._walk(info.get("menus") or [], [], "")

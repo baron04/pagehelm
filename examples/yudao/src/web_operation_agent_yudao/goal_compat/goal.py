@@ -325,7 +325,8 @@ class YudaoGoalData:
         return schema if schema is not None else self.outline()
 
     def _compile(self) -> Schema:
-        info = self._client.get("system/auth/get-permission-info")
+        from ..reads.client import cached_permission_info
+        info = cached_permission_info(self._client)
         permissions = set(info.get("permissions") or ())
         user = info.get("user") or {}
         # Records name a person by their nickname (负责人: 评测员).
