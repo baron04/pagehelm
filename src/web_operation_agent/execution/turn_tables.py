@@ -63,6 +63,135 @@ lead length like lower ltrim match max min nullif rank replace round row_number
 rtrim strftime substr substring sum time total trim typeof unixepoch upper
 """.split())
 _VIRTUAL_JSON_TABLES = frozenset({"json_each", "json_tree"})
+_EPOCH_MS_TIME_COL_RE = re.compile(r"(?:time|date|_at|timestamp|deadline|expire)$", re.IGNORECASE)
+_LOCAL_TIME_COL_SUFFIX = "（本地时间）"
+_SQL_CLAUSE_STOP_WORDS = frozenset({
+    "WHERE", "ON", "USING", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS",
+    "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "SET",
+})
+
+
+def _is_epoch_ms_value(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 1_000_000_000_000 <= value <= 9_999_999_999_999
+
+
+def _extract_top_level_select_items(statement: str) -> list[str]:
+    """Return comma-separated projection expressions of the outermost SELECT clause."""
+    s = statement
+    n = len(s)
+    depth = 0
+    in_quote: str | None = None
+    i = 0
+    select_end = -1
+    from_start = -1
+    while i < n:
+        ch = s[i]
+        if in_quote is not None:
+            if ch == in_quote:
+                if i + 1 < n and s[i + 1] == in_quote:
+                    i += 2
+                    continue
+                in_quote = None
+            i += 1
+            continue
+        if ch == "-" and i + 1 < n and s[i + 1] == "-":
+            nl = s.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and s[i + 1] == "*":
+            end_c = s.find("*/", i + 2)
+            i = n if end_c < 0 else end_c + 2
+            continue
+        if ch in ("'", '"', "`"):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if depth == 0 and (ch.isalpha() or ch == "_"):
+            j = i
+            while j < n and (s[j].isalnum() or s[j] == "_"):
+                j += 1
+            word = s[i:j].upper()
+            if select_end < 0 and word == "SELECT":
+                select_end = j
+            elif select_end >= 0 and word in {"FROM", "WHERE", "GROUP", "ORDER", "LIMIT", "UNION", "INTERSECT", "EXCEPT"}:
+                from_start = i
+                break
+            i = j
+            continue
+        i += 1
+    if select_end < 0:
+        return []
+    proj = s[select_end:(from_start if from_start >= 0 else n)].strip()
+    proj = re.sub(r"^(?:DISTINCT|ALL)\b\s*", "", proj, flags=re.IGNORECASE)
+    if not proj:
+        return []
+    items: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_quote = None
+    i = 0
+    while i < len(proj):
+        ch = proj[i]
+        if in_quote is not None:
+            cur.append(ch)
+            if ch == in_quote:
+                if i + 1 < len(proj) and proj[i + 1] == in_quote:
+                    cur.append(proj[i + 1])
+                    i += 2
+                    continue
+                in_quote = None
+            i += 1
+            continue
+        if ch == "-" and i + 1 < len(proj) and proj[i + 1] == "-":
+            nl = proj.find("\n", i + 2)
+            i = len(proj) if nl < 0 else nl + 1
+            continue
+        if ch == "/" and i + 1 < len(proj) and proj[i + 1] == "*":
+            end_c = proj.find("*/", i + 2)
+            i = len(proj) if end_c < 0 else end_c + 2
+            continue
+        if ch in ("'", '"', "`"):
+            in_quote = ch
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            items.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _strip_sql_alias(expr: str) -> str:
+    """Strip a trailing `AS alias` or bare trailing alias from a SELECT projection item."""
+    text = expr.strip()
+    m = re.match(r"^(.*?)\s+AS\s+(?:\"[^\"]+\"|`[^`]+`|'[^']+'|\[[^\]]+\]|[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*)$", text, re.IGNORECASE | re.DOTALL)
+    if m:
+        return m.group(1).strip()
+    m2 = re.match(r"^([A-Za-z0-9_.\"`() ]+?)\s+(?:\"[^\"]+\"|`[^`]+`|[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*)$", text)
+    if m2:
+        lhs = m2.group(1).strip()
+        if lhs.count("(") == lhs.count(")") and not re.search(r"\b(?:CASE|END|WHEN|THEN|ELSE|AND|OR|NOT|IN|IS|LIKE|BETWEEN)\b$", lhs, re.IGNORECASE):
+            return lhs
+    return text
 
 TURN_SQL_TOOL_SCHEMA = {
     "type": "function",
@@ -389,8 +518,14 @@ def _register_small_table_sums(
 class TurnTables:
     """One per-turn in-memory SQLite database and receipt namespace, discarded at turn end."""
 
-    def __init__(self, handoffs=BASELINE_SESSION_HANDOFFS):
+    def __init__(self, handoffs=BASELINE_SESSION_HANDOFFS, *, time_zone: str | ZoneInfo | None = None):
         self.handoffs = handoffs
+        if isinstance(time_zone, ZoneInfo):
+            self._zone: ZoneInfo | None = time_zone
+        elif isinstance(time_zone, str) and time_zone.strip():
+            self._zone = ZoneInfo(time_zone.strip())
+        else:
+            self._zone = None
         self.connection = sqlite3.connect(":memory:", cached_statements=0)
         self.connection.execute("PRAGMA temp_store=MEMORY")
         self.connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2_000_000)
@@ -912,7 +1047,132 @@ class TurnTables:
                 out["rows"],
                 is_dict_rows=False,
             )
+        if self._zone is not None and self.epoch_ms_columns and out["columns"]:
+            disp_cols, disp_rows = self._append_epoch_ms_local_time_columns(
+                statement, sources, out["columns"], out["rows"],
+            )
+            out["columns"] = disp_cols
+            out["rows"] = disp_rows
         return out
+
+    def _append_epoch_ms_local_time_columns(
+        self,
+        statement: str,
+        sources: set[str],
+        columns: list[str],
+        rows: list[list],
+    ) -> tuple[list[str], list[list]]:
+        zone = self._zone
+        if zone is None or not columns:
+            return columns, rows
+        ref_tables_cf = {t.casefold(): t for t in sources if t in self.epoch_ms_columns}
+        if not ref_tables_cf:
+            return columns, rows
+        ref_tables = set(ref_tables_cf.values())
+        alias_to_table: dict[str, str] = dict(ref_tables_cf)
+        for m in re.finditer(
+            r"\b(?:FROM|JOIN)\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?"
+            r"(?:\s+(?:AS\s+)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?)?",
+            statement,
+            re.IGNORECASE,
+        ):
+            tname_canon = ref_tables_cf.get(m.group(1).casefold())
+            if tname_canon is None:
+                continue
+            alias = m.group(2)
+            if alias and alias.upper() not in _SQL_CLAUSE_STOP_WORDS:
+                alias_to_table[alias.casefold()] = tname_canon
+
+        def _table_epoch_time_cols(tname: str) -> set[str]:
+            return {
+                c.casefold()
+                for c in self.epoch_ms_columns.get(tname, ())
+                if _EPOCH_MS_TIME_COL_RE.search(c)
+            }
+
+        scoped_epoch_time_cols: set[str] = set()
+        for t in ref_tables:
+            scoped_epoch_time_cols.update(_table_epoch_time_cols(t))
+        if not scoped_epoch_time_cols:
+            return columns, rows
+
+        def _ident_is_epoch_ms(alias: str | None, col: str) -> bool:
+            col_low = col.strip('"`[] ').casefold()
+            if not col_low or not _EPOCH_MS_TIME_COL_RE.search(col_low):
+                return False
+            if alias:
+                tbl = alias_to_table.get(alias.strip('"`[] ').casefold())
+                if tbl is not None:
+                    return col_low in _table_epoch_time_cols(tbl)
+            return col_low in scoped_epoch_time_cols
+
+        proj_items = _extract_top_level_select_items(statement)
+        has_star = any(item == "*" or item.endswith(".*") for item in proj_items)
+        use_proj_map = (not has_star) and len(proj_items) == len(columns)
+
+        bare_col_re = re.compile(
+            r"^(?:(?P<alias>\"[^\"]+\"|`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\.)?"
+            r"(?P<col>\"[^\"]+\"|`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)$"
+        )
+        minmax_re = re.compile(
+            r"^(?:MIN|MAX)\(\s*(?:DISTINCT\s+)?"
+            r"(?:(?P<alias>\"[^\"]+\"|`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\.)?"
+            r"(?P<col>\"[^\"]+\"|`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\s*\)$",
+            re.IGNORECASE,
+        )
+
+        traceable_indices: list[int] = []
+        existing_cf = {str(c).casefold() for c in columns}
+        for idx, col_name in enumerate(columns):
+            col_str = str(col_name)
+            if col_str.endswith(_LOCAL_TIME_COL_SUFFIX):
+                continue
+            if f"{col_str}{_LOCAL_TIME_COL_SUFFIX}".casefold() in existing_cf:
+                continue
+            traced = False
+            if use_proj_map:
+                base_expr = _strip_sql_alias(proj_items[idx])
+                m_bare = bare_col_re.match(base_expr)
+                m_agg = minmax_re.match(base_expr) if m_bare is None else None
+                if m_bare is not None:
+                    traced = _ident_is_epoch_ms(m_bare.group("alias"), m_bare.group("col"))
+                elif m_agg is not None:
+                    traced = _ident_is_epoch_ms(m_agg.group("alias"), m_agg.group("col"))
+            else:
+                traced = _ident_is_epoch_ms(None, col_str)
+                if not traced:
+                    m_agg = minmax_re.match(col_str.strip())
+                    if m_agg is not None:
+                        traced = _ident_is_epoch_ms(m_agg.group("alias"), m_agg.group("col"))
+            if not traced:
+                continue
+            non_null_vals = [row[idx] for row in rows if idx < len(row) and row[idx] is not None]
+            if non_null_vals and not all(_is_epoch_ms_value(v) for v in non_null_vals):
+                continue
+            traceable_indices.append(idx)
+
+        if not traceable_indices:
+            return columns, rows
+
+        trace_set = set(traceable_indices)
+        new_cols: list[str] = []
+        for idx, col_name in enumerate(columns):
+            new_cols.append(col_name)
+            if idx in trace_set:
+                new_cols.append(f"{col_name}{_LOCAL_TIME_COL_SUFFIX}")
+
+        new_rows: list[list] = []
+        for row in rows:
+            expanded: list = []
+            for idx, val in enumerate(row):
+                expanded.append(val)
+                if idx in trace_set:
+                    if _is_epoch_ms_value(val):
+                        expanded.append(datetime.fromtimestamp(val / 1000, zone).strftime("%Y-%m-%d %H:%M:%S"))
+                    else:
+                        expanded.append(None)
+            new_rows.append(expanded)
+        return new_cols, new_rows
 
     def _materialize_query_rows(
         self,

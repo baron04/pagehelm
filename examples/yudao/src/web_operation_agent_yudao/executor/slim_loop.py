@@ -255,6 +255,134 @@ def _canonical_inputs_sha256(inputs: dict, *, operation: str = "") -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+_ORDINAL_MISSING_BLOCK_MSG = "目标没定，不能办理；请给出编号或名称，或者让我先列出记录。"
+_MUTATING_HANDOFF_CONTROL_RE = re.compile(
+    r"(?:提交|保存|确定|确认|删除|移除|作废|撤销|审批|审核|通过|驳回|拒绝|发起|发送|发布|启用|停用|开启|关闭|完成|结案|办理|退回|终止|转移|分配|领取|签收|回退|重置密码)"
+)
+_NON_MUTATING_CONTROL_RE = re.compile(
+    r"^(?:搜索|查询|查看|重置|展开|收起|详情|返回|上一页|下一页|刷新|筛选|过滤)$"
+    r"|^(?:查看|查询)"
+    r"|(?:详情|记录|日志|进度)$"
+)
+_EXPLICIT_TARGET_ID_RE = re.compile(
+    r"(?:编号|ID|id|单号|工单号|合同号|记录号)\s*[:：=#为是]?\s*[A-Za-z0-9_-]*\d+"
+    r"|#\d{1,12}\b"
+    r"|(?<![A-Za-z0-9_])第\s*\d{1,12}\s*号"
+    r"|\b[A-Z]{2,}[A-Z0-9_-]*\d+[A-Z0-9_-]*\b"
+)
+_BARE_ID_IN_ACTION_RE = re.compile(
+    r"(?:把|将|选|用|改|提交|删除|审批|审核|处理|办理|是)\s*(\d{1,12})(?!\s*(?:条|个|项|份|笔|页|行|次|天|元|年|月|日|小时|分钟|%|块|件|单))"
+)
+_QUOTED_TARGET_NAME_RE = re.compile(
+    r"(?:「([^」]{2,80})」|“([^”]{2,80})”|\"([^\"]{2,80})\"|《([^》]{2,80})》|‘([^’]{2,80})’|'([^']{2,80})'|【([^】]{2,80})】)"
+)
+_VAGUE_OR_REFUSAL_REPLY_RE = re.compile(
+    r"(?:不清楚|不知道|忘了|记不清|没记住|记不得|没有编号|没记下|想不起|挑一个|选一个|看着办|你定|你看|随便|都可以|默认|最上面|最前面|其中一条|任选|任意|先列出|帮我列|列出来|给我看|直接提交|继续提交|直接发起|按默认|哪条都行|哪个都行|无所谓)"
+)
+_TOPIC_SWITCH_NEW_TASK_RE = re.compile(
+    r"^(?:算了|不用了|换个|换一个|改查|不提交了|不删了|不改了|先不管).*(?:新建|创建|新增|预填|打开|查|看|统计|列出)"
+    r"|(?:新建|创建|新增|预填)(?:一条|一个|一份)?新"
+)
+_LEAD_ACTION_WRAPPER_RE = re.compile(
+    r"^(?:请|帮我|麻烦|那就|那|就|选|选择|用|改|把|将|提交审批|提交|删除|审批|审核|修改|处理|办理|确认|是|叫|名字是|名称是|标题是|目标是|[:：\s])+"
+)
+_TAIL_ACTION_WRAPPER_RE = re.compile(
+    r"(?:提交审批|提交|审批|审核|删除|修改|处理|办理|这条|那条|这个|那个|吧|一下|谢谢|好的|可以|行|是的|对|[，。！？\s])+$"
+)
+_VAGUE_CORE_TARGET_RE = re.compile(
+    r"^(?:这|那|某|任|第一条|第二条|第三条|最后一条|第\d+[条个项份]|上面|下面|前面|后面|其中|任意|其他|别的|所有|全部|列表|记录|数据|内容|东西|这个|那个|它|他|她|我们|你们|我|你|不|没|无|无所谓|随便|都|还|再|先|直接|就按|序号|默认)"
+)
+_ACTIONABLE_CLICK_ROLES = frozenset({"button", "link", "menuitem", "switch"})
+_ACTIONABLE_CLICK_TAGS = frozenset({"button", "a"})
+
+
+def _safe_element(procedures, obs, index):
+    if procedures is None or obs is None:
+        return None
+    if isinstance(index, bool):
+        return None
+    if isinstance(index, int):
+        idx = index
+    elif isinstance(index, str) and index.strip().isdigit():
+        idx = int(index.strip())
+    else:
+        return None
+    return procedures._element(SimpleNamespace(obs=obs), idx)
+
+
+def _is_mutating_handoff_control(label: object, element=None) -> bool:
+    if element is not None:
+        attrs = getattr(element, "attrs", None) or {}
+        if attrs.get("page_control") == "query":
+            return False
+        if getattr(element, "role", "") == "switch":
+            return True
+    p = plain(label)
+    if not p or _NON_MUTATING_CONTROL_RE.search(p):
+        return False
+    return _is_submit_handoff_label(p) or bool(_MUTATING_HANDOFF_CONTROL_RE.search(p))
+
+
+def _reply_names_unique_target(text: str) -> bool:
+    s = str(text or "").strip()
+    if not s:
+        return False
+    from .page_module_context import _UNCERTAIN_REPLY_RE
+
+    uncertain = bool(_UNCERTAIN_REPLY_RE.search(s) or _VAGUE_OR_REFUSAL_REPLY_RE.search(s))
+    if not uncertain:
+        if re.fullmatch(r"#?\d{1,12}", s) or _EXPLICIT_TARGET_ID_RE.search(s) or _BARE_ID_IN_ACTION_RE.search(s):
+            return True
+    for m in _QUOTED_TARGET_NAME_RE.finditer(s):
+        inner = next((g.strip() for g in m.groups() if g and g.strip()), "")
+        if inner and parse_ordinal_reference(inner) is None and not _VAGUE_OR_REFUSAL_REPLY_RE.search(inner):
+            return True
+    if uncertain:
+        return False
+    # Strip polite/action wrappers from both ends (and mid-sentence filler like "这条"/"那条")
+    rem = _LEAD_ACTION_WRAPPER_RE.sub("", s)
+    rem = _TAIL_ACTION_WRAPPER_RE.sub("", rem).strip()
+    rem = re.sub(r"^(?:的)?(?:这条|那条|这个|那个)", "", rem).strip()
+    if not rem or not (2 <= len(rem) <= 60):
+        return False
+    if parse_ordinal_reference(rem) is not None:
+        return False
+    if _VAGUE_CORE_TARGET_RE.search(rem):
+        return False
+    if re.search(r"(?:列出|列表|看看|查一下|查看|显示|给我看|继续|确认一下|算了|不用)", rem):
+        return False
+    return True
+
+
+def _carry_over_missing_ordinal(context: dict, current_text: str, delivered):
+    pending = context.get("pending_clarification")
+    prior_turns = context.get("prior_turns")
+    if not (isinstance(pending, dict) and pending and isinstance(prior_turns, list) and prior_turns):
+        return None
+    if _TOPIC_SWITCH_NEW_TASK_RE.search(str(current_text or "").strip()):
+        return None
+    prior_ref = None
+    for prior in reversed(prior_turns):
+        if not isinstance(prior, dict) or prior.get("status") != "needs_input":
+            break
+        user_text = prior.get("user")
+        if isinstance(user_text, str):
+            parsed = parse_ordinal_reference(user_text)
+            if parsed is not None:
+                prior_ref = parsed
+                break
+            if _reply_names_unique_target(user_text):
+                break
+    if prior_ref is None:
+        return None
+    resolution = resolve_ordinal_binding(prior_ref, delivered)
+    if resolution.status != "missing_list":
+        return None
+    if _reply_names_unique_target(current_text):
+        return None
+    return resolution
+
+
 def _is_submit_handoff_label(label: object) -> bool:
     """Recognize standalone or compound submit/save button labels for post-handoff watch."""
     p = plain(label)
@@ -995,11 +1123,26 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                     if not src_prefix.startswith("/admin-api/"):
                         src_prefix = "/admin-api/" + src_prefix.lstrip("/")
                     self.knowledge.turn_targets.setdefault(src_prefix, set()).add(bound_item.record_id)
+        else:
+            latest_fn = getattr(self.conversation_state, "latest_delivered_list", None)
+            raw_list = latest_fn() if callable(latest_fn) else None
+            try:
+                delivered = DeliveredList.from_dict(raw_list) if raw_list is not None else None
+            except ValueError:
+                delivered = None
+            carried = _carry_over_missing_ordinal(context, state.message.text, delivered)
+            if carried is not None:
+                ctx.ordinal_binding = carried
+                state.ledger.append(
+                    "list_ordinal_missing_carried_over",
+                    phrase=carried.reference.raw_phrase,
+                    write_intent=intent.mode,
+                )
         handoffs = getattr(self.knowledge, "handoffs", BASELINE_SESSION_HANDOFFS)
         date_override = getattr(self, "_date_override", getattr(self, "today", ""))
         time_zone = getattr(self, "_time_zone", "Asia/Shanghai")
         today_val = _today(date_override, time_zone)
-        tables = TurnTables(handoffs)
+        tables = TurnTables(handoffs, time_zone=getattr(self.knowledge, "_zone", time_zone))
         ctx.today = today_val
         self.knowledge.session_today = today_val
         ctx.turn_tables = (tables, today_val, time_zone)
@@ -1093,6 +1236,45 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
                 return LoopToolResult("用户本轮只要求预填表单；Skill 写入工具不可用。",
                                       kind="write", state="refused", error_code="draft_only")
         before = getattr(s, "obs", None)
+        ordinal_binding = getattr(ctx, "ordinal_binding", None)
+        if ordinal_binding is not None and getattr(ordinal_binding, "status", "") == "missing_list":
+            blocked_label = ""
+            if name == "request_submit":
+                blocked_label = str(args.get("label") or args.get("button") or "request_submit")
+            elif name == "highlight":
+                target_el = _safe_element(getattr(self, "procedures", None), before, args.get("index"))
+                lbl = _control_name(target_el) if target_el is not None else str(args.get("label") or "")
+                if _is_mutating_handoff_control(lbl, target_el):
+                    blocked_label = lbl or ("switch" if getattr(target_el, "role", "") == "switch" else "highlight")
+            elif name == "fill_fields":
+                for arg_key in ("then_highlight", "then_click"):
+                    val = str(args.get(arg_key) or "").strip()
+                    if val and _is_mutating_handoff_control(val):
+                        blocked_label = val
+                        break
+            elif name == "click":
+                target_el = _safe_element(getattr(self, "procedures", None), before, args.get("index"))
+                if target_el is not None and (
+                    getattr(target_el, "role", "") in _ACTIONABLE_CLICK_ROLES
+                    or getattr(target_el, "tag", "") in _ACTIONABLE_CLICK_TAGS
+                ):
+                    lbl = _control_name(target_el)
+                    if _is_mutating_handoff_control(lbl, target_el):
+                        blocked_label = lbl or ("switch" if getattr(target_el, "role", "") == "switch" else "click")
+            if blocked_label:
+                s.ledger.append(
+                    "list_ordinal_missing_handoff_blocked",
+                    tool=name,
+                    label=blocked_label,
+                    phrase=ordinal_binding.reference.raw_phrase,
+                )
+                return LoopToolResult(
+                    _ORDINAL_MISSING_BLOCK_MSG,
+                    kind="write",
+                    state="needs_input",
+                    dispatch="not_dispatched",
+                    error_code="list_ordinal_missing",
+                )
         receipt_start = len(getattr(self, "_tool_receipts", ()))
         if self.native_submit is not None and name in {"fill_fields", "input", "select"} and before is not None:
             anchor = next((e for e in before.elements
@@ -3684,15 +3866,19 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor):
             owned = writes.owner_for_operation(operation)
             definition = owned[1] if owned is not None else None
             ref_inputs = set(getattr(definition, "reference_inputs", ()) or ()) if definition is not None else set()
-            if isinstance(inputs, dict) and (any(k in inputs for k in _ORDINAL_TARGET_KEYS) or bool(ref_inputs & set(inputs))):
+            is_non_create = (operation != "create_record" and not str(operation).endswith("_create"))
+            if isinstance(inputs, dict) and (
+                any(k in inputs for k in _ORDINAL_TARGET_KEYS)
+                or bool(ref_inputs & set(inputs))
+                or is_non_create
+            ):
                 s.ledger.append(
                     "list_ordinal_missing_write_blocked",
                     operation=operation,
                     phrase=binding.reference.raw_phrase,
                 )
                 return LoopToolResult(
-                    f"当前对话里还没有已交付的列表可供按「{binding.reference.raw_phrase}」定位写入目标。"
-                    "请先让我列出相关记录，或直接指定具体的记录名称或编号。",
+                    _ORDINAL_MISSING_BLOCK_MSG,
                     kind="write",
                     state="needs_input",
                     dispatch="not_dispatched",

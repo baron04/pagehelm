@@ -190,6 +190,107 @@ class CoreTurnTablesTests(unittest.TestCase):
         ok_str = self.tables.query("SELECT id FROM t1 WHERE voucherTime < '2026-10-20'")
         self.assertEqual(ok_str["rows"], [[1]])
 
+    def test_epoch_ms_local_time_appended_for_model_result_only(self):
+        tz_tables = TurnTables(BASELINE_SESSION_HANDOFFS, time_zone="Asia/Shanghai")
+        try:
+            tz_tables.add(
+                path="/api/records/page",
+                params={},
+                rows=[
+                    {"id": 1, "contactNextTime": 1792720800000, "externalId": 1792720800000, "count": 5},
+                    {"id": 2, "contactNextTime": 1792807200000, "externalId": 1792807200000, "count": 8},
+                    {"id": 3, "contactNextTime": None, "externalId": 1792807200001, "count": 1},
+                ],
+                total=3,
+                complete=True,
+            )
+            # Direct column + non-time 13-digit int column + NULL handling
+            q1 = tz_tables.query("SELECT id, contactNextTime, externalId, count FROM t1 ORDER BY id")
+            self.assertEqual(
+                q1["columns"],
+                ["id", "contactNextTime", "contactNextTime（本地时间）", "externalId", "count"],
+            )
+            self.assertEqual(
+                q1["rows"],
+                [
+                    [1, 1792720800000, "2026-10-23 10:00:00", 1792720800000, 5],
+                    [2, 1792807200000, "2026-10-24 10:00:00", 1792807200000, 8],
+                    [3, None, None, 1792807200001, 1],
+                ],
+            )
+            # Persisted query / export rows remain untouched (no injected display column)
+            self.assertEqual(tz_tables.queries["q1"]["columns"], ["id", "contactNextTime", "externalId", "count"])
+            self.assertEqual(tz_tables.queries["q1"]["rows"][0], [1, 1792720800000, 1792720800000, 5])
+            self.assertNotIn("contactNextTime（本地时间）", tz_tables.query_rows["q1"][0])
+
+            # Alias pointing to epoch-ms column
+            q2a = tz_tables.query("SELECT contactNextTime AS next_contact FROM t1 WHERE id = 1")
+            self.assertEqual(q2a["columns"], ["next_contact", "next_contact（本地时间）"])
+            self.assertEqual(q2a["rows"], [[1792720800000, "2026-10-23 10:00:00"]])
+
+            # MIN/MAX aggregates + non-time COUNT aggregate
+            q2 = tz_tables.query(
+                "SELECT MIN(contactNextTime) AS first_ts, "
+                "MAX(contactNextTime) AS last_ts, COUNT(contactNextTime) AS cnt FROM t1"
+            )
+            self.assertEqual(
+                q2["columns"],
+                [
+                    "first_ts",
+                    "first_ts（本地时间）",
+                    "last_ts",
+                    "last_ts（本地时间）",
+                    "cnt",
+                ],
+            )
+            self.assertEqual(q2["rows"][0][1], "2026-10-23 10:00:00")
+            self.assertEqual(q2["rows"][0][3], "2026-10-24 10:00:00")
+            self.assertEqual(q2["rows"][0][4], 2)
+
+            # Empty / NULL-only aggregate preserves column with None value
+            q3 = tz_tables.query("SELECT MAX(contactNextTime) AS latest FROM t1 WHERE id = 999")
+            self.assertEqual(q3["columns"], ["latest", "latest（本地时间）"])
+            self.assertEqual(q3["rows"], [[None, None]])
+
+            # SELECT *, WITH CTE qualified alias, uppercase table alias, Chinese bare alias, and export_table isolation
+            q_star = tz_tables.query("SELECT * FROM t1 WHERE id = 1")
+            self.assertIn("contactNextTime（本地时间）", q_star["columns"])
+            self.assertNotIn("externalId（本地时间）", q_star["columns"])
+
+            q_cte = tz_tables.query(
+                "WITH c AS (SELECT id, contactNextTime FROM t1 WHERE id = 1) "
+                "SELECT c.id, c.contactNextTime FROM c"
+            )
+            self.assertEqual(q_cte["columns"], ["id", "contactNextTime", "contactNextTime（本地时间）"])
+            self.assertEqual(q_cte["rows"], [[1, 1792720800000, "2026-10-23 10:00:00"]])
+
+            q_upper = tz_tables.query("SELECT a.contactNextTime 下次联系时间 FROM T1 a WHERE a.id = 1")
+            self.assertEqual(q_upper["columns"], ["下次联系时间", "下次联系时间（本地时间）"])
+            self.assertEqual(q_upper["rows"], [[1792720800000, "2026-10-23 10:00:00"]])
+
+            exported = tz_tables.export_table("q1")
+            self.assertEqual(exported["columns"], ["id", "contactNextTime", "externalId", "count"])
+            q_follow = tz_tables.query("SELECT id FROM t1 WHERE contactNextTime = 1792720800000")
+            self.assertEqual(q_follow["rows"], [[1]])
+        finally:
+            tz_tables.close()
+
+        # Without time_zone, core does not append any local time column
+        no_tz = TurnTables(BASELINE_SESSION_HANDOFFS)
+        try:
+            no_tz.add(
+                path="/api/records/page",
+                params={},
+                rows=[{"id": 1, "contactNextTime": 1792720800000}],
+                total=1,
+                complete=True,
+            )
+            q_plain = no_tz.query("SELECT id, contactNextTime FROM t1")
+            self.assertEqual(q_plain["columns"], ["id", "contactNextTime"])
+            self.assertEqual(q_plain["rows"], [[1, 1792720800000]])
+        finally:
+            no_tz.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1763,9 +1763,9 @@ class ActorKnowledge:
                 if has_str_time and not has_int_time:
                     sql_time_note = "注意 SQL 行表内时间列存日期时间字符串，请与字符串区间比较，切勿与毫秒整数做 >= / <= 比较（SQLite 中文本恒大于整数）"
                 elif has_str_time and has_int_time:
-                    sql_time_note = "注意 SQL 行表内部分时间列为毫秒整数、部分为日期时间字符串，比较前先核对列值类型，切勿拿字符串列与毫秒整数做大小比较"
+                    sql_time_note = "注意 SQL 行表内部分时间列为毫秒整数、部分为日期时间字符串，比较前先核对列值类型，切勿拿字符串列与毫秒整数做大小比较；结果里毫秒列旁附有本地时间列，交付时直接引用，不要自己换算"
                 else:
-                    sql_time_note = "注意 SQL 行表内时间列仍存原始毫秒整数"
+                    sql_time_note = "注意 SQL 行表内时间列仍存原始毫秒整数；结果里毫秒列旁附有本地时间列，交付时直接引用，不要自己换算"
                 inline = (json.dumps(shown_rows, ensure_ascii=False)
                           if info["complete"] and len(observed) <= 30 else "")
                 if inline and len(inline) <= 9000:
@@ -1816,7 +1816,7 @@ class ActorKnowledge:
                     sib_info = None
                 if sib_info is not None:
                     has_sib_time = any(re.search(r"Time$|Date$", str(c)) for c in (sib_info.get("columns") or ()))
-                    time_hint = "（SQL 行表内时间列存原始毫秒整数，请用 date_range 返回的 start_ms / end_exclusive_ms 比较）" if has_sib_time else ""
+                    time_hint = "（SQL 行表内时间列存原始毫秒整数，请用 date_range 返回的 start_ms / end_exclusive_ms 比较；结果里毫秒列旁附有本地时间列，交付时直接引用，不要自己换算）" if has_sib_time else ""
                     out.append(
                         f"{sib['note']} 已写入独立关联行表 {sib_info['name']}，读取回执 {sib_info['receipt']}。{time_hint}"
                     )

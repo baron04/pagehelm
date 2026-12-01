@@ -756,6 +756,193 @@ class YudaoListOrderTests(unittest.TestCase):
         self.assertEqual(res.error_code, "list_ordinal_missing")
         self.assertIn("list_ordinal_missing_write_blocked", [ev for ev, _ in s.ledger.events])
 
+    def test_missing_list_carry_over_blocks_turn4_write_and_handoff(self):
+        from web_operation_agent_yudao.executor.slim_loop import (
+            _ORDINAL_MISSING_BLOCK_MSG,
+            _carry_over_missing_ordinal,
+        )
+
+        context = {
+            "pending_clarification": {
+                "clarification_id": "run-3-ordinal",
+                "question": "当前对话里还没有已交付的列表可供按「第一条」定位写入目标。",
+            },
+            "prior_turns": [
+                {"user": "这个月创建的未提交申请一共有几条？", "assistant": "共有 10 条。", "status": "completed"},
+                {"user": "把第一条提交审批吧", "assistant": "请先让我列出相关记录或给出编号。", "status": "needs_input"},
+            ],
+        }
+        carried = _carry_over_missing_ordinal(context, "这个我不清楚", None)
+        self.assertIsNotNone(carried)
+        self.assertEqual(carried.status, "missing_list")
+
+        # 1) API write blocked on Turn 4
+        schema = {"type": "object", "properties": {"id": {"type": "integer"}}}
+        definition = NS(name="submit_record", input_json=json.dumps(schema), reference_inputs=())
+        writes = NS(owner_for_operation=lambda op: ("demo", definition) if op == "submit_record" else None)
+        executor = YudaoTurnExecutor.__new__(YudaoTurnExecutor)
+        executor._earlier_words = ["这个月创建的未提交申请一共有几条？", "把第一条提交审批吧"]
+        executor.native_submit = None
+        executor.verify = False
+        executor.turn_context = SlimTurnContext(
+            current_request="这个我不清楚",
+            ordinal_binding=carried,
+        )
+        s = NS(
+            message=NS(text="这个我不清楚"),
+            step=1,
+            ledger=Ledger(),
+            obs=NS(
+                url="http://localhost/demo/list",
+                title="列表",
+                page_route="/demo/list",
+                elements=(
+                    NS(ref="e1", tag="button", role="button", name="提交审批", attrs={}),
+                    NS(ref="e2", tag="a", role="link", name="删除", attrs={}),
+                    NS(ref="e3", tag="button", role="button", name="搜索", attrs={"page_control": "query"}),
+                    NS(ref="e4", tag="button", role="switch", name="状态", attrs={}),
+                    NS(ref="e5", tag="button", role="button", name="保存并返回", attrs={}),
+                ),
+            ),
+        )
+        executor.procedures = NS(_element=lambda st, idx: st.obs.elements[idx - 1] if 1 <= idx <= len(st.obs.elements) else None)
+
+        res_api = YudaoTurnExecutor._propose(executor, s, writes, "submit_record", {"id": 15}, {})
+        self.assertEqual(res_api.state, "needs_input")
+        self.assertEqual(res_api.error_code, "list_ordinal_missing")
+        self.assertEqual(res_api.feedback, _ORDINAL_MISSING_BLOCK_MSG)
+
+        # 2) Page handoff (request_submit / highlight / fill_fields then_highlight & then_click / link & switch & compound click) blocked
+        res_rs = YudaoTurnExecutor._invoke_tool(executor, s, "request_submit", {"label": "提交审批"}, {})
+        self.assertEqual(res_rs.state, "needs_input")
+        self.assertEqual(res_rs.error_code, "list_ordinal_missing")
+
+        res_hl = YudaoTurnExecutor._invoke_tool(executor, s, "highlight", {"index": 1}, {})
+        self.assertEqual(res_hl.state, "needs_input")
+        self.assertEqual(res_hl.error_code, "list_ordinal_missing")
+        self.assertEqual(res_hl.feedback, _ORDINAL_MISSING_BLOCK_MSG)
+
+        res_hl_sw = YudaoTurnExecutor._invoke_tool(executor, s, "highlight", {"index": 4}, {})
+        self.assertEqual(res_hl_sw.state, "needs_input")
+        self.assertEqual(res_hl_sw.error_code, "list_ordinal_missing")
+
+        res_ff = YudaoTurnExecutor._invoke_tool(
+            executor, s, "fill_fields", {"fields": [{"label": "备注", "value": "x"}], "then_highlight": "保存"}, {},
+        )
+        self.assertEqual(res_ff.state, "needs_input")
+        self.assertEqual(res_ff.error_code, "list_ordinal_missing")
+
+        res_ff_tc = YudaoTurnExecutor._invoke_tool(
+            executor, s, "fill_fields", {"fields": [{"label": "备注", "value": "x"}], "then_click": "确定"}, {},
+        )
+        self.assertEqual(res_ff_tc.state, "needs_input")
+        self.assertEqual(res_ff_tc.error_code, "list_ordinal_missing")
+
+        # Row link delete + switch click + compound "保存并返回" click all blocked
+        for idx in (2, 4, 5):
+            res_clk_mut = YudaoTurnExecutor._invoke_tool(executor, s, "click", {"index": idx}, {})
+            self.assertEqual(res_clk_mut.state, "needs_input")
+            self.assertEqual(res_clk_mut.error_code, "list_ordinal_missing")
+
+        # Invalid/non-integer index does not raise TypeError/ValueError before schema validation
+        with patch.object(ModelDrivenTurnExecutor, "_invoke_tool", return_value=LoopToolResult("invalid", kind="page", state="refused")) as mock_bad:
+            res_bad = YudaoTurnExecutor._invoke_tool(executor, s, "highlight", {"index": None}, {})
+            self.assertEqual(res_bad.state, "refused")
+            mock_bad.assert_called_once()
+
+        # 3) Read-only query button click is NOT blocked by missing_list carry-over
+        with patch.object(ModelDrivenTurnExecutor, "_invoke_tool", return_value=LoopToolResult("已点击。", kind="page", state="completed")) as mock_super:
+            res_clk_ro = YudaoTurnExecutor._invoke_tool(executor, s, "click", {"index": 3}, {})
+            self.assertEqual(res_clk_ro.state, "completed")
+            mock_super.assert_called_once()
+
+    def test_missing_list_carry_over_unlocks_on_unique_target_or_delivered_list(self):
+        from web_operation_agent_yudao.executor.slim_loop import _carry_over_missing_ordinal
+
+        context = {
+            "pending_clarification": {"clarification_id": "run-3-ordinal", "question": "请指定记录。"},
+            "prior_turns": [{"user": "把第一条提交审批吧", "assistant": "请指定记录。", "status": "needs_input"}],
+        }
+        # Explicit ID / bare ID / quoted name / 2-3 char person name / entity name with common words / topic switch unlock
+        for unlock_reply in (
+            "编号 15",
+            "15",
+            "把 #15 提交审批",
+            "把 15 提交审批",
+            "第 15 号",
+            "提交「年度体检请假申请」",
+            "HT20261018000114",
+            "张三",
+            "余清安",
+            "把余清安提交审批",
+            "给编号 15 发起审批",
+            "提交第一医院采购合同",
+            "提交年度确认单",
+            "算了，帮我打开公告页面预填一条新公告",
+        ):
+            self.assertIsNone(_carry_over_missing_ordinal(context, unlock_reply, None), f"should unlock: {unlock_reply}")
+
+        # Intermediate needs_input turn already gave a unique target -> Turn 5 confirmation does not re-lock
+        ctx_resolved_mid = {
+            "pending_clarification": {"clarification_id": "run-4-confirm", "question": "确认操作？"},
+            "prior_turns": [
+                {"user": "把第一条提交审批吧", "assistant": "请指定记录。", "status": "needs_input"},
+                {"user": "编号 15", "assistant": "该操作不可撤销，确认提交编号 15 吗？", "status": "needs_input"},
+            ],
+        }
+        self.assertIsNone(_carry_over_missing_ordinal(ctx_resolved_mid, "确认", None))
+
+        # Read-only detail/view buttons containing action words are not treated as mutating controls
+        from web_operation_agent_yudao.executor.slim_loop import _is_mutating_handoff_control
+        self.assertFalse(_is_mutating_handoff_control("审批详情"))
+        self.assertFalse(_is_mutating_handoff_control("查看审批"))
+        self.assertTrue(_is_mutating_handoff_control("发起审批"))
+        self.assertTrue(_is_mutating_handoff_control("保存并返回"))
+
+        # Vague / uncertain / refusal / ordinal-like / read-only follow-ups keep write guard active
+        for stay_locked in (
+            "这个我不清楚",
+            "我没记住名字",
+            "我忘了具体名称，你看着办吧",
+            "手头没有编号",
+            "你帮我挑一个吧",
+            "就按默认的来吧",
+            "就是最上面那个",
+            "直接发起审批吧",
+            "请直接把其中一条提交审批",
+            "序号 1",
+            "OA1 不清楚是哪个",
+            "那就先帮我列出这 10 条看看",
+        ):
+            self.assertIsNotNone(_carry_over_missing_ordinal(context, stay_locked, None), f"should stay locked: {stay_locked}")
+
+        # Contiguous multi-turn needs_input (Turn 5 after Turn 3 & Turn 4) stays locked
+        ctx_t5 = {
+            "pending_clarification": {"clarification_id": "run-4-ordinal", "question": "请指定记录。"},
+            "prior_turns": [
+                {"user": "把第一条提交审批吧", "assistant": "请指定记录。", "status": "needs_input"},
+                {"user": "这个我不清楚", "assistant": "目标没定，请给出编号或名称。", "status": "needs_input"},
+            ],
+        }
+        self.assertIsNotNone(_carry_over_missing_ordinal(ctx_t5, "我还是不清楚", None))
+
+        # When a DeliveredList exists, ordinal binds normally (no missing_list carry-over)
+        delivered = DeliveredList(
+            entity="demo/record",
+            label="请假申请",
+            source_path="/demo/page",
+            total_rows=2,
+            ordered_by_user=False,
+            items=(
+                DeliveredListItem(position=1, record_id="15", display="年度体检请假申请"),
+                DeliveredListItem(position=2, record_id="16", display="年假申请"),
+            ),
+        )
+        self.assertIsNone(_carry_over_missing_ordinal(context, "这个我不清楚", delivered))
+        bound = resolve_ordinal_binding(parse_ordinal_reference("把第一条提交审批吧"), delivered)
+        self.assertEqual(bound.status, "bound")
+        self.assertEqual(bound.item.record_id, "15")
+
 
 if __name__ == "__main__":
     unittest.main()
