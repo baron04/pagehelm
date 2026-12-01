@@ -37,13 +37,13 @@ These examples come from the bundled Yudao admin demo (its UI is in Chinese; the
 - **Data queries:** Calls backend APIs under the signed-in user's permissions, with filtering, sorting, aggregations, and multi-table joins. Results appear right in the assistant panel without leaving the current page.
 - **Page operations:** Handles route navigation, tab switching, locating records, and clicking controls on the page.
 - **Form prefill:** Opens create or edit forms and fills in known fields, with one-click undo. It asks when required fields are missing and leaves passwords and file uploads to the user. The assistant fills but never submits—it highlights the save button for the user to click, then reads back the saved record to verify.
-- **Data changes:** When writes are enabled, creates records, updates fields, toggles status, or runs row actions in a list. Before making any change, the panel shows a before-and-after diff, runs the write once after confirmation, and reads back the result to verify.
+- **Data changes:** For write operations declared by your integration, creates records, updates fields, toggles status, or runs row actions in a list. Before making any change, the panel shows a before-and-after diff, runs the write once after confirmation, and reads back the result to verify.
 
 ## Key Advantages
 
 - **Safe and controllable:** Always scoped to the signed-in user's permissions. Forms are prefilled without auto-submitting, writes are limited to operations declared by the integration and require human confirmation first, every action is audited, and a read-only kill-switch is one variable away.
 - **Fast queries without pagination limits:** Lookups and aggregations go straight to backend APIs rather than paging through the UI screen by screen—faster to return and free from front-end page-size caps.
-- **Decoupled core, progressive adoption:** Reuses your app's existing authentication, data permissions, and validation rules with no changes to your business backend. You can start with read-only queries and page navigation, then layer on domain guides, form prefill, and Skill-backed verified writes for high-frequency tasks as you go.
+- **Decoupled core, progressive adoption:** Reuses your app's existing authentication, data permissions, and validation rules with no changes to your business backend. You can start with read-only queries and page navigation, then layer on domain guides, form prefill, and verified writes as you go.
 
 ## How It Compares
 
@@ -96,7 +96,7 @@ Integration happens on the server, and the core contains no application-specific
 | **User identity** | Server-side lookup of the current user from a cookie or token | Queries and actions as that user; refused if the user can't be identified | [`declarative.py`](testapps/contacts/declarative/declarative.py) |
 | **Data & pages** | An OpenAPI document, or declarations of entities, pages and forms | Queries under the user's permissions, shown as tables in the panel | [Declarative Onboarding](docs/integration/onboarding.md) |
 | **Front end** | Same-origin deployment, `assistant.js` on your pages, and a UI preset (Element Plus or plain HTML) | Assistant panel, page actions, session and usage records | [`testapps/contacts/adapter.py`](testapps/contacts/adapter.py) |
-| **Writes (optional)** | The write operations you allow: create, field updates, status toggles, row actions | Changes run once after confirmation and are checked; undoable form prefill | [Write Safety & Privacy](docs/security/verified-writes.md) |
+| **Writes (optional)** | The write operations you allow: create, field updates, status toggles, row actions | Changes run once after confirmation and are checked | [Write Safety & Privacy](docs/security/verified-writes.md) |
 
 ---
 
