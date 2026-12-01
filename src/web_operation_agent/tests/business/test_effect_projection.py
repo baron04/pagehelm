@@ -6,7 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from web_operation_agent.business.effects import RequestedEffect, EffectProjection, canonical
-from web_operation_agent.business.errors import BusinessMutationIndeterminate, BusinessToolError
+from web_operation_agent.business.errors import (BusinessMutationIndeterminate, BusinessToolError,
+                                                 BusinessToolRequestError)
 from web_operation_agent.business.mutation import MemoryMutationJournal
 from web_operation_agent.business.runtime import BusinessToolRuntime
 from web_operation_agent.tests.support import business as fixture
@@ -44,6 +45,27 @@ class EffectProjectionTests(unittest.TestCase):
             with self.assertRaises(BusinessToolError):
                 runtime.execute_mutation(proposal, proposal.content_digest, {skill.skill_id})
             self.assertEqual(executor.executions, 1)
+
+
+    def test_prepared_effect_preservation_and_all_receipts_are_required(self):
+        requested = RequestedEffect("contacts", "update", "contacts", "Harbor", canonical({"remark": ""}), ("email",))
+        projection = EffectProjection(replace(requested, preserve=()), preserved_json=canonical({"email": "h@example.test"}),
+            required_receipts=("record", "unrelated_field_preservation"))
+        projection.require(requested)
+        with self.assertRaises(BusinessToolRequestError):
+            replace(projection, preserved_json="{}").require(requested)
+        all_others = replace(requested, preserve=("*",))
+        with self.assertRaises(BusinessToolRequestError):
+            projection.require(all_others)
+        replace(projection, preserves_unmentioned=True).require(all_others)
+        with self.assertRaises(BusinessToolRequestError):
+            projection.require(replace(requested, values_json=canonical({"remark": "extra"})))
+        partial = {"verified": True, "record_id": "7", "effects": [{"effect": "record", "verified": True}]}
+        with self.assertRaises(BusinessMutationIndeterminate) as caught:
+            projection.require_receipt(partial)
+        self.assertEqual(caught.exception.reconciliation["record_id"], "7")
+        projection.require_receipt({**partial, "effects": [*partial["effects"],
+            {"effect": "unrelated_field_preservation", "verified": True}]})
 
 
 if __name__ == "__main__":

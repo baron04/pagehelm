@@ -2,8 +2,8 @@
 
 The shared model-driven core owns the decision loop. The turn's binding,
 its one leave to work the page, the write watch, the application's read-only window,
-receipts, budget and settlement are `GoalTurnExecutor`'s, unchanged; only what decides the
-next step differs. Here the model chooses it: it finds a page in the actor's own menu,
+receipts, budget and settlement come from the shared turn harness (`TurnHarness`).
+The model chooses the next step: it finds a page in the actor's own menu,
 reads through the application's read-only API as the actor, works the page with the
 runtime's fixed actions, and marks a submit control for the person instead of pressing it.
 Each result and each fresh observation returns to the same conversation.

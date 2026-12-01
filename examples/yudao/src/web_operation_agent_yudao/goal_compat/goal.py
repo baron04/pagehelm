@@ -1,4 +1,4 @@
-"""yudao's goal data: the schema and reads a goal-directed turn resolves against.
+"""yudao's goal data: the schema and reads a goal port resolves against.
 
 The schema is compiled under the acting account from three things the application
 itself serves: the account's menus and button permissions (which pages it reaches and

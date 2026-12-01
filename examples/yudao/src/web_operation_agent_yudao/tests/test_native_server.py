@@ -115,7 +115,7 @@ class NativeHostTests(unittest.TestCase):
         with patch("web_operation_agent_yudao.host.native_server.UiSource.read", return_value=UiSource(
                 records={"/crm/customer": "/crm/customer/detail/{id}"})), patch(
                 "web_operation_agent_yudao.host.guard_proxy.NativeGuardProxy"), patch(
-                "web_operation_agent.goal.executor.RemoteBrowserClient.start",
+                "web_operation_agent.execution.harness.RemoteBrowserClient.start",
                 side_effect=AssertionError("browser transport is unavailable")):
             host = self.host()
             host.bootstrap("synthetic-a", "1", "source-only")

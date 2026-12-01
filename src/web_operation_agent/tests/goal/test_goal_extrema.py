@@ -4,10 +4,8 @@ from datetime import date
 
 from web_operation_agent.goal.data import (DataRefused, EntitySchema, FieldSchema, LinkValue,
                                            Row, Schema, matches)
-from web_operation_agent.goal.executor import _render
-from web_operation_agent.goal.ports import Resolved
 from web_operation_agent.goal.resolve.extrema import resolve_extreme
-from web_operation_agent.goal.spec import Deliverable, Filter, GoalSpec, Metric
+from web_operation_agent.goal.spec import Deliverable, GoalSpec, Metric
 from web_operation_agent.goal.resolve.indexing import index_from_schema
 from web_operation_agent.goal.resolve.resolver import Resolver
 
@@ -20,25 +18,10 @@ class ExtremeTests(unittest.TestCase):
         return resolve_extreme(operation=operation, label="Amount", key="amount", subject="Records",
                                count=len(rows), after=len(rows) if after is None else after, rows=rows)
 
-    def test_extreme_is_not_frequency_and_keeps_every_tie(self):
-        result = self.resolve([0, 0, 0, 8000, 3500, 8000, None, -2])
-        self.assertEqual(result.aggregate.extreme, ("max", "Amount", "8000"))
-        self.assertEqual(result.aggregate.records, ("Record 3", "Record 5"))
-        for zh in (False, True):
-            answer = "\n".join(_render(result, None, zh))
-            self.assertIn("8000", answer)
-            self.assertNotIn("Record 4", answer)
-            self.assertNotIn("最多", answer)
-
     def test_minimum_includes_negative_and_zero_and_excludes_missing(self):
         self.assertEqual(self.resolve([None, "", 0, -2, -2], operation="min").aggregate.records,
                          ("Record 3", "Record 4"))
         self.assertEqual(self.resolve([None, 0], operation="min").aggregate.extreme[2], "0")
-
-    def test_no_known_values_is_not_zero(self):
-        result = self.resolve([None, ""])
-        self.assertIsNone(result.aggregate.extreme[2])
-        self.assertIn("No known numeric values", _render(result, None, False)[0])
 
     def test_invalid_values_units_and_incomplete_reads_refuse(self):
         for value in (True, float("inf"), float("nan"), "123"):
@@ -58,13 +41,6 @@ class ExtremeTests(unittest.TestCase):
     def test_model_contract_accepts_min_max(self):
         for op in ("min", "max"):
             self.assertEqual(Metric.from_json({"op": op, "field": "Amount"}).op, op)
-
-    def test_empty_scope_is_reported_without_claiming_a_missing_capability(self):
-        result = Resolved(kind="fact", problem="no matches", no_matches="Contracts · name = Synthetic")
-        for zh, words in ((True, "没有找到符合"), (False, "No record matches")):
-            answer = "\n".join(_render(result, None, zh))
-            self.assertIn(words, answer)
-            self.assertNotIn("Could not do", answer)
 
 
 _FIELDS_SCHEMA = Schema(entities=(
@@ -124,45 +100,6 @@ class ExtremeFieldResolutionTests(unittest.TestCase):
         return resolver.resolve(GoalSpec(deliverables=(Deliverable(
             kind=kind, entity="record", fields=fields, limit=1,
             metric=Metric(op=operation, field="Amount", filters=filters)),))).deliverables[0]
-
-    def test_declared_fields_survive_resolution_and_rendering_for_all_ties(self):
-        for operation in ("max", "min"):
-            for kind in ("aggregate", "list"):
-                with self.subTest(operation=operation, kind=kind):
-                    port = _FieldsPort(operation=operation)
-                    result = self.resolve(port, operation=operation, kind=kind)
-                    self.assertFalse(result.problem)
-                    self.assertEqual(port.row_calls, [("record", ("amount", "customer", "name", "note"), 4)])
-                    self.assertEqual(port.count_calls, 2)
-                    self.assertEqual(len(result.aggregate.records), 2)  # limit never drops ties
-                    self.assertIn("Exact A", result.aggregate.records[0])
-                    self.assertIn("Exact B", result.aggregate.records[1])
-                    for zh in (True, False):
-                        answer = "\n".join(_render(result, None, zh))
-                        for shown in ("Customer: Displayed A", "Customer: Displayed B",
-                                      "Note: (empty)", "Note: Presented note", "EUR"):
-                            self.assertIn(shown, answer)
-                        for hidden in ("Other actor", "Nonwinner", "Displayed C", "Raw name",
-                                       "party-a", "raw note", "private unrequested value"):
-                            self.assertNotIn(hidden, answer)
-                        self.assertEqual(answer.count("Customer: Displayed A"), 1)
-                        self.assertEqual(answer.count("Customer: Displayed B"), 1)
-
-    def test_requested_fields_keep_the_declared_scope_condition(self):
-        from dataclasses import replace
-        port = _FieldsPort()
-        other = port.visible[2]
-        port.visible = (*port.visible[:2], replace(other,
-            values={**other.values, "amount": 999}, shown={**other.shown, "amount": "999.00 EUR"}))
-        result = self.resolve(port, filters=(Filter("Status", ("Active",)),))
-        self.assertEqual(result.aggregate.count, 2)
-        self.assertEqual(result.aggregate.extreme, ("max", "Amount", "20.00 EUR"))
-        self.assertEqual(port.row_calls, [("record", ("amount", "customer", "name", "note"), 3)])
-        answer = "\n".join(_render(result, None, False))
-        self.assertNotIn("Nonwinner", answer)
-        self.assertNotIn("999", answer)
-        self.assertIn("Displayed A", answer)
-        self.assertIn("Displayed B", answer)
 
     def test_no_extra_fields_keeps_name_only_extreme_contract(self):
         port = _FieldsPort()

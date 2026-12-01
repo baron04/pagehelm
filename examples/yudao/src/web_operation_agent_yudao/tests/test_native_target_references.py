@@ -4,7 +4,6 @@ from dataclasses import replace
 import unittest
 
 from web_operation_agent.business.errors import BusinessToolReferenceError
-from web_operation_agent.goal.ground import ground
 from web_operation_agent.goal.narrow import KnownReference, locate_names
 from web_operation_agent.schemas.browser import PageObservation
 from web_operation_agent_yudao.goal_compat.goal import YudaoGoalData
@@ -53,7 +52,8 @@ class NativeTargetReferenceTests(unittest.TestCase):
     def candidates(self, name):
         located = locate_names(self.port, (name,), entities=("crm/contract",), context=context())
         hints = located or (KnownReference(name, "crm/contract", name),)
-        return ground(self.port, entities=("crm/contract",), known=hints, context=context())
+        return self.port.candidates(entities=("crm/contract",), known=tuple((k.entity, k.name) for k in hints),
+                                    dates=(), context=context())
 
     def test_owner_candidates_round_trip_to_the_exact_native_prepare_target(self):
         self.setup_records()
@@ -88,13 +88,13 @@ class NativeTargetReferenceTests(unittest.TestCase):
         observation = PageObservation(1, 2, "https://app.test" + path, "", [], [],
             render_state="ready", record_route=path, page_route=path)
         self.port.page_reader = lambda ctx: observation
-        candidates = ground(self.port, entities=("crm/contract",), known=(), context=context())
+        candidates = self.port.candidates(entities=("crm/contract",), known=(), dates=(), context=context())
         self.assertEqual(self.prepare(candidates[0].display).args["body"]["bizId"], 13)
         self.client.records[1]["name"] = "已更名"
         with self.assertRaises(BusinessToolReferenceError):
             self.prepare(candidates[0].display)
         self.port.page_reader = lambda ctx: replace(observation, record_route="")
-        self.assertEqual(ground(self.port, entities=("crm/contract",), known=(), context=context()), ())
+        self.assertEqual(self.port.candidates(entities=("crm/contract",), known=(), dates=(), context=context()), ())
 
 
 if __name__ == "__main__":

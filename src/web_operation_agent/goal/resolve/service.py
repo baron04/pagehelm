@@ -23,7 +23,7 @@ from .words import norm
 
 
 class GoalData(DataPort, Protocol):
-    """What an adapter implements for goal-directed turns."""
+    """What an adapter implements for goal reads and resolution."""
 
     def index(self, *, context: OperationContext | None = None) -> ApplicationIndex: ...
 

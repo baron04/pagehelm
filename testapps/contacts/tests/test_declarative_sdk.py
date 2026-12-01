@@ -577,7 +577,7 @@ class DeclarativeSDKTests(unittest.TestCase):
                 run_id_factory=lambda _m: "sql-sdk",
                 turn_traces=True,
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 result = executor.execute({
                     "message_id": "m-sql",
                     "text": "List items ordered by quantity descending.",
@@ -654,7 +654,7 @@ class DeclarativeSDKTests(unittest.TestCase):
                 verify=False,
                 run_id_factory=lambda _m: "upd-sdk",
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 res_upd = exec_upd.execute({"message_id": "m-upd", "text": "Rename Torque Wrench to Torque Wrench Pro and set qty 9.", "page_url": srv.origin + "/items"})
             self.assertEqual(res_upd.terminal_reason, "agent_finished", res_upd.user_answer)
             self.assertEqual(len(channel_upd.approvals), 1)
@@ -677,7 +677,7 @@ class DeclarativeSDKTests(unittest.TestCase):
                 verify=False,
                 run_id_factory=lambda _m: "ind-sdk",
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 res_ind = exec_ind.execute({"message_id": "m-ind", "text": "Create item Laser Gauge qty 3.", "page_url": srv.origin + "/items"})
             self.assertEqual(len(srv.posts), 1)
             self.assertEqual(res_ind.terminal_reason, "indeterminate_write")

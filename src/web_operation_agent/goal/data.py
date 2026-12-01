@@ -1,4 +1,4 @@
-"""The data an application offers a goal-directed turn, in the index's own terms.
+"""The data an application offers a turn, in the index's own terms.
 
 The core resolves a declaration: what a condition means, which record a name picks
 out, when a page's defaults are lifted, how lines relate to their document. It asks the

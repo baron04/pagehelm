@@ -1,10 +1,9 @@
-"""The goal port a goal-directed turn talks to, and what a resolution hands back.
+"""The goal port a turn talks to, and what a resolution hands back.
 
-The core owns the turn -- asking once, confirming page switches, dispatching generic page
-commands, checking the outcome against the resolution, writing the reply -- and the
-resolution itself (`goal.resolve`). The adapter owns the application's facts: its index,
-its schema, the records it reads under the acting user, how a value is displayed, and
-where a page or record lives (`goal.data`). `goal.resolve.service.DataGoalPort` is the
+The core owns the turn -- confirming page switches, dispatching generic page commands,
+writing the reply -- and the resolution itself (`goal.resolve`). The adapter owns the
+application's facts: its index, its schema, the records it reads under the acting user,
+how a value is displayed, and where a page or record lives (`goal.data`). `goal.resolve.service.DataGoalPort` is the
 `GoalPort` over those facts; a test may stand in its own.
 """
 from __future__ import annotations

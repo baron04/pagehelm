@@ -3,7 +3,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 from web_operation_agent.goal.data import Choice, EntitySchema, FieldSchema, Ref, Row, Schema
-from web_operation_agent.goal.executor import _not_done
 from web_operation_agent.goal.resolve.indexing import index_from_schema
 from web_operation_agent.goal.resolve.resolver import Resolver
 from web_operation_agent.goal.spec import Deliverable, GoalSpec
@@ -21,13 +20,6 @@ class MissingFieldTests(unittest.TestCase):
             kind="fact",entity="order" if via else "contact",via=via,fields=fields),)))
         port.find.assert_not_called();port.rows.assert_not_called()
         return result.deliverables[0]
-
-    def test_unknown_fields_refuse_before_record_disambiguation(self):
-        result=self.resolve(("Phone", "API key"))
-        self.assertEqual(result.missing_fields,("Phone","API key"))
-        self.assertFalse(result.candidates)
-        self.assertIn("Phone",_not_done(result,False))
-        self.assertIn("API key",_not_done(result,True))
 
     def test_linked_target_schema_is_used_without_guessing_its_record(self):
         result=self.resolve(("Phone",),via="Customer")

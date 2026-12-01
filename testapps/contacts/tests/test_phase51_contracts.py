@@ -154,7 +154,7 @@ class Phase51ContractTests(unittest.TestCase):
             verify=False,
             run_id_factory=lambda _m: "p51-proof",
         )
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m1",
                 "text": "Create a note titled 'Quarterly check' with body 'Follow up' and check contact creation.",
@@ -365,7 +365,7 @@ class Phase51ContractTests(unittest.TestCase):
                 verify=False,
                 run_id_factory=lambda _m: "p51-load-fallback",
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 res = executor.execute({
                     "message_id": "m2",
                     "text": "Help check contact skill loading.",
@@ -936,7 +936,7 @@ class Phase51ContractTests(unittest.TestCase):
                 verify=False,
                 run_id_factory=lambda _m: "p51-cat5-contacts",
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 res = executor.execute({
                     "message_id": "m_cat5",
                     "text": "Create dossier 'Northstar VIP Dossier' for Ada Lovelace with item label 'Primary Lead' and value '+44-200'.",
@@ -992,7 +992,7 @@ class Phase51ContractTests(unittest.TestCase):
                 verify=False,
                 run_id_factory=lambda _m: "p51-cat5-contacts-bad",
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 res_bad = executor_bad.execute({
                     "message_id": "m_cat5_bad",
                     "text": "Create dossier 'Blocked Dossier' for Ada with item label 'Primary Lead'.",

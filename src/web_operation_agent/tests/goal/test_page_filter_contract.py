@@ -5,8 +5,7 @@ import unittest
 
 from web_operation_agent.goal.page_filters import PageFilterDraft, PageFilterField, apply_page_filters
 from web_operation_agent.goal.ports import PagePlan
-from web_operation_agent.goal.spec import Filter, GoalSpec
-from web_operation_agent.goal.executor import _ask_what_it_can
+from web_operation_agent.goal.spec import Filter
 from web_operation_agent.schemas import PageObservation, ElementRef, ActionReceipt
 from web_operation_agent.tests.business.test_scoped_forms import session_for
 
@@ -171,42 +170,3 @@ class PageFilterContractTests(unittest.TestCase):
                                 parameters,read_fields)
         with self.assertRaises(ValueError):
             PageFilterField('Name','Ada',ordinal=5)
-
-    def test_repair_cannot_replace_applied_filter_with_chat_list_or_drop_exclusion(self):
-        from web_operation_agent.goal.repair import lost_requirements
-        from web_operation_agent.goal.ground import bind
-        from web_operation_agent.goal.ports import Candidate
-        before=GoalSpec.from_json({'deliverables':[{'kind':'page','entity':'contacts',
-            'page':{'conditions':[{'field':'Name','values':['v1'],'op':'!='}]}}]})
-        for after in ({'kind':'list','entity':'contacts'},
-                      {'kind':'page','page':{'conditions':[{'field':'Name','values':['Ada']}]}}):
-            self.assertTrue(lost_requirements(before,GoalSpec.from_json({'deliverables':[after]})))
-        bound,_,_=bind(before,(Candidate('record','contacts','Ada',id='v1'),))
-        self.assertEqual(bound.deliverables[0].page.conditions,(Filter('Name',('Ada',),'!='),))
-
-    def test_condition_order_is_not_a_disagreement_and_a_narrowed_page_delivers_an_asked_list(self):
-        from web_operation_agent.goal.executor import _coverage_gaps
-        def page(*conditions, entity='contacts'):
-            return GoalSpec.from_json({'deliverables':[{'kind':'page','entity':entity,'page':{
-                'key':'/contacts','conditions':[{'field':f,'values':[v]} for f,v in conditions]}}]})
-        first,second=page(('Name','Ada'),('City','Paris')),page(('City','Paris'),('Name','Ada'))
-        self.assertEqual(first.differences(second),[])
-        self.assertTrue(first.differences(page(('Name','Ada'),('City','Rome'))))
-        self.assertTrue(first.differences(page(('Name','Ada'))))
-        asked=[{'kind':'list','entity':'contacts'}]
-        self.assertEqual(_coverage_gaps(first,asked,'show Ada in Paris on the page','2026-10-03'),())
-        # A bare page, another entity's page, or a count that was asked still leave the gap.
-        bare=GoalSpec.from_json({'deliverables':[{'kind':'page','entity':'contacts','page':{'key':'/contacts'}}]})
-        for spec,parts in ((bare,asked),(page(('Name','Ada'),entity='orders'),asked),
-                           (first,[{'kind':'aggregate','entity':'contacts'}])):
-            self.assertTrue(_coverage_gaps(spec,parts,'how many','2026-10-03'))
-
-    def test_conditions_roundtrip_and_missing_optional_capability_never_dispatch(self):
-        spec=GoalSpec.from_json({'deliverables':[{'kind':'page','entity':'contacts','page':{
-            'key':'/contacts','conditions':[{'field':'Name','values':['Ada']}]} }]})
-        self.assertEqual(GoalSpec.from_json(spec.to_json()),spec)
-        asked,left=_ask_what_it_can(spec,frozenset())
-        self.assertEqual(asked.deliverables[0].page.conditions,())
-        self.assertEqual(left,(('facets',),))
-        with self.assertRaises(ValueError):
-            GoalSpec.from_json({'deliverables':[{'kind':'page','page':{'conditions':[{}]*7}}]})

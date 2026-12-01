@@ -24,7 +24,6 @@ from web_operation_agent.execution.model_loop_contracts import (
 )
 from web_operation_agent.execution.product import AgentTurnConfig
 from web_operation_agent.goal.data import DataRefused
-from web_operation_agent.goal.executor import GoalTurnExecutor
 from web_operation_agent.state.identity import PrincipalContext
 from web_operation_agent.tests.execution.product_support import (
     _Channel,
@@ -152,8 +151,6 @@ def _bound_adapter():
 
 
 class Arc03CompositionAndStateTests(unittest.TestCase):
-    def test_model_driven_executor_composes_harness_without_goal_inheritance(self):
-        self.assertFalse(issubclass(ModelDrivenTurnExecutor, GoalTurnExecutor))
 
     def test_model_turn_state_supports_typed_fields_and_mapping_compat(self):
         state = ModelTurnState(read_only=True)
@@ -614,6 +611,26 @@ class Arc09ConcurrentPureReadHookTests(unittest.TestCase):
         self.assertEqual(hint_evs[0]["record_id"], "116")
         self.assertEqual(hint_evs[0]["position"], 1)
         self.assertNotIn("leak99", hint_evs[0]["source_path"])
+
+
+class ClarificationReplyTests(unittest.TestCase):
+    def test_a_choice_reply_continues_the_question_bound_to_that_record(self):
+        from web_operation_agent.execution.product import AgentTurnMessage
+        from web_operation_agent.state.conversation import ConversationState
+        state = ConversationState()
+        state.record(message_id="m1", user_text="Ready Mat 那份报价的总额？",
+                     assistant_text="你指的是哪一个？\n1. S00002\n2. S00003", status="needs_input",
+                     clarification={"schema_version": 1, "clarification_id": "c1", "task_id": "m1",
+                                    "question": "你指的是哪一个？", "response_kind": "single_choice",
+                                    "choices": [{"choice_id": "1", "label": "S00002", "record_ref": "S00002"},
+                                                {"choice_id": "2", "label": "S00003", "record_ref": "S00003"}]})
+        harness = SimpleNamespace(conversation_state=state)
+        def reply(text):
+            return TurnHarness._continued(harness, AgentTurnMessage(
+                message_id="m2", text=text, page_url="http://127.0.0.1:8080/home"))
+        self.assertEqual(reply("2"), ("Ready Mat 那份报价的总额？（指的是 S00003）", "S00003"))
+        self.assertEqual(reply("就是 S00002"), ("Ready Mat 那份报价的总额？（指的是 S00002）", "S00002"))
+        self.assertIsNone(reply("换个问题：S00001 呢"))
 
 
 if __name__ == "__main__":

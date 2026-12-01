@@ -48,18 +48,6 @@ checked state and manual handoff through this contract, with no save request.
 Choosing Phone call removes an unentered email-preferences control while retaining the
 entered Name. This qualifies removal-only form continuity during the approved radio
 action; the application descriptor and entered fields are revalidated before handoff.
-The goal demo also resolves explicit new-form Name and Email handoffs through this
-contract. Multiple field deliverables combine into one final form handoff, retaining any
-data answers from the same turn. Its real-browser scripted test verifies both normalized
-values and the highlighted Save contact button, with zero submit requests or creations.
-This is fixed-declaration integration evidence, not a real-model accuracy result.
-The staged goal demo also supplies a current-record candidate after native navigation.
-It uses the live channel's actor/session/turn document lease, the application's rendered
-route marker, and the actor-visible REST collection. The candidate's name and opaque
-record ID are rechecked together on resolution; duplicate names cannot redirect it.
-Changing or unqualified page observations leave only ordinary record candidates.
-The two-turn scripted browser check covers this host wiring without a repository or a
-paid model; it does not measure natural-language declaration accuracy.
 
 To use the product as an ordinary signed-in user, without Playwright or browser injection:
 

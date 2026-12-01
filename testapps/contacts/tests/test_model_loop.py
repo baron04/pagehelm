@@ -18,7 +18,7 @@ from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
 from web_operation_agent.execution.product import AgentTurnConfig, AgentTurnStatus
-from web_operation_agent.goal import executor as goal_executor
+from web_operation_agent.execution import harness
 from web_operation_agent.tests import browser_only
 from web_operation_agent.tests.execution.product_support import _Channel, _RemoteBrowser
 from web_operation_agent.tests.support.business import _Chat
@@ -177,7 +177,7 @@ class ContactsModelLoopTests(unittest.TestCase):
                 profile=replace(contacts_profile(adapter, port), untraced_numbers=number_check),
                 control=ReadOnlyControl(),
                 run_id_factory=lambda _: "contacts-model-run", turn_traces=turn_traces)
-            with patch.object(goal_executor, "RemoteBrowserClient", _RemoteBrowser):
+            with patch.object(harness, "RemoteBrowserClient", _RemoteBrowser):
                 result = executor.execute({"message_id": "contact-model-turn", "text": prompt,
                                            "page_url": app.origin + "/contacts"})
             if inspect is not None:

@@ -207,12 +207,10 @@ The server takes about four minutes to start on two vCPUs.
 ## Goal data adapter
 
 `src/web_operation_agent_yudao` supplies actor-bound metadata and reads. The native host
-uses staged `GoalTurnExecutor` declarations and deterministic resolution for business
-records, conditions, aggregates and page requests. Raw repository answers share the
-same scope and turn, preserving mixed requests without a growing general tool history.
-The demo and sealed runner expose `--executor goal|agent|hybrid`: `goal` is the prior
-compiled-rule baseline, `agent` retains the generic loop for comparisons, and `hybrid`
-uses the native host's current composition. All use the same actor-bound reader.
+runs the model-driven turn (`executor/slim_loop.py`): one conversation over a small fixed
+tool set that reads business records, conditions, aggregates and pages through the same
+actor-bound reader. The browser demo (`host/demo.py`) runs the generic tool loop over that
+reader for comparisons.
 
 Native-host `--source-root` holds `ui/` and `server/`; `--source-release` identifies the
 deployed snapshot. `repository.py` indexes the code and documentation allowlist in
@@ -540,8 +538,9 @@ read contract carries API-declared fixed money units, refuses malformed amounts,
 not report partial or missing aggregate data as zero. Only qualified record templates
 yield record addresses; a collection address is not a record address. The deployment
 serves the pinned PageController under `/woa/` (copied from a verified tarball and checked
-with `require_served_directory`). The goal demo signs a browser in as the evaluation
-account, injects the assistant, submits tasks through the panel and meters model calls:
+with `require_served_directory`). The browser demo signs a browser in as the evaluation
+account, injects the assistant, submits tasks through the panel and meters model calls;
+`--source-root` and `--source-release` offer repository lookup:
 
 ```bash
 python -m web_operation_agent_yudao.host.demo --account evaluator --source-root $YUDAO_CACHE --source-release v2026.09 --model-env ../../.env --task "为什么我看不到合同的提交审核按钮？"

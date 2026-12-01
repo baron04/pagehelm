@@ -603,13 +603,6 @@ class DailyAllowanceContract(unittest.TestCase):
             with mock.patch("web_operation_agent.modeling.spend.time.time", return_value=tomorrow):
                 self.assertTrue(restarted.allows("a1b2c3d4"))
 
-    def test_the_person_is_told_the_allowance_is_spent(self):
-        from web_operation_agent.goal.executor import _provider_failed
-        from web_operation_agent.modeling.provider import ProviderError
-        spent = ProviderError("x", code="provider_allowance_spent")
-        self.assertIn("额度已用完", _provider_failed(spent, True))
-        self.assertIn("暂时没有响应", _provider_failed(ProviderError("x"), True))
-
 
 class SQLiteSpendCapTests(unittest.TestCase):
     def test_atomic_reservation_refuses_when_daily_or_monthly_cap_exceeded(self):

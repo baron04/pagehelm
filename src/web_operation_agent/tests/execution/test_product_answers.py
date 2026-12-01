@@ -75,6 +75,7 @@ class ProductAnswerAndContinuationTests(unittest.TestCase):
     def test_provider_failures_have_bounded_actionable_user_copy(self):
         cases = {
             "provider_rate_limited": "请求过多",
+            "provider_allowance_spent": "额度已用完",
             "provider_authentication": "检查凭据",
             "provider_unavailable": "暂时不可用",
             "provider_transport": "暂时不可用",

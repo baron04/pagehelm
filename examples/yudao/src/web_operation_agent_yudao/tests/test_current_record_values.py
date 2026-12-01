@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import patch
 
 from web_operation_agent.goal.data import DataRefused
-from web_operation_agent.goal.ground import bind, ground
 from web_operation_agent.goal.spec import GoalSpec
 from web_operation_agent.schemas.browser import PageObservation
 from web_operation_agent_yudao.goal_compat.goal import YudaoGoalData
@@ -27,17 +26,16 @@ class CurrentRecordValuesTests(unittest.TestCase):
         self.port.page_reader = lambda context: deepcopy(self.observation)
 
     def offered(self):
-        return ground(self.port, entities=("crm/contract",), known=(), context=object())
+        return self.port.candidates(entities=("crm/contract",), known=(), dates=(), context=object())
 
     def test_current_record_is_exactly_bound_for_page_and_facts_without_list_read(self):
         offered = self.offered()
         self.assertEqual("云帆企业版合同（ID=11）", offered[0].display)
         self.assertIn("Currently rendered record", offered[0].detail)
+        current = offered[0].display
         spec = GoalSpec.from_json({"deliverables": [
-            {"kind": "page", "entity": "crm/contract", "record": "v1"},
-            {"kind": "fact", "entity": "crm/contract", "record": "v1", "fields": ["合同金额"]}]})
-        spec, count, unknown = bind(spec, offered)
-        self.assertEqual((2, ()), (count, unknown))
+            {"kind": "page", "entity": "crm/contract", "record": current},
+            {"kind": "fact", "entity": "crm/contract", "record": current, "fields": ["合同金额"]}]})
         result = self.port.resolve(spec)
         self.assertEqual(self.path, result.deliverables[0].page.url)
         self.assertIn("29800", result.deliverables[1].facts[0].value.replace(",", ""))
@@ -47,8 +45,8 @@ class CurrentRecordValuesTests(unittest.TestCase):
         other = {**CONTRACTS[1][0], "id": 99, "totalPrice": 1.0}
         with patch.object(self.data, "_fetch", return_value=[CONTRACTS[1][0], other]):
             offered = self.offered()
-            spec, _count, _unknown = bind(GoalSpec.from_json({"deliverables": [
-                {"kind": "page", "entity": "crm/contract", "record": "v1"}]}), offered)
+            spec = GoalSpec.from_json({"deliverables": [
+                {"kind": "page", "entity": "crm/contract", "record": offered[0].display}]})
             self.assertEqual(self.path, self.port.resolve(spec).deliverables[0].page.url)
 
     def test_url_title_or_global_controls_do_not_establish_current_record(self):

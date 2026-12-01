@@ -1015,7 +1015,7 @@ class Phase51G0Tests(unittest.TestCase):
                 today="2026-10-25",
                 run_id_factory=lambda _m: "g0r3-e2e",
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 res = executor.execute({
                     "message_id": "m1",
                     "text": "请新增员工张三，手机号13800001111，归属上面查到的研发部门，状态为正式，入职状态为待入职。",
@@ -1090,7 +1090,7 @@ class Phase51G0Tests(unittest.TestCase):
                 enable_domain_packs=False,
                 run_id_factory=lambda _m: "g0r3-guard",
             )
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 guard_res = guard_exec.execute({
                     "message_id": "m2",
                     "text": "给合同2026框架协议登记一笔5000元实际回款。",

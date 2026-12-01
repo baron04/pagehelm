@@ -131,7 +131,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             _tool_reply(("finish", {"status": "done", "answer": "Updated Ada Lovelace's email to ada.new@example.test."})),
         ])
         self.assertIn("updates", capabilities_of(goal_port))
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m1",
                 "text": "Change Ada Lovelace's email to ada.new@example.test.",
@@ -164,7 +164,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             )),
             _tool_reply(("finish", {"status": "need_input", "answer": "What email address should I set?"})),
         ])
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m2",
                 "text": "Update Ada Lovelace's email address.",
@@ -195,7 +195,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             ],
             on_approval=mutate_between_prepare_and_dispatch,
         )
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m3",
                 "text": "Change Ada Lovelace's email to ada.new@example.test.",
@@ -222,7 +222,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             )),
             _tool_reply(("finish", {"status": "done", "answer": "Disabled Grace Hopper's subscription."})),
         ])
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m4",
                 "text": "Disable Grace Hopper's contact subscription.",
@@ -250,7 +250,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             )),
             _tool_reply(("finish", {"status": "done", "answer": "Appended (VIP) to Ada Lovelace's name."})),
         ])
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m5",
                 "text": "Keep Ada Lovelace and append (VIP) to the name.",
@@ -379,7 +379,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
 
         conv_handler.port.dispatch_update = failing_dispatch
         try:
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 result = executor.execute({
                     "message_id": "m6",
                     "text": "Change Ada Lovelace's email to ada.indet@example.test.",
@@ -419,7 +419,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
 
         create_handler.executor._post = post_with_readback_mismatch
         try:
-            with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 result2 = executor2.execute({
                     "message_id": "m7",
                     "text": "Create contact Linus Torvalds with email linus@example.test.",
@@ -513,7 +513,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             ],
             on_approval=approvals_seen.append,
         )
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m_create",
                 "text": "Create a contact note titled Onboarding follow-up.",
@@ -546,7 +546,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             )),
             _tool_reply(("finish", {"status": "need_input", "answer": "Password-protected accounts cannot be created here."})),
         ])
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             res_acc = ex_acc.execute({
                 "message_id": "m_acc",
                 "text": "Create account u1.",
@@ -573,7 +573,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             )),
             _tool_reply(("finish", {"status": "need_input", "answer": "What title?"})),
         ])
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             res1 = executor1.execute({
                 "message_id": "m_cross",
                 "text": "Create a contact note with the same title.",
@@ -612,7 +612,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             )),
             _tool_reply(("finish", {"status": "done", "answer": "Updated dossier and groups."})),
         ])
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             res2 = executor2.execute({
                 "message_id": "m_agg_rel",
                 "text": "Update Ada Dossier Primary Phone to +44-200 and assign Ada Lovelace to Engineering and VIP groups.",
@@ -652,7 +652,7 @@ class ContactsConventionWriteTests(unittest.TestCase):
             ],
             on_approval=approvals_seen.append,
         )
-        with patch("web_operation_agent.goal.executor.RemoteBrowserClient", _RemoteBrowser):
+        with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
             result = executor.execute({
                 "message_id": "m_unavail_redirect",
                 "text": "Create a contact note titled From redirect.",

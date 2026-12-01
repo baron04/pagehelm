@@ -2,10 +2,12 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 from web_operation_agent.skills import SkillArtifact, SkillRegistry, SkillContext
+from web_operation_agent.business.effects import RequestedEffect, canonical
 from web_operation_agent.business.runtime import BusinessToolRuntime, BusinessToolResult, BusinessMutationSpec
 from web_operation_agent.business.errors import BusinessToolRequestError
 from web_operation_agent.business.tools.catalog import BusinessSkillCatalog
@@ -146,3 +148,28 @@ class SkillPackages(unittest.TestCase):
         with self.assertRaises(BusinessToolRequestError):
             registry.prepare_mutation("publish_note", {"body": "a", "url": "/native"})
         self.assertEqual(handler.calls, [])
+
+    def test_invalid_host_scope_is_rejected_at_installation(self):
+        for body in ('scope_entities = ["records", "records"]',
+                     'scope_pages = [42]', 'scope_entities = "records"',
+                     'scope_entities = ["private\\nvalue"]', 'unknown = []'):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                SkillArtifact.from_files("fixture", {
+                    "SKILL.md": b"---\nname: query-guide\ndescription: Query.\n---\nRead.\n",
+                    "agents/woa.toml": ('schema_version = 1\n'+body).encode()})
+
+    def test_preservation_metadata_requires_bounded_identities_and_an_effect_contract(self):
+        class Projector:
+            def project_inputs(self, inputs):
+                return RequestedEffect("note", "create", values_json=canonical(inputs))
+        definition = ToolDefinition("publish_note", "Publish", json.dumps({
+            "type": "object", "properties": {"body": {"type": "string"}},
+            "required": ["body"], "additionalProperties": False}), "write", "contacts.write",
+            ToolOperation("note", "create"), Handler(), effect_contract=Projector())
+        for fields in (["phone"], ("phone", "phone"), ([],), ("Phone number",), ("*",)):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                replace(definition, preservation_fields=fields)
+        with self.assertRaises(ValueError):
+            replace(definition, effect_contract=None, preserves_unmentioned=True)
+        with self.assertRaises(ValueError):
+            replace(definition, preserves_unmentioned=1)

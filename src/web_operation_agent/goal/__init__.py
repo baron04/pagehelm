@@ -1,9 +1,7 @@
-"""Goal-directed turns: one model call declares the goal, the server resolves and acts.
+"""Goal ports: an application's index, actor-scoped reads and deterministic resolution.
 
-The classic loop asks the model to choose, step by step, among every tool the session
-offers and then checks its claims afterwards. A goal-directed turn inverts that: the model
-is asked once what the person wants, in the vocabulary of the application's own index,
-and everything after that -- finding the record, reading the fields, opening the page,
-selecting the tab, highlighting the control, checking the outcome, writing the reply -- is
-deterministic server code the adapter and the runtime already know how to do.
+An adapter describes its entities, fields and pages in an index and answers reads in that
+index's own vocabulary; `goal.resolve` turns a typed declaration into facts, aggregates and
+page addresses with server code the audit can replay. Turns reach them through the fixed
+data read tools (`goal.read_tools`).
 """

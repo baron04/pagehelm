@@ -429,7 +429,7 @@ class LiveProductSessionTests(unittest.TestCase):
             self.assertEqual(timeline["entries"][-1]["reconciliation"], reply)
             self.assertIn("business_mutation_reconciled", ledger_path.read_text(encoding="utf-8"))
 
-            # GoalTurnExecutor and subclasses expose business_tools via application.business_tools
+            # Executors expose business_tools via application.business_tools
             # without a top-level executor.business_tools attribute.
             digest_app = "c" * 64
             journal.register(

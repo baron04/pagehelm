@@ -1,4 +1,4 @@
-"""A read-only goal-directed session on a local yudao deployment, driven in a browser.
+"""A read-only assistant session on a local yudao deployment, driven in a browser.
 
 The browser is signed in as the evaluation account before the assistant exists (its token
 put where the admin UI keeps it), the assistant's Runtime is injected by the bootstrap
@@ -27,8 +27,7 @@ from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductSession
-from web_operation_agent.execution.product import AgentTurnConfig, AgentTurnExecution, AgentTurnExecutor
-from web_operation_agent.goal.executor import GoalTurnExecutor
+from web_operation_agent.execution.product import AgentTurnExecution, AgentTurnExecutor
 from web_operation_agent.modeling.client import ChatModel, SpendMeter, load_env
 from web_operation_agent.modeling.egress import ProviderEgressPolicy
 
@@ -232,12 +231,11 @@ class YudaoSession:
     headed: bool = False
     #: Fixes the date relative periods count from (an evaluation's reference day).
     today: date | None = None
-    #: The deployment's source (`YudaoSource`), when its rules are offered.
-    source: object = None
+    #: The deployment's repository lookup (`SourceCapability`), when offered.
+    source: SourceCapability | None = None
     #: The organisation's conventions file; None runs without them.
     conventions: Path | None = REFERENCE_CONVENTIONS
     batch_id: str = ""
-    executor_mode: str = "goal"
     native_writes: bool = False
     spend_ledger: Path | None = None
     batch_cost_stop: float | None = None
@@ -246,8 +244,6 @@ class YudaoSession:
     max_completion_tokens: int = 4000
 
     def __post_init__(self):
-        if self.executor_mode not in {"goal", "agent", "hybrid"}:
-            raise ValueError("executor_mode must be goal, agent or hybrid")
         if not isinstance(self.native_writes, bool):
             raise TypeError("native writes must be explicitly enabled")
         for value in (self.step_budget, self.max_completion_tokens):
@@ -259,12 +255,11 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
     """Run the tasks; return each turn's record, the final page's address, the addresses
     the runtime reported along the way, and what the model calls cost."""
     api_base = (session.api_base or session.origin).rstrip("/")
-    source, rule_source = _session_sources(session)
+    source = _session_source(session)
     from web_operation_agent.business.mutation import SQLiteMutationJournal
     session.run_dir.mkdir(parents=True, exist_ok=True)
     app = YudaoApplication(session.origin, session.account, session.api_docs,
                            api_base_url=api_base, ui=session.ui, today=session.today,
-                           source=rule_source,
                            conventions=session.conventions, native_writes=session.native_writes,
                            mutation_journal=SQLiteMutationJournal(session.run_dir / "mutations.sqlite3") if session.native_writes else None)
     bound = bind_application(app)
@@ -294,24 +289,7 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
             run_id_factory=lambda _m: "yudao-" + uuid.uuid4().hex[:16])
         config = replace(yudao_turn_config(run_dir, timeout_s=int(session.turn_timeout_s),
             source=source, native_writes=session.native_writes), step_budget=session.step_budget)
-        if session.executor_mode == "agent":
-            executor = AgentTurnExecutor(
-                **common, config=config)
-        elif session.executor_mode == "hybrid":
-            turn_config = config
-            executor = GoalTurnExecutor(
-                **common, config=turn_config, disabled_page_actions=turn_config.disabled_actions,
-                repository_answers=True,
-                goal_port=app.goal_port)
-        else:
-            executor = GoalTurnExecutor(
-                **common, config=AgentTurnConfig(
-                    supported_scope="Read this account's available application records and open their pages.",
-                    ledger_path=run_dir / "audit.jsonl", wall_budget_s=int(session.turn_timeout_s),
-                    transport_timeout_s=min(30, session.turn_timeout_s), require_identity=True,
-                    allow_business_mutations=session.native_writes, step_budget=session.step_budget,
-                    time_zone="Asia/Shanghai"),
-                goal_port=app.goal_port)
+        executor = AgentTurnExecutor(**common, config=config)
         holder["conversation"] = LiveConversationRunner(channel, executor=executor)
         return holder["conversation"]
 
@@ -413,21 +391,11 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
     return summary
 
 
-def _session_sources(session: YudaoSession):
-    """The legacy compiled-rule port and repository lookup are distinct contracts."""
-    if session.executor_mode == "goal":
-        rules = session.source
-        if isinstance(rules, SourceCapability):
-            if rules != SourceCapability.none():
-                raise ValueError("goal mode accepts compiled Yudao rules; use hybrid for repository lookup")
-            rules = None
-        if rules is not None and (not callable(getattr(rules, "rules", None))
-                                  or not isinstance(getattr(rules, "release", None), str)):
-            raise TypeError("goal source must implement the compiled rule contract")
-        return SourceCapability.none(), rules
+def _session_source(session: YudaoSession) -> SourceCapability:
+    """Repository lookup is the only source a session takes; compiled rules are not offered."""
     if session.source is not None and not isinstance(session.source, SourceCapability):
-        raise TypeError("agent and hybrid sources must be SourceCapability")
-    return session.source or SourceCapability.none(), None
+        raise TypeError("session sources must be SourceCapability")
+    return session.source or SourceCapability.none()
 
 
 class SessionStageTimeout(RuntimeError):
@@ -530,13 +498,12 @@ def main(argv=None) -> int:
     add_account_arguments(parser)
     parser.add_argument("--ui-source", type=Path, help="checkout of yudao-ui-admin-vue3")
     parser.add_argument("--source-root", type=Path, help="directory holding the deployed release's "
-                        "server/ and ui/ checkouts, whose rules are then offered")
+                        "server/ and ui/ checkouts, offered for repository lookup")
     parser.add_argument("--source-release", default="", help="the release those checkouts are")
     parser.add_argument("--no-conventions", action="store_true",
                         help="run without the deployment's reviewed conventions")
     parser.add_argument("--model-env", type=Path, help="env file holding the model provider settings")
     parser.add_argument("--model", default=None)
-    parser.add_argument("--executor", choices=("goal", "agent", "hybrid"), default="goal")
     parser.add_argument("--task", action="append", default=[])
     parser.add_argument("--start-path", default="/index")
     parser.add_argument("--run-dir", type=Path, default=None)
@@ -550,8 +517,7 @@ def main(argv=None) -> int:
         api_docs=read_api_docs(api_base), tasks=tuple(args.task),
         run_dir=args.run_dir or Path.cwd() / ".artifacts" / f"yudao-demo-{uuid.uuid4().hex[:8]}",
         api_base=api_base, ui=ui_source(args.ui_source, args.source_root),
-        source=(repository_source(args.source_root, args.source_release) if args.executor != "goal"
-                else source_rules(args.source_root, args.source_release)), executor_mode=args.executor,
+        source=repository_source(args.source_root, args.source_release),
         conventions=None if args.no_conventions else REFERENCE_CONVENTIONS,
         model_env=model_env(args.model_env), model=args.model, start_path=args.start_path,
         turn_timeout_s=args.turn_timeout_s, headed=args.headed))
@@ -566,16 +532,6 @@ def ui_source(ui: Path | None, root: Path | None) -> UiSource | None:
     if ui is None and root is not None and (root / "ui").is_dir():
         ui = root / "ui"
     return UiSource.read(ui) if ui else None
-
-
-def source_rules(root: Path | None, release: str):
-    """The deployment's source rules, when a source root is given; it must name its release."""
-    if root is None:
-        return None
-    if not release:
-        raise SystemExit("--source-release is required with --source-root")
-    from ..rules.source import YudaoSource
-    return YudaoSource(root, release=release)
 
 
 def read_api_docs(api_base: str) -> dict:

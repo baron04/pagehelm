@@ -21,8 +21,7 @@ from ..schemas.browser import ActionReceipt, PageObservation
 from ..state.conversation import ConversationState
 from ..state.identity import PrincipalError
 from ..state.ledger import SessionLedger
-from ..transport.browser import RemoteBrowserClient as _RealRemoteBrowserClient
-from ..transport.browser import TransportError, TurnCancelled
+from ..transport.browser import RemoteBrowserClient, TransportError, TurnCancelled
 from ..transport.panel_view import describe_step, step_facts
 from ..transport.protocol import RemoteProtocolError
 from .action_admission import ActionAdmission
@@ -44,8 +43,6 @@ from .receipt import TurnReceipt
 from .runstate import RunResult
 from .turn_trace import TurnTrace
 
-RemoteBrowserClient = _RealRemoteBrowserClient
-
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CJK = re.compile(r"[\u3400-\u9fff]")
 
@@ -65,11 +62,7 @@ _OPTIONAL_FALSE_KEYS = frozenset({"review_completion"})
 
 
 def _make_browser_client(channel, *, timeout_s: float, turn_id: str):
-    if RemoteBrowserClient is not _RealRemoteBrowserClient:
-        return RemoteBrowserClient(channel, timeout_s=timeout_s, turn_id=turn_id)
-    from ..goal import executor as _goal_executor
-    factory = getattr(_goal_executor, "RemoteBrowserClient", _RealRemoteBrowserClient)
-    return factory(channel, timeout_s=timeout_s, turn_id=turn_id)
+    return RemoteBrowserClient(channel, timeout_s=timeout_s, turn_id=turn_id)
 
 
 @dataclass

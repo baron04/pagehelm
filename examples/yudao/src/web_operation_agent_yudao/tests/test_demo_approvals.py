@@ -7,22 +7,42 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from testapps.contacts.adapter import MinimalContactsAdapter
+from testapps.contacts.adapter import ContactsModelGoalPort, MinimalContactsAdapter, contacts_profile
 from testapps.contacts.app import (MinimalContactsApplication, DEMO_API_TOKEN,
                                    DEMO_SESSION_COOKIE, DEMO_ACTORS)
-from testapps.contacts.goal import ContactsGoalPort
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.business.mutation import MemoryMutationJournal
 from web_operation_agent.composition import bind_application
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductSession
+from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
 from web_operation_agent.execution.product import AgentTurnConfig
 from web_operation_agent.execution.events import TurnEvents
-from web_operation_agent.goal.executor import GoalTurnExecutor
 from web_operation_agent.tests import browser_only
-from web_operation_agent.tests.support.skill_chat import SkillDeclarationChat
 from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent_yudao.reads.client import YudaoAccount
-from web_operation_agent_yudao.host.demo import YudaoSession, _next_outcome, _session_sources
+from web_operation_agent_yudao.host.demo import YudaoSession, _next_outcome, _session_source
+
+
+def _reply(name, args):
+    return {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]}
+
+
+class _ScriptedChat:
+    model, provider = "scripted", "synthetic"
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    def complete(self, messages, tools=None, run_id="", **kwargs):
+        return self.replies.pop(0)
+
+    def complete_cancellable(self, messages, tools=None, run_id="", *, cancelled=None, **kwargs):
+        return self.complete(messages, tools, run_id, **kwargs)
+
+
+class _DirectOperations(ModelDrivenTurnExecutor):
+    direct_skill_operations = True
 
 
 class DemoSourceTests(unittest.TestCase):
@@ -39,19 +59,14 @@ class DemoSourceTests(unittest.TestCase):
         self.assertFalse(facts["delivery_complete"])
         self.assertNotIn("final_result_visible_observed", [e["kind"] for e in facts["events"]])
 
-    def test_absent_lookup_is_never_attached_as_a_compiled_rule_source(self):
+    def test_compiled_rules_are_not_a_session_source(self):
         session = YudaoSession("http://synthetic.invalid", YudaoAccount("synthetic", "unused"),
                                {}, (), Path("/tmp/unused"))
         for supplied in (None, SourceCapability.none()):
-            capability, rules = _session_sources(replace(session, source=supplied))
-            self.assertEqual(capability, SourceCapability.none())
-            self.assertIsNone(rules)
+            self.assertEqual(_session_source(replace(session, source=supplied)), SourceCapability.none())
         compiled = SimpleNamespace(rules=lambda entities: ({}, {}), release="synthetic")
-        capability, rules = _session_sources(replace(session, source=compiled))
-        self.assertIs(rules, compiled)
-        self.assertEqual(capability, SourceCapability.none())
         with self.assertRaises(TypeError):
-            _session_sources(replace(session, source=compiled, executor_mode="hybrid"))
+            _session_source(replace(session, source=compiled))
 
 
 @browser_only
@@ -73,25 +88,24 @@ class DemoApprovalTests(unittest.TestCase):
             bound = bind_application(adapter)
             principal = adapter.identity.bind(adapter.identity.page_identity(
                 f"{DEMO_SESSION_COOKIE}={DEMO_ACTORS[0].session}"), delegation_id="demo-approval-proof")
-            sid = "minimal.contacts.contact-maintenance"
-            class Chat(SkillDeclarationChat):
-                def usage(self): return {"provider_calls": 0}
-            chat = Chat((("select_skills", {"skill_ids": [sid]}),
-                [("create_contact", {"request_intent": "execute", "inputs": {
-                    "name": {"source": 0, "text": "Synthetic Bay"}, "email": {"source": 0, "text": "bay@example.test"}}}),
-                 ("create_contact", {"request_intent": "execute", "inputs": {
-                    "name": {"source": 0, "text": "Synthetic Vale"}, "email": {"source": 0, "text": "vale@example.test"}}}),
-                 ("declare_goal", {"deliverables": [{"kind": "fact", "entity": "contact",
-                    "record": "Synthetic Bay", "fields": ["email"]}]}), ("finish_skill_task", {})]))
+            chat = _ScriptedChat([
+                _reply("propose_operation", {"operation": "create_contact",
+                       "inputs": {"name": "Synthetic Bay", "email": "bay@example.test"}}),
+                _reply("propose_operation", {"operation": "create_contact",
+                       "inputs": {"name": "Synthetic Vale", "email": "vale@example.test"}}),
+                _reply("list_contacts", {"name_contains": "Synthetic Bay", "summary": {"columns": ["email"]}}),
+                _reply("finish", {"status": "done", "answer": "", "read_answer": "read-1"})])
+            goal_port = ContactsModelGoalPort(adapter)
             holder = {}
             observed = TurnEvents()
             def runner(channel):
-                executor = GoalTurnExecutor(channel=channel, config=AgentTurnConfig(
+                executor = _DirectOperations(channel=channel, config=AgentTurnConfig(
                     supported_scope="Contacts", ledger_path=Path(tmp)/"audit.jsonl",
                     require_identity=True, deployment_profile="test", allow_business_mutations=True,
                     step_budget=12, wall_budget_s=30), application=bound, chat=chat,
-                    goal_port=ContactsGoalPort(adapter), control=ReadOnlyControl(),
-                    run_id_factory=lambda m: "demo-approval-proof", readings=1, turn_events=observed)
+                    goal_port=goal_port, profile=contacts_profile(adapter, goal_port),
+                    control=ReadOnlyControl(), verify=False,
+                    run_id_factory=lambda m: "demo-approval-proof", turn_events=observed)
                 holder["conversation"] = LiveConversationRunner(channel, executor=executor)
                 return holder["conversation"]
             live = LiveProductSession(allowed_origin=app.origin,
@@ -113,15 +127,13 @@ class DemoApprovalTests(unittest.TestCase):
                                     on_write_card=lambda card: decision, turn_events=observed)
             self.assertFalse(outcome.error, outcome.error)
             events = list(map(json.loads, (Path(tmp)/"audit.jsonl").read_text().splitlines()))
-            self.assertEqual(len(cards), 2 if decision == "approved" else 1,
-                             (outcome.result.user_answer, [e for e in events if e["event"] == "skill_declaration_refused"]))
+            self.assertEqual(len(cards), 2 if decision == "approved" else 1, outcome.result.user_answer)
             self.assertEqual(app.write_requests, expected_writes)
             self.assertEqual(outcome.result.terminal_reason,
                              "agent_finished" if decision == "approved" else "approval_denied")
             if decision == "approved":
                 self.assertIn("bay@example.test", outcome.result.user_answer)
             self.assertEqual(sum(e["event"] == "business_mutation_execution_started" for e in events), expected_writes)
-            self.assertEqual(chat.usage()["provider_calls"], 0)
             facts = observed.snapshot(outcome.result.message.message_id)
             self.assertEqual(facts["events"][0]["kind"], "request_received")
             kinds = [e["kind"] for e in facts["events"]]

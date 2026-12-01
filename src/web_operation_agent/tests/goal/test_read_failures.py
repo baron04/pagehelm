@@ -4,13 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from web_operation_agent.goal.data import DataRefused, Ref
-from web_operation_agent.goal.executor import _not_done
 from web_operation_agent.goal.resolve.resolver import Ambiguous, Resolver
 from web_operation_agent.goal.spec import Deliverable, Filter, Metric
 
 
 class ReadFailureTests(unittest.TestCase):
-    def test_operational_failure_never_drops_conditions_or_exposes_exception_text(self):
+    def test_operational_failure_is_unavailable_and_never_probes_conditions(self):
         resolver = Resolver.__new__(Resolver)
         resolver._resolve_one = Mock()
         d = Deliverable(kind="aggregate", metric=Metric("sum", field="金额", filters=(
@@ -19,22 +18,14 @@ class ReadFailureTests(unittest.TestCase):
         resolver._resolve_one.assert_not_called()
         self.assertEqual(result.read_failure, "unavailable")
         self.assertIsNone(result.aggregate)
-        for zh, label in ((True, "金额合计"), (False, "total of 金额")):
-            answer = _not_done(result, zh, name="明细")
-            self.assertIn(label, answer)
-            self.assertNotIn("private endpoint", answer)
-            self.assertNotIn("权限", answer)
+        self.assertEqual((result.read_operation, result.read_fields), ("sum", ("金额",)))
 
-    def test_unclassified_refusal_retains_read_result_without_guessing_permissions(self):
+    def test_unclassified_refusal_is_refused_not_a_permission_denial(self):
         resolver = Resolver.__new__(Resolver)
-        d = Deliverable(kind="aggregate", metric=Metric("count"))
-        result = resolver._refused_read(d, DataRefused("403 permission denied"))
+        result = resolver._refused_read(Deliverable(kind="aggregate", metric=Metric("count")),
+                                        DataRefused("403 permission denied"))
         self.assertEqual(result.read_failure, "refused")
-        answer = _not_done(result, True, name="合同")
-        self.assertIn("合同未完成读取", answer)
-        self.assertIn("无法确定数量", answer)
-        self.assertNotIn("权限", answer)
-        self.assertNotIn("服务暂不可用", answer)
+        self.assertFalse(result.denied)
 
     def test_typed_denial_and_user_facing_requirement_remain_distinct(self):
         resolver = Resolver.__new__(Resolver)
@@ -43,8 +34,8 @@ class ReadFailureTests(unittest.TestCase):
         self.assertEqual(denied.denied, "read")
         self.assertFalse(denied.read_failure)
         required = resolver._refused_read(d, DataRefused("opaque", reason="请选择时间范围"))
-        self.assertIn("请选择时间范围", _not_done(required, True))
-        self.assertNotIn("opaque", _not_done(required, True))
+        self.assertEqual(required.refused, "请选择时间范围")
+        self.assertFalse(required.denied)
 
     def test_operational_flag_is_not_truthy_prose(self):
         with self.assertRaises(TypeError):

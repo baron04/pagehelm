@@ -55,7 +55,7 @@ from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
 from web_operation_agent.execution.product import AgentTurnConfig
-from web_operation_agent.goal import executor as goal_executor
+from web_operation_agent.execution import harness
 from web_operation_agent.goal.conventions import load_conventions
 from web_operation_agent.goal.data import DataRefused
 from web_operation_agent.modeling.egress import ProviderEgressPolicy
@@ -1353,7 +1353,7 @@ def _run_yudao_scenario(
         app.goal_port.index()
         client.http_reads.clear()
 
-        with patch.object(goal_executor, "RemoteBrowserClient", return_value=browser), \
+        with patch.object(harness, "RemoteBrowserClient", return_value=browser), \
                 patch.object(TurnTables, "close", spy_close):
             execution = executor.execute({
                 "message_id": "msg-1",
@@ -1469,7 +1469,7 @@ def _run_contacts_scenario(
 
         adapter.business_tools._executor.execute = spy_read
 
-        with patch.object(goal_executor, "RemoteBrowserClient", return_value=browser):
+        with patch.object(harness, "RemoteBrowserClient", return_value=browser):
             execution = executor.execute({
                 "message_id": "contacts-msg-1",
                 "text": prompt,
