@@ -19,6 +19,7 @@ import re
 from ..business.effects import canonical
 from ..business.errors import BusinessToolError, BusinessToolRequestError
 from ..business.tools.registry import validate_input
+from ..business.write_pipeline import WritePipeline
 from ..business.write_service import BusinessWriteService, OperationOutcome
 from ..execution.value_source import append_overwrites_existing
 from ..skills import SkillContext
@@ -38,7 +39,7 @@ _NEW_MUTATION_REQUEST_RE = re.compile(r"改成|改为|修改为|设为|更新为
 class SkillWrites:
     """One turn's loaded Skills and the operations they let it propose."""
 
-    def __init__(self, application, approvals):
+    def __init__(self, application, approvals, *, write_admission=None):
         self.runtime = application.business_tools
         self.operations = application.ports.operations
         self.approvals = approvals
@@ -46,7 +47,8 @@ class SkillWrites:
         #: Shared with the write service: the runtime binds every write to one of these.
         self.loaded_ids: set[str] = set()
         self._resident_ids: set[str] = set()
-        self.service = BusinessWriteService(self.runtime, approvals, self.loaded_ids)
+        self.service = BusinessWriteService(self.runtime, approvals, self.loaded_ids,
+                                            pipeline=WritePipeline(admission=write_admission))
         #: Proposals this turn completed, so that the same one is not asked for twice.
         self._completed: set[str] = set()
         default_ids = getattr(self.operations, "default_loaded_skill_ids", frozenset())

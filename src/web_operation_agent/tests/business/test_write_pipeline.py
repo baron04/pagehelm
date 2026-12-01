@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 
 from web_operation_agent.business.approvals import ApprovalWatch
@@ -44,6 +45,8 @@ from web_operation_agent.business.write_pipeline import (
     verify_preserves_unmentioned,
     verify_value_sources,
 )
+from web_operation_agent.business.write_admission import (WriteAdmission, WriteNotEnabled, WriteRateLimit,
+                                                          WriteRateLimited, parse_write_actors)
 from web_operation_agent.business.write_service import BusinessWriteService
 from web_operation_agent.execution.value_source import Entry, SourceLedger
 from web_operation_agent.schemas.approval_details import ApprovalDetail
@@ -478,6 +481,112 @@ class WritePipelineExecutionTests(unittest.TestCase):
                     settle_and_readback=lambda _ap, _u, _e: "settled",
                 )
             self.assertEqual(dispatched["count"], 0)
+
+
+class WriteAdmissionTests(unittest.TestCase):
+    def _clock(self):
+        now = [1000.0]
+        return now, (lambda: now[0])
+
+    def test_the_ceiling_is_per_actor_over_a_rolling_window(self):
+        now, clock = self._clock()
+        limit = WriteRateLimit(2, window_s=3600, clock=clock)
+        ada = _operation_context()
+        other = SimpleNamespace(principal=SimpleNamespace(
+            tenant_id="tenant-1", workspace_id="workspace-1", actor_id="actor-2"))
+        limit.admit(None)
+        limit.record(None)
+        for _ in range(2):
+            limit.admit(ada)
+            limit.record(ada)
+        with self.assertRaises(WriteRateLimited):
+            limit.admit(ada)
+        limit.admit(other)
+        now[0] += 3600
+        limit.admit(ada)
+        for bad in (0, 10_001, True, 1.5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                WriteRateLimit(bad)
+
+    def _proposal(self, context, nonce):
+        return BusinessMutationProposal(
+            tool="update_item", args={"name": nonce}, effect="Update item", targets=("Item #1",),
+            nonce=nonce * 32, operation_context_digest=context.binding_digest,
+            details=(change_detail("Name", "Alpha", nonce),))
+
+    def test_a_limited_service_write_is_refused_before_its_card_and_counts_once_dispatched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context, _ledger, approvals = WritePipelineExecutionTests()._approvals(tmp)
+            asked, dispatched = [], []
+            proposals = iter((self._proposal(context, "a"), self._proposal(context, "b")))
+
+            class _Runtime:
+                def prepare_mutation(self, *a, **kw):
+                    return next(proposals)
+
+                def execute_mutation(self, prop, approved_digest, loaded_ids, *, context=None, on_claimed=None):
+                    if on_claimed:
+                        on_claimed()
+                    dispatched.append(prop.args["name"])
+                    return BusinessToolResult({"verified": True, "entity": "items", "record_id": "1"},
+                                              {"verified": True})
+
+            original = approvals.approve_mutation
+            def approve(proposal, **kwargs):
+                asked.append(proposal.args["name"])
+                return original(proposal, **kwargs)
+            approvals.approve_mutation = approve
+            service = BusinessWriteService(_Runtime(), approvals, set(),
+                                           pipeline=WritePipeline(admission=WriteAdmission(rate=WriteRateLimit(1))))
+            self.assertEqual(service.run("update_item", {}, step=1, context=context).state, "completed")
+            limited = service.run("update_item", {}, step=2, context=context)
+            self.assertEqual(limited.state, "refused")
+            self.assertIsInstance(limited.error, WriteRateLimited)
+            self.assertEqual((asked, dispatched), (["a"], ["a"]))
+
+    def test_a_limited_native_submit_is_refused_before_its_card(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context, _ledger, approvals = WritePipelineExecutionTests()._approvals(tmp)
+            limit = WriteRateLimit(1)
+            limit.record(context)
+            approvals.approve_mutation = lambda *a, **k: self.fail("the card must not be shown")
+            with self.assertRaises(WriteRateLimited):
+                WritePipeline(admission=WriteAdmission(rate=limit)).run_submit_pipeline(
+                    proposal=self._proposal(context, "c"), approvals=approvals, step=1,
+                    context=context, identity={}, on_not_approved=lambda _a: "not_approved",
+                    pre_dispatch_reread=lambda: None, on_reread_drift=lambda exc: "drifted",
+                    dispatch_once=lambda _ap, _rs: self.fail("nothing may be dispatched"),
+                    settle_and_readback=lambda _ap, _u, _e: "settled")
+
+    def test_writes_roll_out_to_listed_tenants_and_actors_only(self):
+        ada = _operation_context()
+        other = SimpleNamespace(principal=SimpleNamespace(
+            tenant_id="tenant-2", workspace_id="w", actor_id="actor-9"))
+        for listed in ("tenant-1", "tenant-1:actor-1", " tenant-9 , tenant-1:actor-1 "):
+            with self.subTest(listed=listed):
+                admission = WriteAdmission(actors=parse_write_actors(listed))
+                admission.admit(ada)
+                with self.assertRaises(WriteNotEnabled):
+                    admission.admit(other)
+        with self.assertRaises(WriteNotEnabled):
+            WriteAdmission(actors=frozenset({"tenant-1:actor-2"})).admit(ada)
+        for bad in ("", " , ", "a b", "t:a:b"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_write_actors(bad)
+        with self.assertRaises(ValueError):
+            WriteAdmission(actors=frozenset())
+
+    def test_an_actor_outside_the_roll_out_is_refused_before_any_card(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context, _ledger, approvals = WritePipelineExecutionTests()._approvals(tmp)
+            approvals.approve_mutation = lambda *a, **k: self.fail("the card must not be shown")
+            with self.assertRaises(WriteNotEnabled):
+                WritePipeline(admission=WriteAdmission(actors=frozenset({"tenant-9"}))).run_submit_pipeline(
+                    proposal=self._proposal(context, "d"), approvals=approvals, step=1,
+                    context=context, identity={}, on_not_approved=lambda _a: "not_approved",
+                    pre_dispatch_reread=lambda: None, on_reread_drift=lambda exc: "drifted",
+                    dispatch_once=lambda _ap, _rs: self.fail("nothing may be dispatched"),
+                    settle_and_readback=lambda _ap, _u, _e: "settled")
 
 
 if __name__ == "__main__":

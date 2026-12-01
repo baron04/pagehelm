@@ -208,6 +208,10 @@ def host_config(settings: Settings, env: dict) -> native.YudaoHostConfig:
         extra["max_sessions"] = int(env["WOA_MAX_SESSIONS"])
     if env.get("WOA_TURN_TIMEOUT_S"):
         extra["turn_timeout_s"] = int(env["WOA_TURN_TIMEOUT_S"])
+    if env.get("WOA_WRITE_LIMIT_PER_HOUR"):
+        extra["write_limit_per_hour"] = int(env["WOA_WRITE_LIMIT_PER_HOUR"])
+    if env.get("WOA_WRITE_ACTORS"):
+        extra["write_actors"] = native.parse_write_actors(env["WOA_WRITE_ACTORS"])
     return native.YudaoHostConfig(
         api_base=settings.upstream, public_origin=settings.origin,
         public_agent_url=settings.origin + "/woa-agent", state_dir=settings.state,
@@ -233,7 +237,7 @@ def main():
         "AGENT_PROVIDER", "AGENT_MODEL_SELF_HOSTED", "WOA_READ_ONLY", "WOA_NATIVE_WRITES",
         "WOA_DAILY_ALLOWANCE_CNY", "WOA_DAILY_TOTAL_CAP_CNY",
         "WOA_MONTHLY_TOTAL_CAP_CNY", "WOA_MAX_SESSIONS", "WOA_TURN_TIMEOUT_S",
-        "WOA_COMPILED_WRITES_MODE", "WOA_REASONING_SCENARIO",
+        "WOA_WRITE_LIMIT_PER_HOUR", "WOA_WRITE_ACTORS", "WOA_COMPILED_WRITES_MODE", "WOA_REASONING_SCENARIO",
         "WOA_SELECTIVE_THINKING", "WOA_SELECTIVE_THINKING_EFFORT",
         "WOA_SELECTIVE_THINKING_MAX_CALLS", "WOA_SELECTIVE_THINKING_MAX_TOKENS",
     )

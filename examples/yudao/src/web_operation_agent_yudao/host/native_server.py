@@ -47,6 +47,7 @@ from types import SimpleNamespace
 
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.business.mutation import MutationJournalError, SQLiteMutationJournal
+from web_operation_agent.business.write_admission import WriteAdmission, WriteRateLimit, parse_write_actors
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.live import (LiveConversationRunner, LiveProductCapacityError,
                                                   LiveProductServer)
@@ -145,6 +146,12 @@ class YudaoHostConfig:
     sessions_per_actor: int = 8
     #: What one person may spend on the model per day, in CNY, counted on Beijing time.
     daily_allowance_cny: float = 5.0
+    #: Business writes one person may dispatch per rolling hour, across sessions and
+    #: routes; None leaves writes unlimited.
+    write_limit_per_hour: int | None = None
+    #: Tenants (`tenant`) and people (`tenant:actor`) writes are rolled out to; None is
+    #: everyone. Others keep every read and are told writes are not enabled for them.
+    write_actors: frozenset[str] | None = None
     principal_lifetime_s: int = 600
     turn_timeout_s: int = 120
     model: str | None = None
@@ -243,6 +250,12 @@ class YudaoHostConfig:
             raise ValueError("sessions_per_actor must be a whole number from 1 to 64")
         if self.sessions_per_actor > self.max_sessions:
             raise ValueError("sessions_per_actor cannot exceed max_sessions")
+        if self.write_limit_per_hour is not None and (
+                type(self.write_limit_per_hour) is not int
+                or not 1 <= self.write_limit_per_hour <= 10_000):
+            raise ValueError("write_limit_per_hour must be a whole number from 1 to 10000")
+        if self.write_actors is not None:
+            WriteAdmission(actors=self.write_actors)
         if (isinstance(self.max_concurrent_model_requests, bool)
                 or not isinstance(self.max_concurrent_model_requests, int)
                 or not 1 <= self.max_concurrent_model_requests <= 1000):
@@ -362,6 +375,10 @@ class YudaoHost:
         self._sessions: dict[tuple[str, str, str], _Active] = {}
         self.ledger = config.state_dir / "model-spend.jsonl"
         self.allowance = DailyAllowance(config.daily_allowance_cny, utc_offset_minutes=8 * 60)
+        rate = (WriteRateLimit(config.write_limit_per_hour)
+                if config.write_limit_per_hour is not None else None)
+        self.write_admission = (WriteAdmission(actors=config.write_actors, rate=rate)
+                                if rate is not None or config.write_actors is not None else None)
         self.allowance.load(self.ledger)
         self.spend_cap: SQLiteSpendCap | None = None
         if config.daily_total_cap_cny is not None or config.monthly_total_cap_cny is not None:
@@ -852,6 +869,7 @@ class YudaoHost:
                                          ui=self.ui),
                 conventions=load_conventions(REFERENCE_CONVENTIONS),
                 time_zone=app.goal_data.time_zone(),
+                write_admission=self.write_admission,
                 skill_knowledge=self.config.slim_skill_knowledge,
                 turn_traces=self.config.turn_trace_days > 0)
             orig_execute = executor.execute
@@ -1227,6 +1245,10 @@ def main(argv=None) -> int:
     ap.add_argument("--daily-allowance-cny", type=float,
                     default=YudaoHostConfig.daily_allowance_cny)
     ap.add_argument("--daily-total-cap-cny", type=float, default=None)
+    ap.add_argument("--write-limit-per-hour", type=int, default=None,
+                    help="business writes one person may dispatch per rolling hour (default: unlimited)")
+    ap.add_argument("--write-actors", default=None,
+                    help="comma-separated tenant or tenant:actor entries writes are rolled out to (default: everyone)")
     ap.add_argument("--monthly-total-cap-cny", type=float, default=None)
     ap.add_argument("--shutdown-drain-timeout-s", type=float,
                     default=YudaoHostConfig.shutdown_drain_timeout_s)
@@ -1263,7 +1285,7 @@ def main(argv=None) -> int:
             "AGENT_PROVIDER", "AGENT_MODEL_SELF_HOSTED",
             "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY", "QWEN_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY",
             "WOA_READ_ONLY", "WOA_DAILY_ALLOWANCE_CNY", "WOA_DAILY_TOTAL_CAP_CNY", "WOA_MONTHLY_TOTAL_CAP_CNY",
-            "WOA_MAX_SESSIONS", "WOA_TURN_TIMEOUT_S",
+            "WOA_MAX_SESSIONS", "WOA_TURN_TIMEOUT_S", "WOA_WRITE_LIMIT_PER_HOUR", "WOA_WRITE_ACTORS",
         )
     )
     if a.config is not None or has_env_config:
@@ -1331,6 +1353,15 @@ def main(argv=None) -> int:
             native_submit=native_submit,
             max_sessions=int(toml_overrides.get("max_sessions", a.max_sessions)),
             daily_allowance_cny=float(toml_overrides.get("daily_allowance_cny", a.daily_allowance_cny)),
+            write_limit_per_hour=(
+                a.write_limit_per_hour if a.write_limit_per_hour is not None
+                else toml_overrides.get("write_limit_per_hour")  # type: ignore[arg-type]
+            ),
+            write_actors=(
+                parse_write_actors(a.write_actors) if a.write_actors is not None
+                else parse_write_actors(toml_overrides["write_actors"])  # type: ignore[arg-type]
+                if toml_overrides.get("write_actors") else None
+            ),
             daily_total_cap_cny=(
                 a.daily_total_cap_cny if a.daily_total_cap_cny is not None
                 else toml_overrides.get("daily_total_cap_cny")  # type: ignore[arg-type]

@@ -29,6 +29,7 @@ from .errors import (
     BusinessToolRequestError,
 )
 from .prefill_conversion import MutationPrefillOffer, MutationPrefillPort
+from .write_admission import WriteAdmission
 from .tools.contracts import BusinessMutationProposal, BusinessToolResult
 
 
@@ -396,8 +397,11 @@ class PipelineOutcome:
 class WritePipeline:
     """Shared single-flight write safety pipeline across service and submit routes."""
 
-    def __init__(self, inflight: InflightWriteTracker | None = None) -> None:
+    def __init__(self, inflight: InflightWriteTracker | None = None, *,
+                 admission: WriteAdmission | None = None) -> None:
         self.inflight = inflight or InflightWriteTracker()
+        #: The host's write admission (roll-out and rate), shared by every pipeline.
+        self.admission = admission
 
     def run_service_write(
         self,
@@ -426,6 +430,8 @@ class WritePipeline:
             verify_effect_projection(proposal, expected, ledger=ledger, step=step, tool=name)
             if check_proposal is not None:
                 check_proposal(proposal)
+            if self.admission is not None:
+                self.admission.admit(context)
             if prefill_port is not None:
                 if not isinstance(prefill_port, MutationPrefillPort):
                     raise BusinessToolError("mutation prefill port is invalid")
@@ -463,6 +469,8 @@ class WritePipeline:
                     approval=approval,
                 )
             # Stage (c)-(e): single-flight journaled dispatch + reread + readback inside runtime/handler
+            if self.admission is not None:
+                self.admission.record(context)
             flight_cm = (
                 self.inflight.single_flight(proposal.content_digest, consume_on_enter=True)
                 if acquire_single_flight
@@ -584,8 +592,10 @@ class WritePipeline:
         offer_prefill: bool = False,
     ):
         """Execute stages (a)-(f) for the native form/row submit route."""
-        # Stage (a): validate structured details
+        # Stage (a): validate structured details and the host's write admission
         normalize_approval_details(proposal.details)
+        if self.admission is not None:
+            self.admission.admit(context)
         # Stage (b): fresh single-use approval card request
         approve_kwargs = {"offer_prefill": True} if offer_prefill else {}
         approval = approvals.approve_mutation(
@@ -600,6 +610,8 @@ class WritePipeline:
             return on_not_approved(approval)
 
         with self.inflight.single_flight(proposal.content_digest, consume_on_enter=True):
+            if self.admission is not None:
+                self.admission.record(context)
             # Stage (c): pre-dispatch reread drift comparison hook
             try:
                 reread_state = pre_dispatch_reread()

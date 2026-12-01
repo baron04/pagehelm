@@ -256,8 +256,11 @@ def load_model_environment() -> dict:
         "monthly_total_cap_cny": "WOA_MONTHLY_TOTAL_CAP_CNY",
         "max_sessions": "WOA_MAX_SESSIONS",
         "turn_timeout_s": "WOA_TURN_TIMEOUT_S",
+        "write_limit_per_hour": "WOA_WRITE_LIMIT_PER_HOUR",
     }
     for src_key, env_key in numeric.items():
         if src_key in resolved:
             out[env_key] = str(resolved[src_key])
+    if "write_actors" in resolved:
+        out["WOA_WRITE_ACTORS"] = str(resolved["write_actors"])
     return out

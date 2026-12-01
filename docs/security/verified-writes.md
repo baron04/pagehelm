@@ -16,6 +16,8 @@ Page form prefill is always enabled (undoable, skips passwords and uploads, neve
 
 Prompts, Skill files, source excerpts, and prior session turns grant no write permission on their own. Every write binds to an adapter-declared typed operation and requires fresh human confirmation.
 
+A host can also roll writes out to listed tenants or people with `WOA_WRITE_ACTORS` (unset = everyone) and cap how many approved writes one actor dispatches per rolling hour with `WOA_WRITE_LIMIT_PER_HOUR` (unset = unlimited). Both apply to API writes and native submits alike, the cap is shared by the actor's sessions, and both are checked before the approval card, so nobody is asked to approve a write that would then be refused.
+
 ## 2. `WritePipeline` Stages
 
 `WritePipeline` unifies all four write routes (typed Skill writes, convention flat updates/toggles, typed status operations, and native form submission) across six stages `(a)–(f)`:

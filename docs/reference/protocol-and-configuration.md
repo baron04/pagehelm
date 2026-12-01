@@ -26,6 +26,8 @@ This reference covers PageHelm configuration rules, the HTTP/SSE transport proto
 | `WOA_MONTHLY_TOTAL_CAP_CNY` | Finite float `> 0` and `<= 1,000,000` | Process-wide monthly atomic reserve cap (unset = disabled) |
 | `WOA_MAX_SESSIONS` | Integer `1..100,000` | Default `300` active sessions per host |
 | `WOA_TURN_TIMEOUT_S` | Integer `1..3,600` | Wall-clock turn budget in seconds (default `120`, excluding approval wait) |
+| `WOA_WRITE_LIMIT_PER_HOUR` | Integer `1..10,000` | Per-actor ceiling on approved business writes (API writes and native submits) over a rolling hour, shared across that actor's sessions; checked before the approval card (unset = unlimited) |
+| `WOA_WRITE_ACTORS` | Comma-separated `tenant` or `tenant:actor` entries (up to 1,000), as the adapter's identity port reports them | Rolls business writes out to the listed tenants or people only; everyone else keeps reads and is told writes are not enabled for their account, before any approval card (unset = everyone) |
 
 ### `AGENT_PROVIDER` Defaults
 

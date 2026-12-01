@@ -121,6 +121,8 @@ _ALLOWED_TOML_KEYS = frozenset({
     "monthly_total_cap_cny",
     "max_sessions",
     "turn_timeout_s",
+    "write_limit_per_hour",
+    "write_actors",
 })
 _CREDENTIAL_KEY_RE = re.compile(r"(?i)(?:api_?key|secret|token|password)")
 
@@ -207,13 +209,19 @@ def parse_pagehelm_toml(data: dict) -> dict[str, object]:
                     or not math.isfinite(value) or not 0 < float(value) <= 1_000_000.0):
                 raise ValueError(f"{key} must be a positive finite number")
             parsed[key] = float(value)
-    bounds = {"max_sessions": (1, 100_000), "turn_timeout_s": (1, 3_600)}
+    bounds = {"max_sessions": (1, 100_000), "turn_timeout_s": (1, 3_600),
+              "write_limit_per_hour": (1, 10_000)}
     for key, (low, high) in bounds.items():
         if key in data:
             value = data[key]
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"{key} must be an integer between {low} and {high}")
             parsed[key] = value
+    if "write_actors" in data:
+        value = data["write_actors"]
+        if not isinstance(value, str) or not value.strip() or len(value) > 100_000:
+            raise ValueError("write_actors must be a non-empty comma-separated string")
+        parsed["write_actors"] = value.strip()
     return parsed
 
 
@@ -407,6 +415,7 @@ def resolve_pagehelm_environment(
     int_env_map = {
         "max_sessions": ("WOA_MAX_SESSIONS", 1, 100_000),
         "turn_timeout_s": ("WOA_TURN_TIMEOUT_S", 1, 3_600),
+        "write_limit_per_hour": ("WOA_WRITE_LIMIT_PER_HOUR", 1, 10_000),
     }
     for key, (env_name, low, high) in int_env_map.items():
         env_int = _parse_optional_int_env(str(env.get(env_name) or ""), env_name, low, high)
@@ -416,6 +425,14 @@ def resolve_pagehelm_environment(
             resolved[key] = toml[key]
         elif env_int is not None:
             resolved[key] = env_int
+
+    env_actors = str(env.get("WOA_WRITE_ACTORS") or "").strip()
+    if "write_actors" in toml:
+        if env_actors and env_actors != toml["write_actors"]:
+            raise ValueError("write_actors conflicts with WOA_WRITE_ACTORS")
+        resolved["write_actors"] = toml["write_actors"]
+    elif env_actors:
+        resolved["write_actors"] = env_actors
 
     return resolved
 

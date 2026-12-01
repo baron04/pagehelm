@@ -128,6 +128,10 @@ class PageHelmConfigTests(unittest.TestCase):
             {"max_sessions": True},
             {"max_sessions": 0},
             {"turn_timeout_s": 1.5},
+            {"write_limit_per_hour": 0},
+            {"write_limit_per_hour": True},
+            {"write_actors": ""},
+            {"write_actors": 5},
             {"daily_allowance_cny": False},
             {"daily_allowance_cny": -5},
         ):
@@ -230,7 +234,9 @@ class PageHelmConfigTests(unittest.TestCase):
                 "WOA_DAILY_TOTAL_CAP_CNY=60\n"
                 "WOA_MONTHLY_TOTAL_CAP_CNY=800\n"
                 "WOA_MAX_SESSIONS=150\n"
-                "WOA_TURN_TIMEOUT_S=90\n",
+                "WOA_TURN_TIMEOUT_S=90\n"
+                "WOA_WRITE_LIMIT_PER_HOUR=30\n"
+                "WOA_WRITE_ACTORS=1:257\n",
                 encoding="utf-8",
             )
             resolved = resolve_pagehelm_environment(root)
@@ -245,6 +251,8 @@ class PageHelmConfigTests(unittest.TestCase):
             self.assertEqual(resolved["monthly_total_cap_cny"], 800.0)
             self.assertEqual(resolved["max_sessions"], 150)
             self.assertEqual(resolved["turn_timeout_s"], 90)
+            self.assertEqual(resolved["write_limit_per_hour"], 30)
+            self.assertEqual(resolved["write_actors"], "1:257")
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -262,6 +270,7 @@ class PageHelmConfigTests(unittest.TestCase):
             {"DEEPSEEK_API_KEY": "k", "WOA_DAILY_ALLOWANCE_CNY": "-1"},
             {"DEEPSEEK_API_KEY": "k", "WOA_MAX_SESSIONS": "0"},
             {"DEEPSEEK_API_KEY": "k", "WOA_TURN_TIMEOUT_S": "1.5"},
+            {"DEEPSEEK_API_KEY": "k", "WOA_WRITE_LIMIT_PER_HOUR": "0"},
         ):
             with self.subTest(bad_env=bad_env), self.assertRaises(ValueError):
                 resolve_pagehelm_environment(env_values=bad_env)

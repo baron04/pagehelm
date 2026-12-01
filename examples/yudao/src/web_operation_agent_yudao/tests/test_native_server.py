@@ -73,6 +73,8 @@ class NativeHostTests(unittest.TestCase):
         host.bootstrap("synthetic-a", "1", "source-only")
         session = host._sessions[("1", "1", "source-only")].session
         self.assertEqual(self.config.turn_timeout_s, 120)
+        self.assertIsNone(self.config.write_limit_per_hour)
+        self.assertIsNone(self.config.write_actors)
         self.assertEqual(self.chat.call_args.kwargs["timeout"], 120)
         self.assertEqual(session.runner.executor.config.wall_budget_s, 120)
 
@@ -397,10 +399,20 @@ class NativeHostTests(unittest.TestCase):
         for value in (1, "true", None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 replace(self.config, native_writes=value)
-        self.config = replace(self.config, native_writes=True)
+        self.config = replace(self.config, native_writes=True, write_limit_per_hour=20,
+                              write_actors=frozenset({"1"}))
+        for value in (0, 10_001, True, 1.5):
+            with self.subTest(write_limit=value), self.assertRaises(ValueError):
+                replace(self.config, write_limit_per_hour=value)
         host = self.host()
         host.bootstrap("synthetic-a", "1", "skill-write-host")
         active = host._sessions[("1", "1", "skill-write-host")]
+        # One ceiling per process: every session's executor counts against the same actor.
+        self.assertIs(active.session.runner.executor.write_admission, host.write_admission)
+        self.assertEqual(host.write_admission.rate.max_writes, 20)
+        self.assertEqual(host.write_admission.actors, frozenset({"1"}))
+        with self.assertRaises(ValueError):
+            replace(self.config, write_actors=frozenset({"a b"}))
         executor = active.session.runner.executor
         self.assertIsInstance(executor, ModelDrivenTurnExecutor)
         self.assertIsInstance(executor.harness, TurnHarness)
@@ -1090,6 +1102,8 @@ class NativeCliTests(unittest.TestCase):
                 "AGENT_OPENAI_MODEL": "qwen3:14b",
                 "WOA_READ_ONLY": "true",
                 "WOA_TURN_TIMEOUT_S": "80",
+                "WOA_WRITE_LIMIT_PER_HOUR": "12",
+                "WOA_WRITE_ACTORS": "1:257, 2",
             }
             with patch.dict(native.os.environ, env_vars, clear=True), \
                     patch("web_operation_agent.modeling.client.REPO_ROOT", root), \
@@ -1104,6 +1118,8 @@ class NativeCliTests(unittest.TestCase):
             self.assertEqual(host.config.model_env["AGENT_OPENAI_MODEL"], "qwen3:14b")
             self.assertEqual(host.config.model_env["AGENT_MODEL_SELF_HOSTED"], "true")
             self.assertEqual(host.config.turn_timeout_s, 80)
+            self.assertEqual(host.config.write_limit_per_hour, 12)
+            self.assertEqual(host.config.write_actors, frozenset({"1:257", "2"}))
             self.assertNotIn("AGENT_OPENAI_API_KEY", host.config.model_env)
 
     def test_read_only_kill_switch_write_flags_and_no_implicit_toml(self):

@@ -17,6 +17,7 @@ from ..state.conversation import ConversationState
 from ..state.ledger import SessionLedger
 from ..business.tools.registry import validate_input
 from ..composition.binding import BoundApplication
+from ..business.write_admission import WriteAdmission
 from ..goal.skill_writes import SkillWrites
 from ..business.convention_writes import resolve_write_route_capability
 
@@ -318,6 +319,8 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin, ModelLoopDispatchMixin):
     api_history_chars = 12000
     program_read_delivery = True
     direct_skill_operations = False
+    #: The host's write admission (roll-out and rate), shared across sessions; None admits all.
+    write_admission: WriteAdmission | None = None
     reasoning_scenario = ReasoningScenario.ROUTINE
 
     def _finish_feedback(self, s, turn, args):
@@ -543,6 +546,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin, ModelLoopDispatchMixin):
         conversation_state: ConversationState | None = None,
         disabled_page_actions: frozenset[str] = frozenset(),
         turn_events=None,
+        write_admission: WriteAdmission | None = None,
         **_compat_kwargs,
     ):
         if not isinstance(profile, ModelLoopProfile):
@@ -560,6 +564,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin, ModelLoopDispatchMixin):
         self.conversation_state = conversation_state or ConversationState()
         self.disabled_page_actions = frozenset(disabled_page_actions)
         self.turn_events = turn_events
+        self.write_admission = write_admission
         self.harness = TurnHarness(
             channel=channel,
             config=config,
@@ -714,7 +719,7 @@ class ModelDrivenTurnExecutor(NativeSubmitMixin, ModelLoopDispatchMixin):
             return "读取当前账号的应用知识失败，本次没有执行。"
         writes, catalog = None, ()
         if s.approvals.mutations_enabled and self.application.ports.operations is not None:
-            writes = SkillWrites(self.application, s.approvals)
+            writes = SkillWrites(self.application, s.approvals, write_admission=self.write_admission)
             catalog = writes.catalog()
             writes = writes if catalog else None
         earlier = history_messages(self.conversation_state.model_context())

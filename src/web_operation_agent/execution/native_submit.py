@@ -28,6 +28,7 @@ from .model_loop_contracts import LoopToolResult
 from .submit_contract import (ContractRefused, FormData, SubmitCard, SubmitPermit, build_card,
                               diff_models, digest, is_empty, same_value, strip_volatile, terminal_state)
 from ..goal.data import DataRefused
+from ..business.write_admission import WriteNotAdmitted, WriteNotEnabled
 from ..business.write_pipeline import (
     WritePipeline,
     check_append_preservation,
@@ -59,6 +60,8 @@ MESSAGES = {
     "credential_field": "表单里有密码等凭据字段，不能由助手提交；请你自己填写并提交。",
     "validation": "应用对表单的校验还没通过，没有提交：{detail}。",
     "no_change": "表单里没有任何改动，没有提交。",
+    "write_rate_limited": "这个账号近一段时间的写入次数已到上限，这次没有提交；请告诉用户稍后再试。",
+    "write_not_enabled": "这个部署没有为这个账号开放写入，这次没有提交；请告诉用户可以查询，但修改要由已开放写入的账号来做。",
     "card_too_large": "这次变化太多，没法在批准卡上完整列出，没有提交；已填好的表单留给你自己确认提交。",
     "entity_unknown": "找不到这张表单对应的接口（页面没有读取过目标记录），没有提交；已填好的表单留给你自己确认提交。",
     "record_unreadable": "没能按你的账号读取目标记录，无法核对它没有被别人改过，没有提交。",
@@ -1049,7 +1052,7 @@ class NativeSubmitMixin:
     def _submit_pipeline(self) -> WritePipeline:
         pipeline = getattr(self, "_native_submit_pipeline", None)
         if pipeline is None:
-            pipeline = WritePipeline()
+            pipeline = WritePipeline(admission=getattr(self, "write_admission", None))
             self._native_submit_pipeline = pipeline
         return pipeline
 
@@ -1197,19 +1200,23 @@ class NativeSubmitMixin:
             and not turn.get("submit_handoff_blocked")
             and bool(getattr(self, "_offer_prefill_for_form", lambda *_: True)(s, turn, card))
         )
-        return self._submit_pipeline().run_submit_pipeline(
-            proposal=proposal,
-            approvals=s.approvals,
-            step=step,
-            context=context,
-            identity=identity,
-            on_not_approved=on_not_approved,
-            pre_dispatch_reread=pre_dispatch_reread,
-            on_reread_drift=on_reread_drift,
-            dispatch_once=dispatch_once,
-            settle_and_readback=settle_and_readback,
-            offer_prefill=offer_prefill,
-        )
+        try:
+            return self._submit_pipeline().run_submit_pipeline(
+                proposal=proposal,
+                approvals=s.approvals,
+                step=step,
+                context=context,
+                identity=identity,
+                on_not_approved=on_not_approved,
+                pre_dispatch_reread=pre_dispatch_reread,
+                on_reread_drift=on_reread_drift,
+                dispatch_once=dispatch_once,
+                settle_and_readback=settle_and_readback,
+                offer_prefill=offer_prefill,
+            )
+        except WriteNotAdmitted as exc:
+            code = "write_not_enabled" if isinstance(exc, WriteNotEnabled) else "write_rate_limited"
+            return self._not_sent(s, code, str(exc))
 
     def _stopped(self, s, turn, code, detail) -> LoopToolResult:
         s.ledger.append("native_submit_not_sent", step=s.step, code=code, detail=detail,
