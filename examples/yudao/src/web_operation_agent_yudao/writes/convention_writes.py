@@ -51,18 +51,12 @@ YUDAO_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
     inline_row_status_submit=True,
     page_form_mode="prefill_handoff",
 )
-YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
-    compiled_api_writes=True,
-    compiled_create_update_writes=False,
-    inline_row_status_submit=True,
-    page_form_mode="prefill_handoff",
-)
 YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
     compiled_api_writes=False,
     inline_row_status_submit=True,
     page_form_mode="prefill_handoff",
 )
-COMPILED_WRITES_MODES = frozenset({"full", "clean_flat", "skills_plus_light", "skills_only"})
+COMPILED_WRITES_MODES = frozenset({"full", "clean_flat", "skills_only"})
 _CLEAN_FLAT_EXCLUDED_PREFIXES = ("ai/", "im/", "mp/", "infra/", "pay/", "statistics/", "iot/")
 _ORPHAN_SUBROW_RE = re.compile(r"-(?:line|lines|detail|details)|-plan-(?:machinery|subject)$")
 _UNBOUND_FK_FIELD_RE = re.compile(r"(?:Id|Ids)$")
@@ -75,7 +69,7 @@ def _fold_dict_label(text: object) -> str:
 
 
 def get_compiled_writes_mode() -> str:
-    """Resolve `WOA_COMPILED_WRITES_MODE` (`clean_flat` default | `full` | `skills_plus_light` | `skills_only`)."""
+    """Resolve `WOA_COMPILED_WRITES_MODE` (`clean_flat` default | `full` | `skills_only`)."""
     raw = str(os.environ.get("WOA_COMPILED_WRITES_MODE") or "").strip().lower()
     if not raw:
         return "clean_flat"
@@ -90,8 +84,6 @@ def get_yudao_write_route_capability() -> WriteRouteCapability:
     mode = get_compiled_writes_mode()
     if mode == "skills_only":
         return YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY
-    if mode == "skills_plus_light":
-        return YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY
     return YUDAO_WRITE_ROUTE_CAPABILITY
 from web_operation_agent.business.errors import (
     BusinessMutationIndeterminate,
@@ -3147,27 +3139,6 @@ def _prune_catalog_for_mode(catalog: dict, mode: str) -> dict:
             "immutable_fields": dict(catalog.get("immutable_fields") or {}),
             "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
         }
-    if mode == "skills_plus_light":
-        clean_statuses = {
-            ent: spec
-            for ent, spec in (catalog.get("statuses") or {}).items()
-            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-        }
-        clean_relations = {
-            ent: rels
-            for ent, rels in (catalog.get("relations") or {}).items()
-            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-        }
-        return {
-            "creates": {},
-            "excluded_create_reasons": dict(catalog.get("excluded_create_reasons") or {}),
-            "updates": {},
-            "aggregates": {},
-            "statuses": clean_statuses,
-            "relations": clean_relations,
-            "immutable_fields": dict(catalog.get("immutable_fields") or {}),
-            "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
-        }
     if mode == "clean_flat":
         aggregates_raw = catalog.get("aggregates") or {}
         all_ents = (
@@ -3697,23 +3668,16 @@ def yudao_convention_tools(client, goal_data):
     if mode == "skills_only":
         return ()
     port = YudaoConventionWritePort(client, goal_data)
-    include = (
-        frozenset({"toggle_record_status", "assign_record_relations"})
-        if mode == "skills_plus_light"
-        else None
-    )
     return compiled_write_tool_definitions(
         port,
         scope="yudao.write",
         entity_example="crm/receivable、hrm/employee、promotion/coupon-template、erp/purchase-order、fms/voucher、product/spu",
-        include_tools=include,
     )
 
 
 __all__ = [
     "COMPILED_WRITES_MODES",
     "YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY",
-    "YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY",
     "YUDAO_WRITE_ROUTE_CAPABILITY",
     "YudaoConventionWritePort",
     "build_yudao_write_directory",

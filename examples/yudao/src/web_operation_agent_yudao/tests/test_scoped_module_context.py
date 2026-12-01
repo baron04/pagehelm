@@ -46,7 +46,6 @@ from web_operation_agent_yudao.host.application import YudaoApplication
 from web_operation_agent_yudao.rules.skill_packages import packaged_skills
 from web_operation_agent_yudao.writes.convention_writes import (
     YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY,
-    YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY,
     YUDAO_WRITE_ROUTE_CAPABILITY,
     YudaoConventionWritePort,
     build_yudao_write_directory,
@@ -612,59 +611,20 @@ class ScopedModuleContextTests(unittest.TestCase):
                 enum_tokens_fn=port.enum_provenance_tokens,
             )
 
-    def test_skills_plus_light_mode_registers_only_status_and_relations(self):
-        docs = _sample_openapi()
-        docs["paths"]["/admin-api/wms/warehouse/update-status"] = {
-            "put": {
-                "tags": ["管理后台 - WMS 仓库"],
-                "summary": "更新仓库状态",
-                "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["id", "status"], "properties": {"id": {"type": "integer"}, "status": {"type": "integer"}}}}}},
-                "responses": {"200": {"content": {"*/*": {"schema": {"type": "object"}}}}},
-            }
-        }
-        client = _StubClient()
-        cap_default = WriteRouteCapability(compiled_api_writes=True)
-        self.assertTrue(cap_default.has_compiled_create_update)
-        self.assertFalse(YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY.has_compiled_create_update)
-
+    def test_retired_skills_plus_light_mode_is_rejected(self):
         with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "skills_plus_light"}):
-            self.assertEqual(get_compiled_writes_mode(), "skills_plus_light")
-            self.assertEqual(get_yudao_write_route_capability(), YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY)
-            conv_tools = yudao_convention_tools(client, YudaoGoalData(client, docs))
-            self.assertEqual([t.name for t in conv_tools], ["toggle_record_status", "assign_record_relations"])
-
-            wdir = build_yudao_write_directory(docs=docs)
-            kinds = {e["kind"] for e in wdir}
-            self.assertNotIn("compiled_create", kinds)
-            self.assertNotIn("compiled_update", kinds)
-            self.assertNotIn("compiled_aggregate_update", kinds)
-
-            app = YudaoApplication(
-                "http://localhost:40001",
-                None,
-                docs,
-                client=client,
-                native_tabs=True,
-                native_navigation=True,
-                page_write_guard="/woa/page-guard.js",
-                native_writes=True,
-            )
-            op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 58)  # 56 curated Skill ops + toggle_record_status + assign_record_relations
-            self.assertNotIn("create_record", op_names)
-            self.assertNotIn("update_record", op_names)
-            self.assertIn("toggle_record_status", op_names)
-            self.assertIn("assign_record_relations", op_names)
-
-            rules = structured_write_routing_rules(YUDAO_SKILLS_PLUS_LIGHT_WRITE_ROUTE_CAPABILITY, ops_available=True)
-            self.assertIn("toggle_record_status", rules)
-            self.assertNotIn("create_record", rules)
-            self.assertIn("统一打开目标业务页面的原生表单", rules)
-
-            for pack in YUDAO_DOMAIN_PACKS:
-                rendered = format_domain_contract(pack, writes_enabled=True, docs=docs)
-                self.assertNotIn("create_record(", rendered)
-                self.assertNotIn("update_record(", rendered)
+            with self.assertRaises(ValueError):
+                get_compiled_writes_mode()
+        light_cap = WriteRouteCapability(
+            compiled_api_writes=True,
+            compiled_create_update_writes=False,
+            inline_row_status_submit=True,
+            page_form_mode="prefill_handoff",
+        )
+        self.assertFalse(light_cap.has_compiled_create_update)
+        rules = structured_write_routing_rules(light_cap, ops_available=True)
+        self.assertIn("toggle_record_status", rules)
+        self.assertNotIn("create_record", rules)
 
     def test_p56_r3_suggest_non_destructive_subsumption_and_page_filtering(self):
         from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
