@@ -696,22 +696,26 @@ class ProviderTransportTLS(_ProviderCase):
                  "-subj", "/CN=woa-test-ca",
                  "-addext", "basicConstraints=critical,CA:TRUE",
                  "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                 "-addext", "subjectKeyIdentifier=hash",
                  "-keyout", "ca.key", "-out", "ca.pem")
             mint("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
                  "-subj", "/CN=woa-other-ca",
                  "-addext", "basicConstraints=critical,CA:TRUE",
                  "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                 "-addext", "subjectKeyIdentifier=hash",
                  "-keyout", "other.key", "-out", "other.pem")
             mint("req", "-new", "-newkey", "rsa:2048", "-nodes",
                  "-subj", "/CN=127.0.0.1", "-keyout", "server.key", "-out", "server.csr")
             (directory / "san.cnf").write_text(
-                "subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\n")
+                "subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\n"
+                "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n")
             mint("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
                  "-CAcreateserial", "-days", "2", "-extfile", "san.cnf", "-out", "server.pem")
             mint("req", "-new", "-newkey", "rsa:2048", "-nodes",
                  "-subj", "/CN=127.0.0.2", "-keyout", "wrong.key", "-out", "wrong.csr")
             (directory / "wrong.cnf").write_text(
-                "subjectAltName=IP:127.0.0.2\nbasicConstraints=critical,CA:FALSE\n")
+                "subjectAltName=IP:127.0.0.2\nbasicConstraints=critical,CA:FALSE\n"
+                "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n")
             mint("x509", "-req", "-in", "wrong.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
                  "-CAcreateserial", "-days", "2", "-extfile", "wrong.cnf", "-out", "wrong.pem")
         except subprocess.CalledProcessError as exc:
