@@ -335,10 +335,10 @@
 }
 
 .woa-approval__inner {
-  padding: 15px 16px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 13px;
 }
 
 /* 1. Single Action Headline (merged icon + concrete effect + optional urgent countdown) */
@@ -356,10 +356,7 @@
 .woa-approval h2 > svg {
   flex: none;
   margin-top: 2px;
-  color: var(--woa-warning);
-}
-.woa-approval[data-kind="operate"] h2 > svg {
-  color: var(--woa-accent);
+  color: color-mix(in srgb, var(--woa-ink) 80%, transparent);
 }
 .woa-approval__effect-text {
   flex: 1;
@@ -776,7 +773,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 2px;
 }
 .woa-approval__actions[data-split="true"] .woa-approval__spacer {
   display: block;
