@@ -67,9 +67,11 @@ class SelectionTests(unittest.TestCase):
     def test_core_ci_runs_whole_core_once_without_comparison_tools(self):
         names, plan = self.names(['src/web_operation_agent/modeling/client.py'])
         command = next(c['argv'] for c in plan['checks'] if c['name'] == 'core regression')
+        self.assertIn('Contacts contracts', names)
+        self.assertNotIn('Contacts Chromium', names)
         self.assertNotIn('--group', command)
         self.assertNotIn('runtime Chromium', names)
-        self.assertFalse(any('apparatus' in n or 'Contacts' in n for n in names))
+        self.assertFalse(any('apparatus' in n for n in names))
         self.assertEqual(sum(c['name'] == 'core regression' for c in plan['checks']), 1)
 
     def test_session_boundary_selects_runtime_browser(self):

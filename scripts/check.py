@@ -228,7 +228,7 @@ def make_plan(paths: list[str], profile: str = 'dev', reason: str = 'explicit pa
         add('Storybook build', ['npm', 'run', 'build-storybook'], cwd='frontend', needs_frontend=True)
     if docs_site:
         add('documentation site', ['npm', 'run', 'check:site'], cwd='frontend/docs', needs_docs_site=True)
-    if contacts:
+    if contacts or (profile == 'ci' and bool(production)):
         add('Contacts contracts', ['@python', RUNNER, '--start-dir', 'testapps/contacts/tests',
                                   '--top-level', '.', '--without-browser'], needs_python_packages=True)
     if yudao:
