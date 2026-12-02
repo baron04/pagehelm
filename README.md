@@ -47,7 +47,7 @@ These examples come from the bundled Yudao admin demo (its UI is in Chinese; the
 
 - **Safe and controllable:** Always scoped to the signed-in user's permissions. Forms are prefilled without auto-submitting, writes are limited to operations declared by the integration and require human confirmation first, every action is audited, and a read-only kill-switch is one variable away.
 - **Fast queries without pagination limits:** Lookups and aggregations go straight to backend APIs rather than paging through the UI screen by screen—faster to return and free from front-end page-size caps.
-- **Decoupled core, progressive adoption:** Reuses your app's existing authentication, data permissions, and validation rules with no changes to your business backend. You can start with read-only queries and page navigation, then layer on domain guides, form prefill, and verified writes as you go.
+- **Decoupled core, progressive adoption:** Connects through a separate server-side adapter and a single front-end script, reusing your app's existing authentication, data permissions, and APIs. You can start with read-only queries and page navigation, then layer on domain guides, form prefill, and verified writes as you go.
 
 ## How It Compares
 
