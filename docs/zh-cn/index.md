@@ -29,7 +29,7 @@ hero:
 | --- | --- |
 | `src/web_operation_agent/` | 应用无关的服务端核心：执行循环、`TurnTables` SQL、`WritePipeline` / `CompiledWrites`、网关、协议 Schema 与 SQLite 存储 |
 | `frontend/` | 浏览器 Runtime（`assistant.js`）、Shadow DOM 面板、`PageController` 与 `element-plus/` 公共适配层 |
-| `examples/yudao/` | 完整参考示例适配器，附带可移植本地 Compose 启动器（`./local`）与发布脚本（`./deploy`） |
+| `examples/yudao/` | 完整参考示例适配器，附带可移植本地 Compose 启动器（`./local`） |
 | `testapps/contacts/` | 独立的合成联系人测试应用与声明式接入参考，用于交叉验证核心协议与浏览器集成 |
 | `evals/` | 应用无关的题集校验/查看器（`evals/question_sets/`）、通用测评底座（`evals/harness/`）与参考验证套件 |
 | `docs/`、`frontend/docs/` | 中英双语文档源与 Astro Starlight 文档站 |

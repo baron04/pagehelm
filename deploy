@@ -1,6 +1,0 @@
-#!/bin/sh
-# Routine deployment from this checkout; configuration is read by the Python entry point.
-set -eu
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-. "$ROOT/scripts/python.sh"
-exec "$PYTHON" "$ROOT/examples/yudao/deploy/cloud/command.py" "$@"

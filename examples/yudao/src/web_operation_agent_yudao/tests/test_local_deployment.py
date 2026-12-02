@@ -464,13 +464,13 @@ class LauncherTests(unittest.TestCase):
             (fake / ".env").write_text("SYNTHETIC_SECRET=never-a-real-key")
             self.assertEqual(changed, cfg.source_digest())
 
-    def test_local_compose_disables_synthetic_mysql_durability_without_touching_cloud(self):
+    def test_local_compose_disables_synthetic_mysql_durability_without_touching_base(self):
         deploy_dir = DIRECTORY.parent
         local_text = (DIRECTORY / "compose.yaml").read_text(encoding="utf-8")
-        cloud_text = (deploy_dir / "compose.cloud.yaml").read_text(encoding="utf-8")
+        base_text = (deploy_dir / "compose.yaml").read_text(encoding="utf-8")
         for flag in ("--innodb-flush-log-at-trx-commit=0", "--skip-log-bin", "--sync-binlog=0", "--innodb-doublewrite=0"):
             self.assertIn(flag, local_text)
-        self.assertNotIn("innodb-doublewrite", cloud_text)
+        self.assertNotIn("innodb-doublewrite", base_text)
 
     def test_agent_startup_waits_for_extended_ready_timeout_before_stopping(self):
         self.assertGreaterEqual(command.AGENT_READY_TIMEOUT_S, 180)

@@ -107,7 +107,7 @@ Scripts in `examples/yudao/deploy/` populate and verify demo datasets when run e
 - `demo_data.py`, `seed_scale.py`: Seed multi-module demo records, paginated list scale data, and the read-only `demoexplorer` account.
 - `verify_demo_data.py`, `verify_demo_browser.py`: Verify stock balances, accounting totals, and browser pagination rendering.
 
-For online rollout (`./deploy`), SQLite backups, and `INDETERMINATE` reconciliation, see [Deployment & Operations](../security/operations-and-observability.md).
+For production packaging contracts, health probes, SQLite backups, and `INDETERMINATE` reconciliation, see [Deployment & Operations](../security/operations-and-observability.md).
 
 ## 5. Development Checks
 

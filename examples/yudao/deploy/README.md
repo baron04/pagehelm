@@ -5,7 +5,7 @@ Use the operation guide for the target environment:
 | Target | Entry point from the repository root | Operation guide |
 | --- | --- | --- |
 | Local environment slots (`1..N`) | `./local [--env N] [--port P]` | [Local environment guide](../../../docs/integration/quickstart.md#3-start-the-local-reference-environment-local) |
-| Online demo | `./deploy` | [Online deployment guide](../../../docs/security/operations-and-observability.md#1-online-deployment-deploy) |
+| Production integration contract | Standard Python wheel + same-origin proxy | [Deployment & Operations](../../../docs/security/operations-and-observability.md) |
 
 This reference covers shared application builds and integration details. The [cache build](#build-cache-artifacts) and [PageController preparation](#prepare-pagecontroller-assets) supply both entry points. The [legacy standalone stack](#standalone-stack-legacy) is separate from the current local environment slots. Nothing here is imported by the Python package.
 
@@ -50,11 +50,11 @@ The client's character set is not optional: without it the subjects are stored d
 
 The CMS and EAM top-level menus have no module in the open-source repositories. `harden.sql` disables these four areas' top-level menus (IoT, report, CMS, EAM), so a person is not shown pages nothing serves.
 
-Loaded with every other module, AI included, the server holds about 1.9 GB; `compose.cloud.yaml` gives it a 1.28 GB heap and a 512 MB metaspace.
+Loaded with every other module, AI included, the server holds about 1.9 GB (typically configured with a 1.28 GB heap and 512 MB metaspace).
 
 ## Upgrading a release
 
-A seeded database is upgraded in place, not rebuilt. `upgrade.py` compares the old and new checkouts and business schemas and writes the SQL: new tables, added columns, and the upstream's reference rows (menus, dictionaries, settings, jobs, built-in role grants) brought to the new release. `cloud/upgrade-db.sh` dumps the public host's database to `/opt/yudao/backups/` before applying it, and re-applies `harden.sql`'s menu statements. Rehearse on a copy of the database and call every admin list endpoint before upgrading a host.
+A seeded database is upgraded in place, not rebuilt. `upgrade.py` compares the old and new checkouts and business schemas and writes the SQL: new tables, added columns, and the upstream's reference rows (menus, dictionaries, settings, jobs, built-in role grants) brought to the new release. Always back up the database before applying it, re-apply `harden.sql`'s menu statements, rehearse on a copy, and call every admin list endpoint before upgrading a host.
 
 ## Build and run
 
@@ -142,7 +142,7 @@ succeeds and the gzip stream verifies non-empty. Restore requires stopped `serve
 complete gzip before importing, clears `system_oauth2_access_token` and
 `system_oauth2_refresh_token` in MySQL, flushes Yudao's Redis auth/permission cache
 (`FLUSHDB`), and never restarts an application. This is a local operator tool, not part
-of the automatic `./local` or `./deploy` flows.
+of the automatic `./local` flow.
 
 ## Known application behaviour
 
@@ -185,24 +185,14 @@ must still prove the requested page state, including whether an overlay blocks i
 - springdoc names schemas by simple class name, so same-named nested classes overwrite each other: the published line-item schema of ERP orders is a MES class. Line-item shapes must come from the source.
 - ERP purchase receipts and sale shipments fail with a server error unless `otherPrice` is sent; the UI always sends 0.
 
-## Public deployment
+## Production integration notes
 
-**Routine release: run `./deploy` from the repository root.** No arguments or cache environment variable are required. Initial configuration, checks, version verification and recovery are covered by the [deployment guide](../../../docs/integration/quickstart.md#4-production-deployment--durable-operations-deploy). `./deploy check` is read-only; `./deploy status` shows the live release.
+Deploy PageHelm using your organization's existing CI/CD, container runtime, or reverse proxy; see [Deployment & Operations](../../../docs/security/operations-and-observability.md) for the standard packaging, `/healthz` + `/readyz` probes, graceful `SIGTERM` drain, SQLite WAL backup, and same-origin proxy contract.
 
-`compose.cloud.yaml` adapts the stack to a public host behind its own nginx (MySQL and the server bound to the host only, pinned image digests, `YUDAO_JAVA_OPTS` for the host's memory). `cloud/provision.sh <ssh-target> <domain>` prepares an Ubuntu 24.04 host with Docker once, and again whenever its configuration changes: nginx and certbot (the site's certificate, renewed by certbot's timer), the firewall (22, 80, 443), SSH by key only, `/opt/yudao` and a database password kept on the host. The assistant on the public site: `cloud/yudao-loader.js`, injected by nginx into every page, starts the runtime once someone is signed in and adds their yudao access token (kept by yudao in localStorage, not a cookie) to the runtime's one bootstrap request. `web_operation_agent_yudao.host.native_server` asks yudao whose token it is and opens or renews that person's session, reading yudao with the same token, so the assistant sees what the person may see; the token stays in memory and is neither written nor logged. The site defaults to a read-only window and HTTP method fence with writes off. Set `WOA_NATIVE_WRITES=true` in the host's `agent.env` (or use `--native-writes`) to enable reviewed typed writes, edit prefill and approved native submission together; every exact effect still requires a fresh approval. Native contracts and handoff limits are described in [Security & Verified Writes](../../../docs/security/verified-writes.md). A person has one session whichever pages they have open: one conversation any of those pages may ask in, each turn running on the page that asked it. Its history and the conversation the model reads are kept in the host's state volume, so a session that lapsed (its sign-in ran out while unused, or the host restarted) comes back as it was on the next question. When yudao refuses the bootstrap because the access token has expired, the loader renews it with yudao's own refresh-token call, writes the new token back where yudao keeps it and asks once more; only a refresh yudao refuses means signing in again. nginx publishes the core's gateway at `/woa-agent/` and the bootstrap at `/woa-agent-boot/bootstrap` on the site's origin; a same-origin GET has no Origin header, so nginx gives such requests the site's own. The host runs as the compose service `agent`, built on the server from the wheels `deploy.sh` brings, once the owner has put the model provider's settings (`AGENT_OPENAI_BASE_URL`, `AGENT_OPENAI_API_KEY`, `AGENT_OPENAI_MODEL`, `AGENT_PROVIDER`) in `/opt/yudao/agent.env` on the host; model calls are metered into the host's own spend ledger in the `agent-state` volume. Each signed-in person may spend ¥5 a day on the model (Beijing time, all their tabs together; `--daily-allowance-cny`); past it the assistant says so and makes no further calls until the next day, and a call already in flight can take them past the line by what it costs. The tally is rebuilt from the ledger when the host restarts. The host holds at most 300 sessions, one per person (`--max-sessions`); an idle session is about a megabyte. Each turn's record -- the messages of every model request, the tools it offered and the reply, with the person's words, start route, actor digests, terminal reason, duration and answer -- is written beside the session's audit as `runs/<session>/turns/<number>.json` in the state volume, mode 0600, and kept 14 days (`--turn-trace-days`, 0 writes none; expired records are deleted at start and at most hourly after). Unlike the audit it holds the application data the model was shown. Only requests the provider accepted are kept, so only what passed the egress check; a record that still carries a credential form keeps only its outcome.
-
-The public site's UI is built for the site with the captcha, default login and documentation banners disabled, into `dist-cloud`; see the guide for a build without a private `.env.cloud`. The root entry builds the assistant frontend and wheels, verifies their Runtime bytes, then invokes `cloud/deploy.sh <ssh-target>`. It uploads the prebuilt server, admin UI and pinned PageController to a new release directory. The assistant image is built before switching `current`; activation failures restore the previous release. Backend, assistant readiness, bootstrap and the internal and public Runtime hashes must pass within about eight minutes. The current and previous release plus one other release are retained; the database volume is left alone. The low-level script's separate `--restore <snapshot> --credentials <file>` mode replaces the database and gives every account a new password; the root entry never invokes it.
-
-- images pinned by digest, since the host pulls through third-party mirrors;
-- a 512 MB heap (the process settles near 0.9 GB), a 96 MB InnoDB buffer pool, and no performance schema; the host needs swap;
-- no mock login, a random SMS code range, no Spring Boot Admin client;
-- the server listens on `127.0.0.1:48080` only, and the host's nginx serves the UI and the PageController and proxies `admin-api`, `app-api` and the websocket (`cloud/nginx.site.conf`), holding the site's certificate. API docs, Swagger, actuator and Druid stay unreachable from outside.
-
-Build the UI with the public origin and without the upstream login defaults (a `--mode` file whose `VITE_BASE_URL` is the public URL and whose `VITE_APP_DEFAULT_LOGIN_*` values are empty). Upstream still hard-codes `admin123` in the social-login page; it stops mattering once `admin` has a new password.
-
-After restoring a snapshot, and before publishing the site, run `harden.py` through an SSH tunnel and apply `harden.sql`. They give `admin` and the seeded users new random passwords, disable every other admin account (the upstream demo accounts have published passwords), disable the demo tenants, and revoke existing logins. The passwords go only to the file named by `--out`. A host whose database is created or restored the same way also needs `subject-chart.sql` applied once (the command above, over the tunnel), or its accounting module cannot initialize an account set — `deploy.sh` leaves the database volume alone, so this is a step of its own and not part of a release switch.
-
-The server takes about four minutes to start on two vCPUs.
+For Yudao integrations specifically:
+- `cloud/yudao-loader.js` starts the runtime once a user is signed in and attaches their Yudao access token (from `localStorage`) to the single `/woa-agent-boot/bootstrap` request; `web_operation_agent_yudao.host.native_server` validates the token against Yudao and binds the session strictly to that actor.
+- `cloud/native-policy/` holds the reviewed read-only method fence (`fence.json`), page handlers (`pages.json`), money review policy (`verified-money.json`), and filter semantics (`filters.json`).
+- When hosting a synthetic Yudao instance publicly, disable mock login and default demo passwords, keep API docs/Swagger/actuator unreachable from outside, run `harden.py` + `harden.sql` after snapshot restore, and apply `subject-chart.sql` once so the accounting module can initialize an account set.
 
 ## Goal data adapter
 
@@ -476,11 +466,9 @@ outside the source boundary refuse this explicit configuration. History queries 
 the source allowlist, and a diff target must belong to the selected repository.
 
 Route **all browser admin API traffic** and `/woa/page-guard/` through that proxy before
-starting the host with the option. The optional nginx locations are in
-[`cloud/nginx.native-guard.locations.conf`](cloud/nginx.native-guard.locations.conf);
-include them inside the HTTPS server and publish the container's proxy port on loopback.
-Also include `cloud/nginx.native-facts.filter.conf` inside the existing `location /`,
-alongside its loader filter. That location overrides server-level substitution filters.
+starting the host with the option, exposing the proxy port on loopback and injecting the
+early page-facts module alongside `cloud/yudao-loader.js` inside your reverse proxy's
+root location.
 
 Normal detail/editor loading is reported as pending, including on an unchanged URL. Failed reads, conflicting record identities and visible error messages remain blocking; loading does not grant a verified record route. The Runtime waits for readiness before checking the editor instance and entering values.
 
@@ -530,7 +518,7 @@ field entry and submit remain disabled until their separate form qualification.
 - `conventions/reference.json` holds what the reference organisation means by some words, as the owner reviewed them (客户 is the CRM customer, 产品 the ERP product unless the person is on a CRM product page, 成交 an approved contract, 新签 a contract dated by its 下单日期, 订单 every ERP sales order, 回款 money received, 公告 a 通知公告 record of type 公告, an approval process one of the person's own, 我能看的 every record the account may read). `YudaoApplication` loads it unless given another file or none; `--no-conventions` runs without it.
 - `YudaoSource` optionally compiles the deployment's rules from the bound release's server and admin UI (`--source-root` holding `server/` and `ui/`, `--source-release` naming the release): when a button shows (its `v-if` and `v-hasPermi`), when a form field cannot be changed (its input's `:disabled` condition on the record or on how the form was opened; conditions on the page's own state are left out), and what the operation a button calls refuses (the service method's `throw exception(...)` under its `if`, with the module's error message), both tied to the operation's URL and cited as `path:lines@release sha256:...`. The rules are shown to the model only for a question about how the application behaves; a question about data is read with the same index as without them.
 
-`YudaoApplication` composes generic read tools under `yudao.read` (`native_writes=False` in direct Python composition unless opted in). On the hosted CLI and Docker deployments (`./local` and `compose.cloud.yaml`), form prefill and reviewed writes (curated domain Skills plus `clean_flat` flat convention writes, configurable via `WOA_COMPILED_WRITES_MODE`) are enabled by default unless `--read-only` or `WOA_READ_ONLY=true` is set, with a persistent mutation journal, fresh visible approval and same-actor readback. It does not enable unapproved browser submission. The identity port refuses
+`YudaoApplication` composes generic read tools under `yudao.read` (`native_writes=False` in direct Python composition unless opted in). On the hosted CLI and Docker deployments (`./local`), form prefill and reviewed writes (curated domain Skills plus `clean_flat` flat convention writes, configurable via `WOA_COMPILED_WRITES_MODE`) are enabled by default unless `--read-only` or `WOA_READ_ONLY=true` is set, with a persistent mutation journal, fresh visible approval and same-actor readback. It does not enable unapproved browser submission. The identity port refuses
 unless the browser token and the server reader
 identify the same user and tenant. Credential renewal invalidates data caches and metadata
 bindings; expired or denied reads preserve authentication/permission errors. The shared

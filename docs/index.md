@@ -29,7 +29,7 @@ hero:
 | --- | --- |
 | `src/web_operation_agent/` | Application-neutral server core: turn loop, `TurnTables` SQL, `WritePipeline` / `CompiledWrites`, gateway, schemas, and SQLite stores |
 | `frontend/` | Browser Runtime (`assistant.js`), Shadow DOM panel, `PageController`, and shared `element-plus/` helpers |
-| `examples/yudao/` | Full-stack reference adapter with portable local Compose launcher (`./local`) and release CLI (`./deploy`) |
+| `examples/yudao/` | Full-stack reference adapter with portable local Compose launcher (`./local`) |
 | `testapps/contacts/` | Independent synthetic Contacts application and declarative onboarding reference verifying core contracts |
 | `evals/` | Application-neutral question-set validator/viewer (`evals/question_sets/`), portable evaluation harness (`evals/harness/`), and reference verification suites |
 | `docs/`, `frontend/docs/` | Bilingual Markdown documentation corpus and Astro Starlight docs site |

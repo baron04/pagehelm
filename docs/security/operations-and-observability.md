@@ -1,20 +1,18 @@
 ---
 title: Deployment & Operations
-description: Online rollout with ./deploy, graceful shutdown probes, SQLite WAL backup and isolated restore, INDETERMINATE reconciliation, spend caps, OTLP telemetry, and troubleshooting.
+description: Packaging and runtime deployment contract, graceful shutdown probes, SQLite WAL backup and isolated restore, INDETERMINATE reconciliation, spend caps, OTLP telemetry, and troubleshooting.
 ---
 
-This page covers online deployment and runtime operations: rollout scripts, health probes and graceful drain, SQLite consistent backups and restores, `INDETERMINATE` write reconciliation, three-tier spend limits, content-free telemetry, and troubleshooting.
+This page covers how PageHelm packages for production and operates at runtime: deployment contract (bring your own CI/CD, container platform, or reverse proxy), health probes and graceful drain, SQLite consistent backups and restores, `INDETERMINATE` write reconciliation, three-tier spend limits, content-free telemetry, and troubleshooting.
 
-## 1. Online Deployment (`./deploy`)
+## 1. Packaging & Deployment Contract
 
-Hosted deployments inherit the same explicit write policy as local environments: form prefill and adapter-reviewed write operations (with visible single-use confirmation cards and same-actor readback) are enabled unless `WOA_READ_ONLY=true` is set in `/opt/yudao/agent.env`. Static assets and proxy paths keep read-only HTTP method guards, and user-facing source lookup stays disabled:
+PageHelm does not prescribe a vendor-specific deployment tool or SSH push script—deploy it through your organization's existing CI/CD pipeline, container platform (Kubernetes, ECS, Cloud Run, Docker), or Python application server:
 
-```bash
-cp deploy.example.toml deploy.local.toml   # Set ssh_target and public_origin (git-ignored)
-./deploy check                             # Read-only check of local build and remote prerequisites
-./deploy                                   # Build frontend & wheel, upload release, check health, switch current
-./deploy status                            # Inspect remote release.json and verify live assistant.js digest
-```
+- **Standard artifact:** Build the frontend runtime bundle and immutable Python wheel (`scripts/build_panel.py --install`, `scripts/build_runtime.py --skip-build`, `bash scripts/check_wheels.sh`). The wheel bundles `assistant.js` and `trace_replay.html` directly inside `web_operation_agent.web_runtime`.
+- **Same-origin reverse proxy:** Mount `/woa-agent/*` and `/woa-agent-boot/bootstrap` under the host application's own origin so the browser session stays same-origin and never forwards raw credentials across domains.
+- **Persistent state volume:** Mount a single-writer local volume for the SQLite WAL state directory (sessions, mutation journal, spend ledger, audit log). With SQLite WAL, run a single active writer per state volume (e.g., `replicas: 1` with `Recreate` rollout strategy in Kubernetes).
+- **Write & rollout switches:** Form prefill and adapter-reviewed writes (requiring visible single-use confirmation cards and same-actor readback) are enabled by default; control rollout safely via environment variables (`WOA_READ_ONLY=true`, `WOA_WRITE_ACTORS`, `WOA_WRITE_LIMIT_PER_HOUR`, `WOA_DAILY_ALLOWANCE_CNY`) injected from your secret manager. Keep user-facing source lookup disabled in production.
 
 ## 2. Graceful Shutdown and Health Probes (`/healthz` & `/readyz`)
 

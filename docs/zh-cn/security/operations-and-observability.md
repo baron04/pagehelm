@@ -1,20 +1,18 @@
 ---
 title: 部署、运维与排障
-description: 线上发布 ./deploy、优雅停机与探针、SQLite WAL 一致性备份与恢复、INDETERMINATE 人工对账、三层预算控制、OTLP 遥测与排障。
+description: 打包与运行时部署契约、优雅停机与探针、SQLite WAL 一致性备份与恢复、INDETERMINATE 人工对账、三层预算控制、OTLP 遥测与排障。
 ---
 
-本页覆盖 PageHelm 的线上部署与日常运维：发布脚本、健康探针与停机排空、SQLite 一致性备份与隔离恢复、未知状态写入（`INDETERMINATE`）对账、三层费用上限、无内容泄露遥测及常见故障处理。
+本页覆盖 PageHelm 的生产打包契约与日常运维：交付形态与反代要求（由接入方按自身 CI/CD 或云平台部署）、健康探针与停机排空、SQLite 一致性备份与隔离恢复、未知状态写入（`INDETERMINATE`）对账、三层费用上限、无内容泄露遥测及常见故障处理。
 
-## 一、线上发布（`./deploy`）
+## 一、打包交付与部署契约
 
-云端环境与本地沿用同一写入策略：表单预填与适配器经审定的写操作（写前须人工在可见审批卡确认并同账号回读）默认可用；如需纯只读展示站点，在 `/opt/yudao/agent.env` 中设置 `WOA_READ_ONLY=true` 即可一键熔断。静态资源与代理层保持只读 HTTP 方法围栏，用户态源码检索默认关闭：
+PageHelm 不绑定特定云厂商或单机发布脚本，由接入方直接融入企业现有的 CI/CD、容器编排（Kubernetes / ECS / Cloud Run / Docker）或 Python 服务发布体系：
 
-```bash
-cp deploy.example.toml deploy.local.toml   # 填写 ssh_target 与 public_origin（已忽略）
-./deploy check                             # 只读检查本机产物与远程主机前置条件
-./deploy                                   # 构建前端与 wheel、上传发布、健康检查并切换 current
-./deploy status                            # 查看远程 release.json 并比对线上 assistant.js 摘要
-```
+- **标准不可变制品：** 通过 `scripts/build_panel.py --install`、`scripts/build_runtime.py --skip-build` 与 `bash scripts/check_wheels.sh` 构建并验证 Python wheel；`assistant.js` 与 `trace_replay.html` 已内置于 `web_operation_agent.web_runtime` 包内，无需额外前端静态分发链。
+- **同源反向代理：** 在网关或反代层将 `/woa-agent/*` 与 `/woa-agent-boot/bootstrap` 挂载到宿主应用同源路径下，保持会话同源且不跨域传递业务凭据。
+- **单写者状态卷：** 为 SQLite WAL 状态目录（会话、写事务日志、费用账本、审计日志）挂载持久化卷；在容器编排中保持单活跃写入实例（例如 Kubernetes 下 `replicas: 1` 配合 `Recreate` 发布策略），避免多实例并发写锁冲突。
+- **环境配置与灰度控制：** 表单预填与适配器经审定写操作（须经可见单次审批卡确认并同账号回读）默认启用；生产密钥与开关一律通过平台 Secret / 环境变量注入（`WOA_READ_ONLY=true` 一键只读熔断、`WOA_WRITE_ACTORS` 灰度白名单、`WOA_WRITE_LIMIT_PER_HOUR` 写频控、`WOA_DAILY_ALLOWANCE_CNY` 日预算），用户态源码检索默认关闭。
 
 ## 二、优雅停机与健康探针（`/healthz` & `/readyz`）
 

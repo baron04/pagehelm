@@ -107,7 +107,7 @@ AGENT_MODEL_SELF_HOSTED=true
 - `demo_data.py`、`seed_scale.py`：补充多模块演示数据、长列表分页数据及只读探索账号 `demoexplorer`。
 - `verify_demo_data.py`、`verify_demo_browser.py`：核对库存、账目平衡与浏览器分页展示。
 
-线上环境发布、SQLite 备份恢复与未知写入对账见 [部署、运维与排障](../security/operations-and-observability.md)。
+生产打包契约、健康探针、SQLite 备份恢复与未知写入对账见 [部署、运维与排障](../security/operations-and-observability.md)。
 
 ## 五、开发检查
 

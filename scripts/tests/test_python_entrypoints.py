@@ -10,8 +10,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ENTRYPOINTS = ('local', 'deploy', 'scripts/check_wheels.sh', 'scripts/qualify.sh',
-               'examples/yudao/deploy/cloud/deploy.sh')
+ENTRYPOINTS = ('local', 'scripts/check_wheels.sh', 'scripts/qualify.sh')
 
 
 class PythonEntrypointTests(unittest.TestCase):
@@ -77,19 +76,17 @@ class PythonEntrypointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('缺少 .venv', result.stderr)
 
-    def test_local_and_deploy_run_current_venv_and_preserve_arguments(self):
+    def test_local_runs_current_venv_and_preserves_arguments(self):
         venv = self.venv(sys.executable)
-        for name, target in (('local', 'local'), ('deploy', 'cloud')):
-            command = self.root / f'examples/yudao/deploy/{target}/command.py'
-            command.parent.mkdir(parents=True, exist_ok=True)
-            command.write_text('import json, os, sys\nprint(json.dumps('
-                               '{"version": list(sys.version_info[:2]), '
-                               '"python": os.environ["PYTHON"], "args": sys.argv[1:]}))\n')
-            with self.subTest(entrypoint=name):
-                result = self.run_entrypoint(name, 'check')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout),
-                                 {'version': [3, 13], 'python': str(venv), 'args': ['check']})
+        command = self.root / 'examples/yudao/deploy/local/command.py'
+        command.parent.mkdir(parents=True, exist_ok=True)
+        command.write_text('import json, os, sys\nprint(json.dumps('
+                           '{"version": list(sys.version_info[:2]), '
+                           '"python": os.environ["PYTHON"], "args": sys.argv[1:]}))\n')
+        result = self.run_entrypoint('local', 'check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {'version': [3, 13], 'python': str(venv), 'args': ['check']})
 
     def test_explicit_supported_python_overrides_wrong_venv(self):
         self.venv(self.interpreter(14))
@@ -131,43 +128,6 @@ class PythonEntrypointTests(unittest.TestCase):
                 self.assertIn('Python 3.13', result.stderr)
                 self.assertNotIn('SyntaxError', result.stderr)
                 self.assertEqual(result.stdout, '')
-
-    def test_cloud_builds_and_manifest_share_selected_python(self):
-        venv = self.venv(sys.executable)
-        cache = self.root / '.q0-cache/yudao'
-        for name in ('server/yudao-server/target/yudao-server.jar', 'ui/dist-cloud/index.html',
-                     'woa/page-controller.js', 'business-schema.sql',
-                     'server/sql/mysql/ruoyi-vue-pro.sql', 'server/sql/mysql/quartz.sql'):
-            path = cache / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-        for name in ('frontend/dist/integrations/yudao/page-facts.js',
-                     'frontend/dist/integrations/yudao/yudao-page-controller.js',
-                     'frontend/dist/integrations/yudao/form-surface.js',
-                     'src/web_operation_agent/web_runtime/assistant.js',
-                     'src/web_operation_agent/web_runtime/trace_replay.html'):
-            path = self.root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-        self.executable(self.bin / 'uv', 'import json, os, sys\n'
-                        'with open(os.environ["BUILD_LOG"], "a") as output:\n'
-                        '    output.write(json.dumps(sys.argv[1:]) + "\\n")\n')
-        manifest = self.root / 'examples/yudao/deploy/cloud/manifest.py'
-        manifest.write_text('import json, os, sys\n'
-                            'with open(os.environ["MANIFEST_LOG"], "w") as output:\n'
-                            '    json.dump({"version": list(sys.version_info[:2]), '
-                            '"python": os.environ["PYTHON"]}, output)\n'
-                            'raise SystemExit(19)\n')  # Stop before any SSH or upload.
-        builds, recorded = self.root / 'builds.jsonl', self.root / 'manifest.json'
-        env = dict(self.env, PATH=str(self.bin) + os.pathsep + self.env['PATH'],
-                   BUILD_LOG=str(builds), MANIFEST_LOG=str(recorded), YUDAO_CACHE=str(cache))
-        result = self.run_entrypoint('examples/yudao/deploy/cloud/deploy.sh', 'fixture-host', env=env)
-        self.assertEqual(result.returncode, 19, result.stderr)
-        commands = [json.loads(line) for line in builds.read_text().splitlines()]
-        self.assertEqual(len(commands), 2)
-        self.assertTrue(all(command[:3] == ['build', '--python', str(venv)] for command in commands))
-        self.assertEqual(json.loads(recorded.read_text()), {'version': [3, 13], 'python': str(venv)})
-
 
 if __name__ == '__main__':
     unittest.main()
