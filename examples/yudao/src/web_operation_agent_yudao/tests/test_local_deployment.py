@@ -162,11 +162,16 @@ class LauncherTests(unittest.TestCase):
             "org.web-operation-agent.environment": str(config.number)}}
 
     def test_default_and_explicit_environment_commands(self):
-        for argv, number in (([], 1), (["--env", "2"], 2), (["restart", "--env", "2"], 2)):
+        for argv, expected in (
+            ([], cfg.Configuration(1)),
+            (["--env", "2"], cfg.Configuration(2)),
+            (["--env", "3", "--port", "41003"], cfg.Configuration(3, port_override=41003)),
+            (["restart", "--env", "2", "--resource-mode", "cgroup"], cfg.Configuration(2, resource_mode="cgroup")),
+        ):
             with self.subTest(argv=argv), patch.object(command, "check") as check, patch.object(command, "start") as start:
                 self.assertEqual(0, command.main(argv))
-                check.assert_called_once_with(cfg.Configuration(number))
-                start.assert_called_once_with(cfg.Configuration(number), restart="restart" in argv)
+                check.assert_called_once_with(expected)
+                start.assert_called_once_with(expected, restart="restart" in argv)
 
     def test_synthetic_clock_resolves_baseline_library_and_rejects_conflicts(self):
         library = self.root / "libfaketimeMT.so.1"
@@ -191,15 +196,22 @@ class LauncherTests(unittest.TestCase):
             command.main(["--synthetic-clock", "--test-clock", "2026-10-25T09:00:00+08:00", "check"])
 
     def test_environment_isolation_and_fixed_internal_ports(self):
-        a, b = cfg.Configuration(), cfg.Configuration(2)
-        self.assertEqual((40001, 40002), (a.port, b.port))
+        a, b, c = cfg.Configuration(), cfg.Configuration(2), cfg.Configuration(3, port_override=42003)
+        self.assertEqual((40001, 40002, 42003), (a.port, b.port, c.port))
+        self.assertEqual("auto", a.resource_mode)
         self.assertNotEqual(a.project, b.project)
+        self.assertEqual("woa-yudao-env3", c.project)
         self.assertNotEqual(a.state, b.state)
         self.assertEqual((48163, 48164, 48165, 48166), cfg.PORTS)
         self.assertEqual("http://localhost:40002", cfg.process_environment(b)["LOCAL_PUBLIC_ORIGIN"])
-        for number in (0, 3, True):
+        self.assertEqual("http://localhost:42003", cfg.process_environment(c)["LOCAL_PUBLIC_ORIGIN"])
+        for number in (0, -1, True):
             with self.assertRaises(cfg.LocalError):
                 cfg.Configuration(number)
+        with self.assertRaises(cfg.LocalError):
+            cfg.Configuration(1, port_override=70000)
+        with self.assertRaises(cfg.LocalError):
+            cfg.Configuration(1, resource_mode="unknown")
 
     def test_check_does_not_create_runtime_state(self):
         with patch.object(command, "check") as check:
@@ -361,27 +373,35 @@ class LauncherTests(unittest.TestCase):
         with patch.object(cfg, "compose", return_value="mysql\nredis\nserver\nweb\nagent") as compose, \
                 patch.object(command, "application_ready", return_value=True), \
                 patch.object(cfg, "ensure_resources") as resources, \
-                patch.object(command.subprocess, "run", side_effect=self._inspect(cfg.cgroup_parent(self.config))), \
+                patch.object(command.subprocess, "run", side_effect=self._inspect("")), \
                 redirect_stdout(io.StringIO()):
             command.ensure_application(self.config)
         compose.assert_called_once_with(self.config, "ps", "--services", "--status", "running", capture=True)
         resources.assert_called_once_with(self.config)
 
-    def test_healthy_services_outside_the_environment_group_are_recreated_into_it(self):
-        (self.config.state / "source.compose.json").write_text(json.dumps({"services": command.test_clock.composition(None)}))
+    def test_auto_resource_mode_skips_privileged_cgroup_and_cgroup_mode_enforces_it(self):
+        with patch.object(cfg.subprocess, "run") as run:
+            result = cfg.ensure_resources(self.config)
+        self.assertEqual({"mode": "auto", "group": None}, result)
+        run.assert_not_called()
+
+        cgroup_cfg = cfg.Configuration(1, resource_mode="cgroup")
+        cgroup_cfg.state.mkdir(parents=True, exist_ok=True)
+        (cgroup_cfg.state / "source.compose.json").write_text(json.dumps({"services": command.test_clock.composition(None)}))
         with patch.object(cfg, "compose", return_value="mysql\nredis\nserver\nweb\nagent") as compose, \
                 patch.object(command, "application_ready", return_value=True), \
                 patch.object(cfg, "ensure_resources"), \
                 patch.object(command.subprocess, "run", side_effect=self._inspect("")):
-            command.ensure_application(self.config)
+            command.ensure_application(cgroup_cfg)
         self.assertIn(("up", "-d", "--no-build", "mysql", "redis", "server", "web"),
                       [c.args[1:] for c in compose.call_args_list])
 
     def test_environment_group_is_refused_when_its_totals_differ(self):
         outputs = iter(["", "700000 100000\n2147483648\n100\n0\n"])
+        cgroup_cfg = cfg.Configuration(1, resource_mode="cgroup")
         with patch.object(cfg.subprocess, "run", side_effect=lambda *a, **k: subprocess.CompletedProcess(a, 0, next(outputs))):
             with self.assertRaises(cfg.LocalError):
-                cfg.ensure_resources(self.config)
+                cfg.ensure_resources(cgroup_cfg)
 
     def test_health_rejects_other_environment_and_legacy_schema(self):
         for data in ({"schema_version": 1, "checkout_id": cfg.checkout_id()},

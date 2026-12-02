@@ -1,8 +1,7 @@
-# Two project-isolated synthetic environments; only the assistant ingress is published.
-# Each environment shares one parent cgroup (CPU and memory totals in configuration.py).
+# Project-isolated local synthetic environments (default 1 slot; pass --env N for more).
+# Optional cgroup_parent isolation is injected via source.compose.json when --resource-mode cgroup is set.
 services:
   mysql:
-    cgroup_parent: ${LOCAL_CGROUP_PARENT}
     ports: !reset []
     command: [
       "--character-set-server=utf8mb4",
@@ -16,17 +15,13 @@ services:
       "--sync-binlog=0",
       "--innodb-doublewrite=0",
     ]
-  redis:
-    cgroup_parent: ${LOCAL_CGROUP_PARENT}
+  redis: {}
   server:
-    cgroup_parent: ${LOCAL_CGROUP_PARENT}
     environment:
       JAVA_OPTS: ${YUDAO_JAVA_OPTS:--Xms256m -Xmx1280m -XX:MaxMetaspaceSize=512m -XX:+UseSerialGC -Xss512k}
   web:
-    cgroup_parent: ${LOCAL_CGROUP_PARENT}
     ports: !reset []
   agent:
-    cgroup_parent: ${LOCAL_CGROUP_PARENT}
     build:
       context: ${LOCAL_CHECKOUT}
       dockerfile: examples/yudao/deploy/local/agent.Dockerfile

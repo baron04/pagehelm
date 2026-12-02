@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -23,15 +24,28 @@ class LocalError(RuntimeError):
     pass
 
 
+DEFAULT_PORT_BASE = 40000
+VALID_RESOURCE_MODES = ("auto", "cgroup")
+
+
 @dataclass(frozen=True)
 class Configuration:
     number: int = 1
     test_clock: str | None = None
     test_clock_library: str | None = None
+    port_override: int | None = None
+    resource_mode: str = "auto"
 
     def __post_init__(self):
-        if type(self.number) is not int or self.number not in (1, 2):
-            raise LocalError("环境编号只接受1或2。")
+        if type(self.number) is not int or self.number < 1:
+            raise LocalError("环境编号必须是正整数（如 1、2、3）。")
+        if self.port_override is not None and (
+            type(self.port_override) is not int or not (1 <= self.port_override <= 65535)
+        ):
+            raise LocalError("端口必须是 1 到 65535 之间的整数。")
+        if self.resource_mode not in VALID_RESOURCE_MODES:
+            raise LocalError(f"不支持的资源模式：{self.resource_mode}（仅支持 auto 或 cgroup）。")
+        _ = self.port
 
     @property
     def project(self) -> str:
@@ -39,7 +53,19 @@ class Configuration:
 
     @property
     def port(self) -> int:
-        return 40000 + self.number
+        if self.port_override is not None:
+            return self.port_override
+        raw_base = os.environ.get("WOA_LOCAL_PORT_BASE", "").strip()
+        base = DEFAULT_PORT_BASE
+        if raw_base:
+            try:
+                base = int(raw_base)
+            except ValueError as exc:
+                raise LocalError(f"WOA_LOCAL_PORT_BASE 必须是整数：{raw_base}") from exc
+        resolved = base + self.number
+        if not (1 <= resolved <= 65535):
+            raise LocalError(f"计算出的宿主机端口越界：{resolved}；请用 --port 指定有效端口。")
+        return resolved
 
     @property
     def origin(self) -> str:
@@ -51,7 +77,12 @@ class Configuration:
 
     @property
     def command(self) -> str:
-        return f"./local --env {self.number}"
+        parts = ["./local", "--env", str(self.number)]
+        if self.port_override is not None:
+            parts.extend(("--port", str(self.port_override)))
+        if self.resource_mode != "auto":
+            parts.extend(("--resource-mode", self.resource_mode))
+        return " ".join(parts)
 
 
 def dependency_digest() -> str:
@@ -110,23 +141,68 @@ def environment_resources(config: Configuration) -> dict:
             "cpu_weight": int(out[2]), "swap": out[3]}
 
 
-def ensure_resources(config: Configuration) -> dict:
-    """Create or reset this environment's parent group; never touches the other one.
+def configured_cpus() -> float:
+    raw = os.environ.get("WOA_LOCAL_CPUS", "").strip()
+    if not raw:
+        return ENVIRONMENT_CPUS
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise LocalError(f"WOA_LOCAL_CPUS 必须是正数：{raw}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise LocalError(f"WOA_LOCAL_CPUS 必须是正数：{raw}")
+    return value
 
-    The VM loses the group when Docker restarts, so every start runs this first and
-    refuses to start services if the read-back totals differ."""
+
+def configured_memory_bytes() -> int:
+    raw = os.environ.get("WOA_LOCAL_MEMORY_GIB", "").strip()
+    if not raw:
+        return ENVIRONMENT_MEMORY_BYTES
+    try:
+        gib = float(raw)
+    except ValueError as exc:
+        raise LocalError(f"WOA_LOCAL_MEMORY_GIB 必须是正数：{raw}") from exc
+    if not math.isfinite(gib) or gib <= 0:
+        raise LocalError(f"WOA_LOCAL_MEMORY_GIB 必须是正数：{raw}")
+    raw_bytes = int(gib * (1024 ** 3))
+    # Linux cgroup v2 aligns memory.max to 4096-byte page boundaries.
+    return max(4096, (raw_bytes // 4096) * 4096)
+
+
+_configured_cpus = configured_cpus
+_configured_memory_bytes = configured_memory_bytes
+
+
+def ensure_resources(config: Configuration) -> dict:
+    """Apply resource isolation according to ``config.resource_mode``.
+
+    In default ``auto`` mode, no privileged Docker VM cgroup manipulation is performed so
+    any host (macOS Docker Desktop/OrbStack/Colima, Linux rootless, CI runners) works out of
+    the box. Pass ``--resource-mode cgroup`` for strict equal-quota benchmark runs.
+    """
+    if config.resource_mode == "auto":
+        return {"mode": "auto", "group": None}
+    cpus = _configured_cpus()
+    expected_quota = max(1, int(round(cpus * 100000)))
+    expected_cpus = expected_quota / 100000.0
+    memory_bytes = _configured_memory_bytes()
     group = "/sys/fs/cgroup/" + cgroup_parent(config)
-    _cgroup(f'set -e; mkdir -p {group}; '
-            f'echo "+cpu +memory +pids" > {group}/cgroup.subtree_control; '
-            f'echo "{ENVIRONMENT_CPUS * 100000} 100000" > {group}/cpu.max; '
-            f'echo {ENVIRONMENT_MEMORY_BYTES} > {group}/memory.max; '
-            f'echo 100 > {group}/cpu.weight; '
-            f'if [ -f {group}/memory.swap.max ]; then echo 0 > {group}/memory.swap.max; fi')
+    try:
+        _cgroup(f'set -e; mkdir -p {group}; '
+                f'echo "+cpu +memory +pids" > {group}/cgroup.subtree_control; '
+                f'echo "{expected_quota} 100000" > {group}/cpu.max; '
+                f'echo {memory_bytes} > {group}/memory.max; '
+                f'echo 100 > {group}/cpu.weight; '
+                f'if [ -f {group}/memory.swap.max ]; then echo 0 > {group}/memory.swap.max; fi')
+    except LocalError as exc:
+        raise LocalError(
+            "无法在 Docker 虚拟机中设置 cgroup 资源组；如当前环境不支持特权 cgroup v2，请改用默认 --resource-mode auto。"
+        ) from exc
     actual = environment_resources(config)
-    if (actual["cpus"] != ENVIRONMENT_CPUS or actual["memory_bytes"] != ENVIRONMENT_MEMORY_BYTES
+    if (abs(actual["cpus"] - expected_cpus) > 1e-6 or actual["memory_bytes"] != memory_bytes
             or actual["cpu_weight"] != 100 or actual["swap"] not in {"0", "none"}):
         raise LocalError("该环境资源组的实际配额与配置不一致。")
-    return actual
+    return {"mode": "cgroup", **actual}
 
 
 def compose(config: Configuration, *args: str, capture: bool = False, quiet: bool = False) -> str:
@@ -174,6 +250,7 @@ def source_composition(config: Configuration) -> str:
     for path in (ROOT / "examples/yudao/deploy/compose.yaml", HERE / "compose.yaml"):
         deployment.update(path.read_bytes() + b"\0")
     deployment.update(json.dumps({"port": config.port, "origin": config.origin, "image": image_name(),
+                                 "resource_mode": config.resource_mode,
                                  "uid": os.getuid(), "gid": os.getgid()}, sort_keys=True).encode())
     # This digest stays in the private Compose metadata, never the public health
     # response. It identifies what was applied even after a failed update attempt.
@@ -183,7 +260,12 @@ def source_composition(config: Configuration) -> str:
     from test_clock import composition
     clockfile = config.state / "test-clock.json"
     clock = json.loads(clockfile.read_text()) if clockfile.is_file() else None
-    return json.dumps({"services": {"agent": agent, **composition(clock)}}, sort_keys=True, indent=2) + "\n"
+    services: dict[str, dict] = {"agent": agent, **composition(clock)}
+    if config.resource_mode == "cgroup":
+        parent = cgroup_parent(config)
+        for svc in ("mysql", "redis", "server", "web", "agent"):
+            services.setdefault(svc, {})["cgroup_parent"] = parent
+    return json.dumps({"services": services}, sort_keys=True, indent=2) + "\n"
 
 
 def source_digest(*, frontend_only: bool = False) -> str:

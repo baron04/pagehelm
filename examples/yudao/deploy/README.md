@@ -4,10 +4,10 @@ Use the operation guide for the target environment:
 
 | Target | Entry point from the repository root | Operation guide |
 | --- | --- | --- |
-| Local environments 1 and 2 | `./local [--env 2]` | [Local environment guide](../../../docs/integration/quickstart.md#3-run-the-local-reference-sandbox-local) |
-| Online demo | `./deploy` | [Online deployment guide](../../../docs/integration/quickstart.md#4-production-deployment--durable-operations-deploy) |
+| Local environment slots (`1..N`) | `./local [--env N] [--port P]` | [Local environment guide](../../../docs/integration/quickstart.md#3-start-the-local-reference-environment-local) |
+| Online demo | `./deploy` | [Online deployment guide](../../../docs/security/operations-and-observability.md#1-online-deployment-deploy) |
 
-This reference covers shared application builds and integration details. The [cache build](#build-cache-artifacts) and [PageController preparation](#prepare-pagecontroller-assets) supply both entry points. The [legacy standalone stack](#standalone-stack-legacy) is separate from the two current local environments. Nothing here is imported by the Python package.
+This reference covers shared application builds and integration details. The [cache build](#build-cache-artifacts) and [PageController preparation](#prepare-pagecontroller-assets) supply both entry points. The [legacy standalone stack](#standalone-stack-legacy) is separate from the current local environment slots. Nothing here is imported by the Python package.
 
 ## Pinned versions
 

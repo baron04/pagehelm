@@ -1,4 +1,4 @@
-"""Operate two local Compose environments without touching the legacy deployment."""
+"""Operate project-isolated local Compose environments (default 1 slot; extensible via --env N)."""
 from __future__ import annotations
 
 import argparse
@@ -168,11 +168,13 @@ def ensure_application(config: cfg.Configuration):
         config.project + "-server-1", config.project + "-mysql-1"], capture_output=True, text=True)
     clock_matches = applied.returncode == 0 and len(applied.stdout.splitlines()) == 2 and all(v == expected or (expected == "real" and v == "<no value>") for v in applied.stdout.splitlines())
     cfg.ensure_resources(config)
-    parents = subprocess.run(["docker", "inspect", "--format", "{{.HostConfig.CgroupParent}}",
-        *(config.project + f"-{name}-1" for name in ("mysql", "redis", "server", "web"))],
-        capture_output=True, text=True)
-    # Containers created before the shared environment group must be recreated into it.
-    placed = parents.returncode == 0 and set(parents.stdout.split()) == {cfg.cgroup_parent(config)}
+    placed = True
+    if config.resource_mode == "cgroup":
+        parents = subprocess.run(["docker", "inspect", "--format", "{{.HostConfig.CgroupParent}}",
+            *(config.project + f"-{name}-1" for name in ("mysql", "redis", "server", "web"))],
+            capture_output=True, text=True)
+        # Containers created before the shared environment group must be recreated into it.
+        placed = parents.returncode == 0 and set(parents.stdout.split()) == {cfg.cgroup_parent(config)}
     if clock_matches and placed and {"mysql", "redis", "server", "web"} <= services and application_ready(config, internal=True):
         print("复用本环境的业务服务和数据。", flush=True)
         return
@@ -266,8 +268,13 @@ SYNTHETIC_CLOCK_LIBRARY = cfg.CACHE / "test-clock/libfaketimeMT.so.1"
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="./local", description="本地双实例合成数据验收；默认环境1。")
-    parser.add_argument("--env", type=int, choices=(1, 2), default=1, dest="environment")
+    parser = argparse.ArgumentParser(prog="./local", description="本地合成数据环境管理；默认启动槽位 1，可用 --env N 扩展多槽。")
+    parser.add_argument("--env", type=int, default=1, dest="environment",
+                        help="环境槽位编号（正整数，默认 1）")
+    parser.add_argument("--port", type=int, default=None,
+                        help="覆盖宿主机监听端口（默认 40000 + 环境编号，或由 WOA_LOCAL_PORT_BASE 指定基址）")
+    parser.add_argument("--resource-mode", choices=cfg.VALID_RESOURCE_MODES, default=None,
+                        help="容器资源策略：auto（默认，免特权通用）或 cgroup（严格等额 cgroup v2 对照）")
     parser.add_argument("--synthetic-clock", action="store_true",
                         help="将应用与数据库时钟对齐合成数据基准日（2026-10-25T09:00:00+08:00）")
     parser.add_argument("--test-clock", help="仅测试：从带+08:00时区的ISO时间开始走时")
@@ -288,7 +295,18 @@ def main(argv=None) -> int:
     if args.synthetic_clock and not Path(clock_library).is_file():
         print(f"环境{args.environment}：缺少测试时钟共享库 {clock_library}；请按操作指南准备 .q0-cache/yudao/test-clock/。\n操作指南：docs/integration/quickstart.md", file=sys.stderr)
         return 1
-    config = cfg.Configuration(args.environment, clock_target, clock_library)
+    resource_mode = args.resource_mode or os.environ.get("WOA_LOCAL_RESOURCE_MODE", "auto").strip() or "auto"
+    try:
+        config = cfg.Configuration(
+            args.environment,
+            clock_target,
+            clock_library,
+            port_override=args.port,
+            resource_mode=resource_mode,
+        )
+    except cfg.LocalError as exc:
+        print(f"环境{args.environment}：{exc}\n操作指南：docs/integration/quickstart.md", file=sys.stderr)
+        return 1
     try:
         if args.action == "check":
             check(config)
