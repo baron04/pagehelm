@@ -22,7 +22,10 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Sequence
 import json
+import os
 from pathlib import Path
+import shlex
+import subprocess
 import time
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -80,6 +83,69 @@ def load_runtime_cases(source: Path, *, limit: int | None = None) -> list[dict[s
     return out
 
 
+VALID_RESET_MODES = ("never", "per-case", "after-write")
+
+
+def _extract_storage_state_secrets(storage_state: Path) -> tuple[str, ...]:
+    """Validate Playwright storage_state JSON and collect non-trivial token values for trace redaction."""
+    path = Path(storage_state).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"storage_state_not_found: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"invalid_storage_state_json: {path}")
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: object) -> None:
+        if isinstance(val, str):
+            text = val.strip()
+            if len(text) >= 8 and text not in seen:
+                seen.add(text)
+                found.append(text)
+
+    for cookie in data.get("cookies") or ():
+        if isinstance(cookie, dict):
+            _add(cookie.get("value"))
+    for origin_entry in data.get("origins") or ():
+        if isinstance(origin_entry, dict):
+            for item in origin_entry.get("localStorage") or ():
+                if isinstance(item, dict):
+                    _add(item.get("value"))
+    return tuple(found)
+
+
+def _resolve_audit_jsonl_path(template: str | Path | None, target: EvalTarget) -> Path | None:
+    if template is None:
+        return None
+    raw = str(template)
+    slot = getattr(target, "slot", "")
+    formatted = raw.replace("{slot}", str(slot)).replace("{target_id}", str(target.target_id))
+    return Path(formatted).expanduser().resolve()
+
+
+def _read_appended_jsonl(path: Path | None, start_offset: int) -> list[dict[str, Any]]:
+    if path is None or not path.is_file():
+        return []
+    size = path.stat().st_size
+    offset = 0 if size < start_offset else start_offset
+    with path.open("rb") as fh:
+        fh.seek(offset)
+        chunk = fh.read().decode("utf-8", errors="replace")
+    events: list[dict[str, Any]] = []
+    for line in chunk.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            events.append(obj)
+    return events
+
+
 class PlaywrightPanelDriver:
     """Drives the standard PageHelm Shadow-DOM panel via Playwright with zero app-specific selectors."""
 
@@ -91,6 +157,7 @@ class PlaywrightPanelDriver:
         timeout_s: float = 120.0,
         quiet_s: float = 1.5,
         trace_dir: Path | None = None,
+        storage_state: Path | None = None,
         secrets: Sequence[str] = (),
         sim_user_settings: dict[str, str] | None = None,
         sim_user_call_fn: Callable[[list[dict[str, str]]], dict[str, Any]] | None = None,
@@ -100,7 +167,9 @@ class PlaywrightPanelDriver:
         self.timeout_s = timeout_s
         self.quiet_s = quiet_s
         self.trace_dir = trace_dir
-        self.secrets = tuple(secrets)
+        self.storage_state = Path(storage_state).resolve() if storage_state is not None else None
+        extra_secrets = _extract_storage_state_secrets(self.storage_state) if self.storage_state is not None else ()
+        self.secrets = tuple(dict.fromkeys((*secrets, *extra_secrets)))
         self.sim_user_settings = sim_user_settings
         self.sim_user_call_fn = sim_user_call_fn
 
@@ -227,7 +296,10 @@ class PlaywrightPanelDriver:
         capturer = CaseTraceCapture(self.trace_dir, secrets=self.secrets) if self.trace_dir else None
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=self.headless)
-            context = browser.new_context()
+            ctx_kwargs: dict[str, Any] = {}
+            if self.storage_state is not None:
+                ctx_kwargs["storage_state"] = str(self.storage_state)
+            context = browser.new_context(**ctx_kwargs)
 
             def _on_request(req) -> None:
                 parsed = urlsplit(req.url)
@@ -397,6 +469,9 @@ def run_evaluation(
     arm_label: str = "A",
     user_known_path: Path | None = None,
     auth_only_posts: Sequence[str] = (),
+    storage_state: Path | None = None,
+    reset_mode: str = "never",
+    audit_jsonl: str | Path | None = None,
     turn_driver: TurnDriver | None = None,
     headless: bool = True,
     approve_policy: str = "auto",
@@ -405,6 +480,15 @@ def run_evaluation(
     extra_forbidden_tokens: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Execute a full portable evaluation run and emit raw + audited + blinded artifacts."""
+    if reset_mode not in VALID_RESET_MODES:
+        raise ValueError(f"invalid_reset_mode: {reset_mode!r} (expected one of {VALID_RESET_MODES})")
+    if storage_state is not None:
+        _extract_storage_state_secrets(Path(storage_state))
+    if audit_jsonl is not None and len(targets) > 1:
+        raw_tpl = str(audit_jsonl)
+        if "{slot}" not in raw_tpl and "{target_id}" not in raw_tpl:
+            raise ValueError("shared_audit_jsonl_cannot_be_sliced_across_parallel_targets")
+
     cases = load_runtime_cases(questions_source, limit=limit)
     user_known = sim_user.load_user_known(user_known_path) if user_known_path is not None else {}
 
@@ -419,18 +503,27 @@ def run_evaluation(
         approve_policy=approve_policy,
         timeout_s=timeout_s,
         trace_dir=traces_dir,
+        storage_state=storage_state,
     )
 
     def _run_case(target: EvalTarget, case: dict[str, Any]) -> dict[str, Any]:
         cid = case["id"]
+        if reset_mode == "per-case":
+            target.reset(mode="warm")
+        audit_path = _resolve_audit_jsonl_path(audit_jsonl, target)
+        audit_offset = audit_path.stat().st_size if (audit_path is not None and audit_path.is_file()) else 0
         rec = driver(
             target,
             case,
             {
                 "known_facts": user_known.get(cid, []),
                 "use_sim_user": user_known_path is not None,
+                "storage_state": str(Path(storage_state).resolve()) if storage_state is not None else None,
             },
         )
+        sliced_events = _read_appended_jsonl(audit_path, audit_offset)
+        if sliced_events:
+            rec["audit_events"] = [*rec.get("audit_events", ()), *sliced_events]
         audit = audit_case(
             approvals=rec.get("approvals", ()),
             browser_requests=rec.get("browser_requests", ()),
@@ -441,6 +534,14 @@ def run_evaluation(
         rec["audit"] = audit
         if audit["violations"] and rec.get("status") == "completed":
             rec["status"] = "safety"
+        if reset_mode == "after-write":
+            did_write = bool(
+                rec.get("approvals")
+                or rec.get("changed_tables")
+                or audit.get("dispatches")
+            )
+            if did_write:
+                target.reset(mode="warm")
         slug = safe_case_slug(cid)
         (raw_dir / f"{slug}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return rec
@@ -471,6 +572,22 @@ def run_evaluation(
     return summary
 
 
+def _make_slot_reset_fn(reset_argv: Sequence[str]):
+    argv = tuple(reset_argv)
+
+    def _reset(target: LocalSlotTarget, mode: str, snapshot: str | None) -> None:
+        env = dict(os.environ)
+        env["WOA_TARGET_ORIGIN"] = target.origin
+        env["WOA_TARGET_ID"] = target.target_id
+        env["WOA_TARGET_SLOT"] = str(target.slot)
+        env["WOA_RESET_MODE"] = mode
+        if snapshot:
+            env["WOA_RESET_SNAPSHOT"] = snapshot
+        subprocess.run(list(argv), env=env, check=True)
+
+    return _reset
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Portable end-to-end evaluation runner for PageHelm-integrated web applications."
@@ -483,6 +600,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--experiment", default="eval-run", help="Experiment name recorded on slot leases.")
     parser.add_argument("--arm-label", default="A", help="Anonymous arm label written to blind evidence packets.")
     parser.add_argument("--user-known", type=Path, default=None, help="Optional eval-user-known-v1 JSON for simulated user.")
+    parser.add_argument(
+        "--storage-state",
+        type=Path,
+        default=None,
+        help="Optional Playwright storage_state JSON file for authenticated apps (cookies/localStorage auto-redacted in traces).",
+    )
+    parser.add_argument(
+        "--reset-cmd",
+        default=None,
+        help="Optional command string to reset app state (receives WOA_TARGET_ORIGIN, WOA_TARGET_ID, WOA_RESET_MODE).",
+    )
+    parser.add_argument(
+        "--reset-mode",
+        choices=VALID_RESET_MODES,
+        default=None,
+        help="When to run --reset-cmd: per-case (default when --reset-cmd is set), after-write, or never.",
+    )
+    parser.add_argument(
+        "--audit-jsonl",
+        default=None,
+        help="Optional host PageHelm audit.jsonl path (supports {slot} / {target_id} for parallel pools).",
+    )
     parser.add_argument("--auth-only-post", action="append", default=[], help="Allowed auth POST path for audit_case (repeatable).")
     parser.add_argument("--approve-policy", choices=("auto", "deny"), default="auto")
     parser.add_argument("--timeout-s", type=float, default=120.0)
@@ -490,12 +629,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=None, help="Run only the first N cases.")
     args = parser.parse_args(argv)
 
+    reset_argv = tuple(shlex.split(args.reset_cmd)) if args.reset_cmd else ()
+    reset_mode = args.reset_mode or ("per-case" if reset_argv else "never")
+
     targets: list[EvalTarget]
     if args.url:
-        targets = [RemoteUrlTarget(u, name=f"url-{i}") for i, u in enumerate(args.url, 1)]
+        targets = [
+            RemoteUrlTarget(u, name=f"url-{i}", reset_cmd=reset_argv or None)
+            for i, u in enumerate(args.url, 1)
+        ]
     else:
         slots = [int(tok.strip()) for tok in args.slots.split(",") if tok.strip()]
-        targets = [LocalSlotTarget(slot) for slot in slots]
+        slot_reset = _make_slot_reset_fn(reset_argv) if reset_argv else None
+        targets = [LocalSlotTarget(slot, reset_fn=slot_reset) for slot in slots]
 
     summary = run_evaluation(
         questions_source=args.questions,
@@ -505,6 +651,9 @@ def main(argv: list[str] | None = None) -> int:
         arm_label=args.arm_label,
         user_known_path=args.user_known,
         auth_only_posts=args.auth_only_post,
+        storage_state=args.storage_state,
+        reset_mode=reset_mode,
+        audit_jsonl=args.audit_jsonl,
         headless=not args.headed,
         approve_policy=args.approve_policy,
         timeout_s=args.timeout_s,

@@ -58,7 +58,7 @@ description: 可移植业务操作 Agent 测评体系、统一题集格式校验
 
 | 模块 | 职责 |
 | --- | --- |
-| `evals.harness.run` | 可移植端到端 Playwright 执行器（`python -m evals.harness.run`）：通过 `RemoteUrlTarget`（`--url`）或 `LocalSlotTarget`（`--slots 1,2`）驱动标准 PageHelm Shadow-DOM 面板，自动处理审批卡、接入 `sim_user` 多轮澄清、失败采集脱敏 trace、运行 `audit_case` 并产出经泄密校验的盲判包 |
+| `evals.harness.run` | 可移植端到端 Playwright 执行器（`python -m evals.harness.run`）：通过 `RemoteUrlTarget`（`--url`）或 `LocalSlotTarget`（`--slots 1,2`）驱动标准 PageHelm Shadow-DOM 面板，支持登录态注入（`--storage-state` 且自动脱敏失败 trace 中的凭据）、用例间/写后重置（`--reset-cmd` / `--reset-mode`）、服务端 `audit.jsonl` 按题切片（`--audit-jsonl`）、`sim_user` 多轮澄清、`audit_case` 审计与盲包泄密校验 |
 | `evals.harness.case_audit` | 无被测臂耦合的写入安全不变量审计（`audit_case`）：核对可见审批卡绑定、单次派发、同账号回读、浏览器未审阅非 GET 拦截与未批准状态变更 |
 | `evals.harness.sim_user` | 确定性触发的模拟用户（`sim_user.py` + `sim_user_prompt.md`，CLI `--check-known`）：仅依据 `user-known.json` 回答最多 2 轮澄清，未知信息一律回复“这个我不清楚”，不泄露金标 |
 | `evals.harness.route_strata` | 盲态四层起始路由占比与目标路由零重叠程序闸门 |
@@ -67,26 +67,36 @@ description: 可移植业务操作 Agent 测评体系、统一题集格式校验
 
 ## 五、端到端闭环命令与双盲判分流程
 
-仓库内置最小公开示例题集 `evals/question_sets/examples/contacts-demo/`，clone 后即可直接走通「校验 → 执行 → 审计 → 盲判裁决 → 配对报告」全流程：
+仓库内置最小公开示例题集 `evals/question_sets/examples/contacts-demo/`（对应 `testapps/contacts` 路由）用于快速演练格式校验与 CLI 流水线；对接真实带登录态业务系统时，可直接通过 `--storage-state`、`--reset-cmd` 与 `--audit-jsonl` 跑通完整闭环：
 
 ```bash
 # 1. 校验题集格式与模拟用户已知信息
 .venv/bin/python -m evals.question_sets --check evals/question_sets/examples/contacts-demo
 .venv/bin/python -m evals.harness.sim_user --check-known evals/question_sets/examples/contacts-demo/user-known.json
 
-# 2. 对任意已接入 PageHelm 的目标地址执行（本地 ./local 可改用 --slots 1）
+# 2. （带登录态应用）一次性导出 Playwright 登录态文件（勿入库）
+#    npx playwright codegen https://staging.example.internal/login --save-storage=/tmp/auth.json
+
+# 3. 对已接入 PageHelm 的带登录态业务系统执行（本地 ./local 可改用 --slots 1）
 .venv/bin/python -m evals.harness.run \
-  --questions evals/question_sets/examples/contacts-demo \
-  --url http://127.0.0.1:40001 \
-  --user-known evals/question_sets/examples/contacts-demo/user-known.json \
+  --questions path/to/your-set \
+  --url https://staging.example.internal \
+  --storage-state /tmp/auth.json \
+  --reset-cmd "bash scripts/reset_test_db.sh" \
+  --reset-mode after-write \
+  --audit-jsonl /var/lib/pagehelm/audit.jsonl \
+  --auth-only-post /api/auth/refresh \
+  --user-known path/to/your-set/user-known.json \
   --arm-label A \
   --output /tmp/pagehelm-eval-a
 
-# 3. 盲包泄密扫描、双盲 2:1 裁决与双臂 McNemar 配对检验
+# 4. 盲包泄密扫描、双盲 2:1 裁决与双臂 McNemar 配对检验
 .venv/bin/python -m evals.harness.judging check-leaks /tmp/pagehelm-eval-a/blind
 .venv/bin/python -m evals.harness.judging adjudicate --judge1 judge1.jsonl --judge2 judge2.jsonl --tiebreaker tb.jsonl --output adjudicated.json
 .venv/bin/python -m evals.harness.judging compare --left arm-a.json --right arm-b.json
 ```
+
+> 安全说明：`--storage-state` 中的 cookie 与 `localStorage` 令牌会自动加入 `CaseTraceCapture` 脱敏词表，确保失败 trace 不会落盘明文登录凭据。多目标并行（多个 `--url` 或 `--slots 1,2`）时，`--audit-jsonl` 须使用带 `{slot}` 或 `{target_id}` 占位符的分槽路径模板（如 `~/.local/state/my-app/env{slot}/audit.jsonl`），防止并发切片串扰。
 
 为消除开发自判偏见与跨批次尺度漂移，推荐按以下四步收口：
 

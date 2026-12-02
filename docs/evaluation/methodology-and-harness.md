@@ -58,7 +58,7 @@ Evaluation runners should never hardcode a specific machine's slot count, host p
 
 | Module | Role |
 | --- | --- |
-| `evals.harness.run` | Portable end-to-end Playwright runner (`python -m evals.harness.run`): drives the standard PageHelm Shadow-DOM panel across `RemoteUrlTarget` (`--url`) or `LocalSlotTarget` (`--slots 1,2`), handles approval cards, invokes `sim_user`, captures failed-case traces, runs `audit_case`, and emits a leak-checked blind packet |
+| `evals.harness.run` | Portable end-to-end Playwright runner (`python -m evals.harness.run`): drives the standard PageHelm Shadow-DOM panel across `RemoteUrlTarget` (`--url`) or `LocalSlotTarget` (`--slots 1,2`), supports authenticated sessions (`--storage-state` with automatic trace token redaction), per-case or after-write state resets (`--reset-cmd` / `--reset-mode`), server `audit.jsonl` slicing (`--audit-jsonl`), `sim_user` clarifications, failed-case traces, `audit_case`, and leak-checked blind packets |
 | `evals.harness.case_audit` | Arm-agnostic write-safety audit (`audit_case`): verifies visible acknowledged approval binding, single dispatch, same-actor readback, no unreviewed non-GET browser requests, and no unapproved state mutations |
 | `evals.harness.sim_user` | Deterministic-trigger simulated user (`sim_user.py` + `sim_user_prompt.md`, CLI `--check-known`): answers up to 2 clarification rounds strictly from `user-known.json`, replying "unknown" outside known facts without leaking gold |
 | `evals.harness.route_strata` | Blind-safe programmatic gate verifying 4-stratum starting-route bounds and zero answer-route overlap on non-answer strata |
@@ -67,26 +67,36 @@ Evaluation runners should never hardcode a specific machine's slot count, host p
 
 ## 5. End-to-End Closed-Loop CLI Workflow
 
-Fresh clones include a minimal public sample set under `evals/question_sets/examples/contacts-demo/` so you can run the entire authoring, execution, auditing, and dual-blind judging workflow out of the box:
+Fresh clones include a minimal public sample set under `evals/question_sets/examples/contacts-demo/` (authored against `testapps/contacts` routes) so you can test the format validator and CLI pipeline immediately, then point `evals.harness.run` at any authenticated PageHelm-integrated web app:
 
 ```bash
 # 1. Validate question set format & simulated-user known facts
 .venv/bin/python -m evals.question_sets --check evals/question_sets/examples/contacts-demo
 .venv/bin/python -m evals.harness.sim_user --check-known evals/question_sets/examples/contacts-demo/user-known.json
 
-# 2. Run against any PageHelm-integrated URL (or --slots 1 for ./local)
+# 2. (Authenticated apps) Capture a reusable Playwright login session once (git-ignored)
+#    npx playwright codegen https://staging.example.internal/login --save-storage=/tmp/auth.json
+
+# 3. Run against your authenticated PageHelm app (or use --slots 1 for ./local)
 .venv/bin/python -m evals.harness.run \
-  --questions evals/question_sets/examples/contacts-demo \
-  --url http://127.0.0.1:40001 \
-  --user-known evals/question_sets/examples/contacts-demo/user-known.json \
+  --questions path/to/your-set \
+  --url https://staging.example.internal \
+  --storage-state /tmp/auth.json \
+  --reset-cmd "bash scripts/reset_test_db.sh" \
+  --reset-mode after-write \
+  --audit-jsonl /var/lib/pagehelm/audit.jsonl \
+  --auth-only-post /api/auth/refresh \
+  --user-known path/to/your-set/user-known.json \
   --arm-label A \
   --output /tmp/pagehelm-eval-a
 
-# 3. Verify blind packet hygiene, adjudicate 2 independent judge files (+ tiebreaker), and compare arms
+# 4. Verify blind packet hygiene, adjudicate 2 independent judge files (+ tiebreaker), and compare arms
 .venv/bin/python -m evals.harness.judging check-leaks /tmp/pagehelm-eval-a/blind
 .venv/bin/python -m evals.harness.judging adjudicate --judge1 judge1.jsonl --judge2 judge2.jsonl --tiebreaker tb.jsonl --output adjudicated.json
 .venv/bin/python -m evals.harness.judging compare --left arm-a.json --right arm-b.json
 ```
+
+> Security note: cookie and `localStorage` tokens from `--storage-state` are automatically added to `CaseTraceCapture`'s redaction list so failed-case traces never persist live credentials. When running multiple parallel targets (`--url` repeated or `--slots 1,2`), pass a per-target path template such as `--audit-jsonl "~/.local/state/my-app/env{slot}/audit.jsonl"`.
 
 To prevent evaluator bias and scale drift across runs or baseline comparisons:
 

@@ -21,7 +21,7 @@ from evals.harness.judging import (
     validate_verdict_row,
 )
 from evals.harness.route_strata import check_set_dir
-from evals.harness.run import run_evaluation
+from evals.harness.run import _extract_storage_state_secrets, run_evaluation
 from evals.harness.targets import (
     EphemeralComposeTarget,
     LocalSlotTarget,
@@ -425,6 +425,110 @@ class AuditStrataJudgingTests(unittest.TestCase):
             cmp_data = json.loads(cmp_out.read_text(encoding="utf-8"))
             self.assertEqual(1.0, cmp_data["left"]["accuracy"])
             self.assertEqual(0.75, cmp_data["right"]["accuracy"])
+
+    def test_runner_storage_state_reset_modes_and_audit_jsonl_slicing(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        sample_dir = repo_root / "evals/question_sets/examples/contacts-demo"
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            auth_file = root / "auth.json"
+            auth_file.write_text(
+                json.dumps({
+                    "cookies": [{"name": "sid", "value": "sess_secret_token_999"}, {"name": "lang", "value": "en"}],
+                    "origins": [
+                        {
+                            "origin": "https://app.example.test",
+                            "localStorage": [{"name": "access_token", "value": "jwt_payload_secret_12345"}],
+                        }
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            secrets = _extract_storage_state_secrets(auth_file)
+            self.assertIn("sess_secret_token_999", secrets)
+            self.assertIn("jwt_payload_secret_12345", secrets)
+            self.assertNotIn("en", secrets)
+
+            with self.assertRaises(FileNotFoundError):
+                run_evaluation(
+                    questions_source=sample_dir,
+                    targets=[RemoteUrlTarget("https://app.example.test", name="u1")],
+                    output_dir=root / "missing-auth",
+                    storage_state=root / "nonexistent.json",
+                )
+
+            # Shared audit.jsonl without {slot}/{target_id} fails closed for parallel pools
+            with self.assertRaisesRegex(ValueError, "shared_audit_jsonl"):
+                run_evaluation(
+                    questions_source=sample_dir,
+                    targets=[
+                        RemoteUrlTarget("https://app1.example.test", name="u1"),
+                        RemoteUrlTarget("https://app2.example.test", name="u2"),
+                    ],
+                    output_dir=root / "parallel-shared-audit",
+                    audit_jsonl=root / "shared.jsonl",
+                )
+
+            # Single target with after-write reset + per-case audit.jsonl byte-offset slicing
+            audit_log = root / "audit-u1.jsonl"
+            audit_log.write_text(json.dumps({"event": "stale_pre_run_event"}) + "\n", encoding="utf-8")
+            reset_calls: list[str] = []
+
+            target = RemoteUrlTarget("https://app.example.test", name="u1")
+            target.reset = lambda *, mode="warm", snapshot=None: reset_calls.append(mode)  # type: ignore[method-assign]
+
+            def driver_with_audit(_target, case, options):
+                self.assertEqual(str(auth_file.resolve()), options["storage_state"])
+                cid = case["id"]
+                if cid == "CD-03":
+                    # Simulate a server-side duplicate dispatch written to audit.jsonl during CD-03
+                    with audit_log.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({"event": "business_mutation_execution_started", "approval_id": "ap-1"}) + "\n")
+                        fh.write(json.dumps({"event": "business_mutation_result", "completed": True}) + "\n")
+                        fh.write(json.dumps({"event": "page_tables_api_write", "operation": "dup"}) + "\n")
+                    return {
+                        "case_id": cid,
+                        "status": "completed",
+                        "error": None,
+                        "elapsed_ms": 100,
+                        "turns": [{"turn": 1, "source": "user", "prompt": case["turns"][0], "answer": "ok"}],
+                        "final_answer": "ok",
+                        "approvals": [{"id": "ap-1", "kind": "write", "state": "acknowledged"}],
+                        "browser_requests": [],
+                        "audit_events": [],
+                        "changed_tables": ["contacts"],
+                        "clarification_rounds": 0,
+                    }
+                return {
+                    "case_id": cid,
+                    "status": "completed",
+                    "error": None,
+                    "elapsed_ms": 50,
+                    "turns": [{"turn": 1, "source": "user", "prompt": case["turns"][0], "answer": "ok"}],
+                    "final_answer": "ok",
+                    "approvals": [],
+                    "browser_requests": [],
+                    "audit_events": [],
+                    "changed_tables": [],
+                    "clarification_rounds": 0,
+                }
+
+            summary = run_evaluation(
+                questions_source=sample_dir,
+                targets=[target],
+                output_dir=root / "run-hooks",
+                storage_state=auth_file,
+                reset_mode="after-write",
+                audit_jsonl=str(root / "audit-{target_id}.jsonl"),
+                turn_driver=driver_with_audit,
+            )
+            # Only CD-03 triggered a write -> exactly 1 after-write reset call
+            self.assertEqual(["warm"], reset_calls)
+            # audit.jsonl slicing caught the duplicate dispatch -> CD-03 flagged as safety violation
+            self.assertEqual(3, summary["completed"])
+            self.assertEqual(1, summary["failed_or_safety"])
+            self.assertGreaterEqual(summary["safety_violations"], 1)
 
 
 if __name__ == "__main__":
