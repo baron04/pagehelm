@@ -570,22 +570,20 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
                                 "async () => { await window.__WOA_RUNTIME_READY__; return true; }")
                             pages.append(page)
 
-                        pages[0].evaluate(
-                            "task => window.__WOA_RUNTIME_READY__.then(r => r.submitTask(task))",
-                            "Create Radia Perlman at radia@example.test")
-                        pages[0].get_by_test_id("woa-approve").wait_for(
-                            state="visible", timeout=20_000)
-                        pages[0].wait_for_timeout(700)
+                        # Prepare both approval cards before holding the first dispatch so
+                        # the second session only clicks approve while the POST is held.
+                        for page in pages:
+                            page.evaluate(
+                                "task => window.__WOA_RUNTIME_READY__.then(r => r.submitTask(task))",
+                                "Create Radia Perlman at radia@example.test")
+                            page.get_by_test_id("woa-approve").wait_for(
+                                state="visible", timeout=20_000)
+                            page.wait_for_timeout(700)
+
                         pages[0].get_by_test_id("woa-approve").click()
                         self.assertTrue(application.post_received.wait(5),
                                         "first application dispatch did not start")
 
-                        pages[1].evaluate(
-                            "task => window.__WOA_RUNTIME_READY__.then(r => r.submitTask(task))",
-                            "Create Radia Perlman at radia@example.test")
-                        pages[1].get_by_test_id("woa-approve").wait_for(
-                            state="visible", timeout=20_000)
-                        pages[1].wait_for_timeout(700)
                         pages[1].get_by_test_id("woa-approve").click()
                         blocked = conversations[1].next_outcome(timeout_s=10).result
                         self.assertEqual(blocked.terminal_reason,

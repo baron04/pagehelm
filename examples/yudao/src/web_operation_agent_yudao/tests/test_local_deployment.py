@@ -302,7 +302,7 @@ class LauncherTests(unittest.TestCase):
         with patch.object(command, "container", return_value=self.current(config)), patch.object(command, "prepare", return_value=True), \
                 patch.object(command.assets, "build_frontend"), patch.object(command.assets, "ensure_image"), \
                 patch.object(command, "ensure_application"), patch.object(command, "health", side_effect=[None, {"ready": True}]), \
-                patch.object(command, "status"), patch.object(cfg, "compose") as compose:
+                patch.object(command, "status"), patch.object(cfg, "ensure_resources"), patch.object(cfg, "compose") as compose:
             command.start(config)
         compose.assert_called_once_with(config, "up", "-d", "--no-deps", "--no-build", "--force-recreate", "agent")
 
@@ -468,6 +468,7 @@ class LauncherTests(unittest.TestCase):
                 patch.object(command, "health", return_value=None), \
                 patch.object(command.time, "monotonic", side_effect=lambda: clock["now"]), \
                 patch.object(command.time, "sleep", side_effect=fake_sleep), \
+                patch.object(cfg, "ensure_resources"), \
                 patch.object(cfg, "compose") as compose:
             with self.assertRaises(cfg.LocalError) as exc:
                 command.start(config)

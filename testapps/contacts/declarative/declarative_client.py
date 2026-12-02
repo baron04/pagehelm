@@ -166,7 +166,7 @@ class DeclarativeRestClient:
         )
         with mutation_transport() as transport:
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                with urllib.request.urlopen(request, timeout=max(self.timeout_s, 10.0)) as response:
                     result = json.load(response)
                     record = result.get(record_key) if (record_key and isinstance(result, dict)) else result
                     if not isinstance(record, dict) or not valid_record_id(record.get(id_field)):
