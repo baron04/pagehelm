@@ -46,11 +46,9 @@ DISTRIBUTIONS = {
             "web_operation_agent/execution/model_loop_contracts.py",
             "web_operation_agent/execution/model_sources.py",
             "web_operation_agent/business/draft_steps.py",
-            "web_operation_agent/execution/admitted_actions.py",
-            "web_operation_agent/planning/repository_source.py",
+                    "web_operation_agent/planning/repository_source.py",
             "web_operation_agent/planning/sourcetree.py",
-            "web_operation_agent/planning/xmlscan.py",
-            "web_operation_agent/policies/model_options.json",
+                    "web_operation_agent/policies/model_options.json",
             "web_operation_agent/policies/prices.json",
             # The Runtime and the panel, in the one file a host page includes. A wheel
             # without it cannot serve the assistant at all, so its absence is a packaging

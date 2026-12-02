@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from web_operation_agent.goal.resolve.service import DataGoalPort
 from web_operation_agent.goal.data import DataRefused
-from web_operation_agent.goal.scoped import ScopedData
+from web_operation_agent.goal.data import ScopedData
 from web_operation_agent.goal.ports import Resolution
 
 

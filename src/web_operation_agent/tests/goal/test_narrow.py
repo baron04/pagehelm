@@ -324,5 +324,22 @@ class ConventionTests(unittest.TestCase):
         self.assertNotIn("CONVENTIONS", summaries(self.index, "S00006 的客户是谁？", ()))
 
 
+class NarrowSubpageSectionTests(unittest.TestCase):
+
+    def test_scope_offers_only_requested_record_subpages(self):
+        from dataclasses import replace
+        from web_operation_agent.goal.index import ApplicationIndex, IndexEntity, IndexField
+        from web_operation_agent.goal.narrow import summaries
+
+        base = ApplicationIndex(entities=(IndexEntity('people', 'People', fields=(
+            IndexField('email', 'Email', 'text', aliases=('邮箱',)),
+            IndexField('phone', 'Phone', 'text', aliases=('电话',)),
+            IndexField('secondary', 'Secondary Email', 'text', aliases=('备用邮箱',)))),), pages=(), source_digest='synthetic')
+        index = replace(base, entities=(replace(base.entities[0], sections=("Terms", "Contacts", "合同")),))
+        self.assertIn("record subpages: 合同", summaries(index, "打开Ada的合同页", ()))
+        self.assertNotIn("record subpages:", summaries(index, "Ada的Email是什么", ()))
+        self.assertIn("record subpages: Terms", summaries(index, "Open Ada’s Terms page", ()))
+
+
 if __name__ == "__main__":
     unittest.main()

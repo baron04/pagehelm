@@ -311,7 +311,7 @@ class PlannerBudget(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_the_planner_asks_for_more_room_than_one_tool_call(self):
-        from web_operation_agent.planning.contract_response import PLANNER_START_TOKENS
+        from web_operation_agent.planning.contract_planner import PLANNER_START_TOKENS
         model = _StubModel([
             '{"task_ref":"T","summary":"s","steps":[{"intent":"go","webapp":"glasshouse",'
             f'"request":"sproutSeedling","citations":["{self.key}"]}}],"citations":["{self.key}"]}}'])
@@ -420,7 +420,7 @@ class ReasoningEatsTheBudget(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_reasoning_and_answer_are_told_apart(self):
-        from web_operation_agent.planning.contract_response import split_reasoning
+        from web_operation_agent.planning.contract_planner import split_reasoning
         t, a = split_reasoning("<think>hmm {x}</think>\n{\"a\": 1}")
         self.assertEqual(t, "<think>hmm {x}</think>")
         self.assertEqual(a, '{"a": 1}')
@@ -490,33 +490,33 @@ class ReasoningIsRecognisedWhoeverProducedIt(unittest.TestCase):
     code path of their own here."""
 
     def test_every_inline_tag_convention_is_stripped(self):
-        from web_operation_agent.planning.contract_response import REASONING_TAGS, split_reasoning
+        from web_operation_agent.planning.contract_planner import REASONING_TAGS, split_reasoning
         for tag in REASONING_TAGS:
             t, a = split_reasoning(f"<{tag}>weighing {{options}}</{tag}>\n{{\"a\": 1}}")
             self.assertIn("weighing", t, tag)
             self.assertEqual(a, '{"a": 1}', tag)
 
     def test_tag_attributes_and_casing_do_not_defeat_it(self):
-        from web_operation_agent.planning.contract_response import split_reasoning
+        from web_operation_agent.planning.contract_planner import split_reasoning
         t, a = split_reasoning('<Think depth="3">hmm {x}</Think>\n{"a": 1}')
         self.assertIn("hmm", t)
         self.assertEqual(a, '{"a": 1}')
 
     def test_reasoning_returned_out_of_band_is_counted_as_reasoning(self):
         """Some endpoints put it in its own field and leave content clean."""
-        from web_operation_agent.planning.contract_response import split_reasoning
+        from web_operation_agent.planning.contract_planner import split_reasoning
         t, a = split_reasoning('{"a": 1}', out_of_band="deliberating at length")
         self.assertIn("deliberating", t)
         self.assertEqual(a, '{"a": 1}')
 
     def test_an_out_of_band_thought_with_no_content_is_starvation(self):
-        from web_operation_agent.planning.contract_response import split_reasoning
+        from web_operation_agent.planning.contract_planner import split_reasoning
         t, a = split_reasoning("", out_of_band="thought hard, said nothing")
         self.assertTrue(t)
         self.assertEqual(a, "")
 
     def test_an_answer_with_no_reasoning_is_left_alone(self):
-        from web_operation_agent.planning.contract_response import split_reasoning
+        from web_operation_agent.planning.contract_planner import split_reasoning
         t, a = split_reasoning('{"a": 1}')
         self.assertEqual(t, "")
         self.assertEqual(a, '{"a": 1}')

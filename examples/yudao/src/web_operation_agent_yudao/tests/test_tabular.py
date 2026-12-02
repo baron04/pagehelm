@@ -5,7 +5,7 @@ from unittest.mock import patch
 from web_operation_agent.goal.data import (EVERYTHING, All, Any, Compare, DataRefused,
                                            Native, Not, all_of)
 from web_operation_agent.goal.resolve.service import DataGoalPort
-from web_operation_agent.goal.scoped import ScopedData
+from web_operation_agent.goal.data import ScopedData
 from web_operation_agent.goal.spec import GoalSpec
 from web_operation_agent_yudao.goal_compat.goal import YudaoGoalData
 from web_operation_agent_yudao.rules.ui_source import ListView, UiSource
