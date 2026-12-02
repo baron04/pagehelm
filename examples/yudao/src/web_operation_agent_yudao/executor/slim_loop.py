@@ -78,10 +78,10 @@ from web_operation_agent.privacy import (
 from web_operation_agent.schemas.browser import FORM_INPUT_CONTROLS
 
 from ..reads.answer_numbers import untraced as untraced_answer_numbers
-from ..reads.api_content import redacted
+from web_operation_agent.execution.turn_tables import redact_api_content as redacted
 from ..reads.bound_data_reads import turn_actor_reads
-from ..reads.record_access import contact_can_edit, customer_can_edit
-from ..reads.turn_tables import TurnReadError, TurnTables
+from ..reads.client import contact_can_edit, customer_can_edit
+from web_operation_agent.execution.turn_tables import TurnReadError, TurnTables
 from ..writes.draft_readback import product_price_readback
 from ..writes.live_forms import SUBMIT_WORDS, plain
 from ..writes.write_intent import WriteIntent, classify_write_intent, preceding_draft_handoff

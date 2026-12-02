@@ -5,12 +5,12 @@ import importlib
 
 _EXPORTS = {
     "BoundDataReads": ".bound_data_reads",
-    "TurnReadError": ".turn_tables",
-    "TurnTables": ".turn_tables",
+    "TurnReadError": "web_operation_agent.execution.turn_tables",
+    "TurnTables": "web_operation_agent.execution.turn_tables",
     "YudaoAccount": ".client",
     "YudaoClient": ".client",
     "YudaoReadRefused": ".client",
-    "date_range": ".turn_tables",
+    "date_range": "web_operation_agent.execution.turn_tables",
     "turn_actor_reads": ".bound_data_reads",
 }
 
@@ -21,5 +21,5 @@ def __getattr__(name: str):
     module_name = _EXPORTS.get(name)
     if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module = importlib.import_module(module_name, __name__)
+    module = importlib.import_module(module_name, __name__ if module_name.startswith('.') else None)
     return getattr(module, name)

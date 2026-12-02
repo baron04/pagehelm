@@ -24,7 +24,7 @@ from web_operation_agent_yudao.executor.slim_loop import (
     YudaoLoopProcedures,
     YudaoTurnExecutor,
 )
-from web_operation_agent_yudao.reads.turn_tables import TurnTables
+from web_operation_agent.execution.turn_tables import TurnTables
 from web_operation_agent_yudao.tests.slim_loop_support import (
     Budget,
     Channel,
@@ -229,7 +229,7 @@ class Wave3Arc04Arc06Ux02Tests(unittest.TestCase):
         self.assertEqual(exported["columns"], ["id", "name", "amount"])
         self.assertEqual(exported["total_rows"], 224)
         self.assertEqual(len(exported["rows"]), 224)
-        from web_operation_agent_yudao.reads.turn_tables import TurnReadError
+        from web_operation_agent.execution.turn_tables import TurnReadError
         self.assertEqual(exported["rows"][223], ["224", "客户224", "2240"])
         with self.assertRaises(TurnReadError):
             tables.export_table("q99")

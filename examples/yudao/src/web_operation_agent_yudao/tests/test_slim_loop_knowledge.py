@@ -34,7 +34,7 @@ from web_operation_agent.state.identity import PrincipalContext
 from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent_yudao.host.native_server import YudaoHostConfig
 from web_operation_agent_yudao.rules.skill_packages import packaged_skills
-from web_operation_agent_yudao.reads.api_content import BEGIN, END
+from web_operation_agent.execution.turn_tables import BEGIN_UNTRUSTED as BEGIN, END_UNTRUSTED as END
 from web_operation_agent_yudao.reads.answer_numbers import untraced
 from web_operation_agent_yudao.executor.page_prompts import (
     SYSTEM, TOOLS, VERIFY_SYSTEM, SlimTurnContext,

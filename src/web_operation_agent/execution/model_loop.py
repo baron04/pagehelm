@@ -117,7 +117,7 @@ from pathlib import Path
 from ..modeling.provider import ProviderError
 from ..schemas import PageObservation
 from .model_loop_contracts import LoopToolResult, PageActionOutcome
-from .navigation import answer_targets_for
+from .model_loop_dispatch import answer_targets_for
 from .model_sources import (
     TurnSources,
     SOURCE_TOOLS,

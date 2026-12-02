@@ -19,7 +19,7 @@ from web_operation_agent_yudao.executor.slim_loop import _clean_user_answer
 from web_operation_agent_yudao.goal_compat.goal import YudaoGoalData
 from web_operation_agent_yudao.goal_compat.page_goals import NativePageGoalPort
 from web_operation_agent_yudao.reads.filter_semantics import FilterSemantics
-from web_operation_agent_yudao.reads.turn_tables import TurnTables
+from web_operation_agent.execution.turn_tables import TurnTables
 from web_operation_agent_yudao.rules.java_scan import parse_resp_vo_code_bindings
 from web_operation_agent_yudao.rules.skill_packages import domain_playbooks
 from web_operation_agent_yudao.rules.ui_source import _derived_columns, _literal_column_labels

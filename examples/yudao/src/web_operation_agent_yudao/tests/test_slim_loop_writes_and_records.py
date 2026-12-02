@@ -34,7 +34,7 @@ from web_operation_agent.state.identity import PrincipalContext
 from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent_yudao.host.native_server import YudaoHostConfig
 from web_operation_agent_yudao.rules.skill_packages import packaged_skills
-from web_operation_agent_yudao.reads.api_content import BEGIN, END
+from web_operation_agent.execution.turn_tables import BEGIN_UNTRUSTED as BEGIN, END_UNTRUSTED as END
 from web_operation_agent_yudao.reads.answer_numbers import untraced
 from web_operation_agent_yudao.executor.page_prompts import (
     SYSTEM, TOOLS, VERIFY_SYSTEM, SlimTurnContext,
@@ -910,7 +910,7 @@ class WriteTurnTests(unittest.TestCase):
 class SqlCandidateTests(unittest.TestCase):
     def test_a_model_authored_sql_result_never_seeds_value_candidates(self):
         from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
-        from web_operation_agent_yudao.reads.turn_tables import TurnTables
+        from web_operation_agent.execution.turn_tables import TurnTables
         tables = TurnTables(BASELINE_SESSION_HANDOFFS)
         self.addCleanup(tables.close)
         tables.add(path="example/list", params={},
@@ -962,7 +962,7 @@ class Phase47Step1BaseTests(unittest.TestCase):
     def test_clean_user_answer_strips_internal_receipts_and_redacts_initial_passwords(self):
         from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
         from web_operation_agent_yudao.executor.slim_loop import _clean_user_answer
-        from web_operation_agent_yudao.reads.api_content import redacted
+        from web_operation_agent.execution.turn_tables import redact_api_content as redacted
 
         raw = ("共找到 2 条订单（依据回执 ev_535105f0d0ba_1、ev_535105f0d0ba_2），详见本轮行表 t1。"
                "系统配置账号初始密码为 123456，总金额为 123456 元，请自己填写初始密码后提交。")
@@ -990,7 +990,7 @@ class Phase47Step1BaseTests(unittest.TestCase):
         from unittest.mock import Mock
         from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
         from web_operation_agent_yudao.executor.slim_loop import TableReadTurnExecutor
-        from web_operation_agent_yudao.reads.turn_tables import TurnTables
+        from web_operation_agent.execution.turn_tables import TurnTables
 
         tables = TurnTables(BASELINE_SESSION_HANDOFFS)
         self.addCleanup(tables.close)

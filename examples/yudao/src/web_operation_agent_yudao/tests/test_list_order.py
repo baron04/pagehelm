@@ -625,7 +625,7 @@ class YudaoListOrderTests(unittest.TestCase):
 
     def test_finish_feedback_skips_list_order_bounce_after_write_handoff_or_cannot(self):
         from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
-        from web_operation_agent_yudao.reads.turn_tables import TurnTables
+        from web_operation_agent.execution.turn_tables import TurnTables
         from web_operation_agent_yudao.writes.write_intent import classify_write_intent
 
         tables = TurnTables(BASELINE_SESSION_HANDOFFS)

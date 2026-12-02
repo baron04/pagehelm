@@ -4,7 +4,7 @@ from datetime import date
 
 from web_operation_agent.goal.data import (DataRefused, EntitySchema, FieldSchema, LinkValue,
                                            Row, Schema, matches)
-from web_operation_agent.goal.resolve.extrema import resolve_extreme
+from web_operation_agent.goal.resolve.scope import resolve_extreme
 from web_operation_agent.goal.spec import Deliverable, GoalSpec, Metric
 from web_operation_agent.goal.resolve.indexing import index_from_schema
 from web_operation_agent.goal.resolve.resolver import Resolver

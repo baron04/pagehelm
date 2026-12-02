@@ -18,7 +18,7 @@ from web_operation_agent.planning.sourcetree import AccessDenied
 from web_operation_agent.business.tools.contracts import form_control_unavailable, matches_form_control
 from .forms import NativeFormState, YudaoFormPort, source_field_controls
 from .source_forms import SourceFormReader
-from ..reads.record_access import customer_can_edit
+from ..reads.client import customer_can_edit
 from web_operation_agent.schemas.browser import FORM_INPUT_CONTROLS
 
 REVIEWED_FILES = (

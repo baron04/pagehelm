@@ -21,7 +21,7 @@ from web_operation_agent.privacy import (
     has_unredacted_sensitive_assignment,
 )
 
-from ..reads.turn_tables import TurnReadError
+from web_operation_agent.execution.turn_tables import TurnReadError
 from ..writes.live_forms import SUBMIT_WORDS, plain
 from ..writes.write_intent import WriteIntent
 from .page_prompts import _control_name, _words

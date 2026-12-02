@@ -1412,7 +1412,7 @@ class FormHandoffSettlementTests(unittest.TestCase):
 
     def test_cannot_records_reason_category_and_keeps_answer_targets_for_non_fault(self):
         from web_operation_agent.execution.model_loop_contracts import AnswerTarget
-        from web_operation_agent.execution.navigation import BoundAnswerTarget
+        from web_operation_agent.execution.model_loop_dispatch import BoundAnswerTarget
         from web_operation_agent.execution.product import NON_FAULT_REASON_CATEGORIES, settle_terminal_outcome
 
         target = BoundAnswerTarget(

@@ -19,7 +19,7 @@ from web_operation_agent_yudao.executor.slim_loop import (
     _precomputed_dates,
     system_text,
 )
-from web_operation_agent_yudao.reads.turn_tables import TurnTables
+from web_operation_agent.execution.turn_tables import TurnTables
 from web_operation_agent_yudao.writes.write_intent import classify_write_intent
 
 

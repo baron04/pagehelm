@@ -12,10 +12,7 @@ from zoneinfo import ZoneInfo
 from web_operation_agent.goal.data import DataRefused
 from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
 
-from ..reads.api_content import (
-    fenced,
-    redacted,
-)
+from web_operation_agent.execution.turn_tables import fence_untrusted_data as fenced, redact_api_content as redacted
 from ..reads.client import cached_permission_info
 
 from .actor_knowledge_calls import (

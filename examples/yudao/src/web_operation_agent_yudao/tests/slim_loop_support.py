@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 from web_operation_agent.execution.model_loop_contracts import PageActionOutcome
 from web_operation_agent.goal.data import DataRefused
 from web_operation_agent.schemas.browser import ElementRef, PageObservation
-from web_operation_agent_yudao.reads.api_content import END
+from web_operation_agent.execution.turn_tables import END_UNTRUSTED as END
 
 def element(number: int, role: str, name: str = "", tag: str = "div", **attrs) -> ElementRef:
     return ElementRef(f"e{number}", role, name, tag, 1, attrs)

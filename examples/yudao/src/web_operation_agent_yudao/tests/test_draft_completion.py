@@ -14,7 +14,7 @@ from web_operation_agent.tests.execution.test_product_model_loop import LoopFixt
 from web_operation_agent_yudao.executor.page_prompts import SlimTurnContext
 from web_operation_agent_yudao.executor.slim_loop import (
     SlimTurnExecutor, TableReadTurnExecutor, YudaoLoopProcedures)
-from web_operation_agent_yudao.reads.turn_tables import TurnTables
+from web_operation_agent.execution.turn_tables import TurnTables
 from web_operation_agent_yudao.writes.write_intent import WriteIntent
 
 

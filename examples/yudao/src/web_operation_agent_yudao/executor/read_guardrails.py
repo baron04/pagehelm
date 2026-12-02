@@ -9,7 +9,7 @@ from web_operation_agent.execution.model_loop import (
     DeliveryFeedback,
     _selective_thinking_config,
 )
-from ..reads.turn_tables import TurnTables
+from web_operation_agent.execution.turn_tables import TurnTables
 from ..writes.write_intent import WriteIntent
 from .page_prompts import _ALL_ROWS
 

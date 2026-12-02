@@ -197,7 +197,7 @@ ReadOnlyWindowDraftSteps = _import_attr(
 TurnTables = _import_attr(
     "TurnTables",
     "web_operation_agent_yudao.turn_tables",
-    "web_operation_agent_yudao.reads.turn_tables",
+    "web_operation_agent.execution.turn_tables",
     "web_operation_agent_yudao.executor.turn_tables",
 )
 BACKEND_WRITE_ATOMICITY = _import_attr(

@@ -1,7 +1,7 @@
 """Explicit count groupings cannot silently become an overall total."""
 import unittest
 
-from web_operation_agent.goal.coverage import missing_group
+from web_operation_agent.goal.read_tools import missing_group
 from web_operation_agent.goal.index import ApplicationIndex, IndexEntity, IndexField
 from web_operation_agent.goal.spec import Deliverable, Metric
 

@@ -411,7 +411,7 @@ def _run_turn(executor: YudaoTurnExecutor, prompt: str, ledger: Ledger, principa
     obs = observation()
     state = _build_turn_state(executor, prompt, ledger, principal, obs)
     executor.conversation_state = ConversationState()
-    from web_operation_agent_yudao.reads.turn_tables import TurnTables
+    from web_operation_agent.execution.turn_tables import TurnTables
 
     captured = {}
     orig_close = TurnTables.close

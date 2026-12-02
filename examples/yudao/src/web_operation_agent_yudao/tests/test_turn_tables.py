@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
-from web_operation_agent_yudao.reads.turn_tables import TurnReadError, TurnTables, date_range
+from web_operation_agent.execution.turn_tables import TurnReadError, TurnTables, date_range
 
 
 class TurnTablesTest(unittest.TestCase):

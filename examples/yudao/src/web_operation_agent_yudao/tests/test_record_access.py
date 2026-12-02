@@ -1,7 +1,7 @@
 """CRM edit facts use exact application permission rows, never the DOM."""
 import unittest
 from web_operation_agent.business.errors import BusinessToolContractError
-from web_operation_agent_yudao.reads.record_access import contact_can_edit, customer_can_edit
+from web_operation_agent_yudao.reads.client import contact_can_edit, customer_can_edit
 
 
 class CrmRecordAccessTests(unittest.TestCase):

@@ -2,7 +2,7 @@
 import unittest
 
 from web_operation_agent.privacy import SessionHandoffPolicy
-from web_operation_agent_yudao.reads.api_content import BEGIN, END, composed, fenced, program_lines, redacted
+from web_operation_agent.execution.turn_tables import BEGIN_UNTRUSTED as BEGIN, END_UNTRUSTED as END, compose_fenced_lines as composed, fence_untrusted_data as fenced, program_lines, redact_api_content as redacted
 
 
 class RedactionTests(unittest.TestCase):

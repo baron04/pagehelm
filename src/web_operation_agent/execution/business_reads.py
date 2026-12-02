@@ -11,7 +11,10 @@ from ..business.errors import BusinessToolError, BusinessToolPermissionError, Bu
 from ..business.entities import QUERY_ENTITY_RECORDS_TOOL
 from ..business.goal_candidates import RESOLVE_GOAL_CANDIDATES_TOOL
 from .knowledge_tools import finish_with_clarification
-from .goal_metrics import materialize_goal_metrics
+import time
+
+from ..answer.computation import ComputationRefused, ComputationRequest, run as run_computation
+from ..answer.evidence import QueryEvidence
 from .prompts import CLARIFICATION_CHOICE_LIMIT, _assistant_call, _tool_result, _trim
 from .routes import observation_is_at_route
 from .runstate import _Next, _Turn
@@ -359,3 +362,44 @@ def execute_business_read(session, turn: "_Turn", call: dict, name: str, args: d
     messages += [_assistant_call(call), _tool_result(call, feedback)]
     messages = _trim(messages, session.keep_observations)
     return session._resume(turn, messages, obs, successful_business_tools)
+
+
+def materialize_goal_metrics(turn: TurnEvidence, recorded: tuple[str, ...], *,
+                             tool: str, goals: tuple[AnswerGoal, ...],
+                             step: int) -> tuple[str, ...]:
+    """Compute only what the frozen goal requested from this read's verified query.
+
+    An exact count needs no returned rows. A sum is attempted only when the adapter
+    certified exactly one additive field; the existing computation contract still
+    refuses partial rows, mixed currencies and unread values. A refusal here is not a
+    guessed zero or a new model step: the Agent can make a different bounded read.
+    """
+    goal = next((item for item in goals if item.target_read_tool == tool), None)
+    queries = [ref for ref in recorded
+               if isinstance(turn.get(ref), QueryEvidence)]
+    if goal is None or len(queries) != 1:
+        return ()
+    query_ref = queries[0]
+    query = turn.get(query_ref)
+    assert isinstance(query, QueryEvidence)
+    produced = []
+    for measure in ("count", "sum"):
+        if measure not in goal.measures:
+            continue
+        if measure == "count" and not query.count_exact:
+            continue
+        if (measure == "sum"
+                and (not query.covers_whole_scope
+                     or len(query.summable_fields) != 1)):
+            continue
+        request = ComputationRequest(
+            operation=measure, over=(query_ref,),
+            field_name=query.summable_fields[0] if measure == "sum" else "")
+        try:
+            item = run_computation(turn, request, evidence_id=f"goal-{measure}#{step}",
+                                   observed_at=str(time.time()))
+        except ComputationRefused:
+            continue
+        if item.covers_whole_scope:
+            produced.append(item.evidence_id)
+    return tuple(produced)

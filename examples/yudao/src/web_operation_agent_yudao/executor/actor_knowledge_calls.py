@@ -11,8 +11,8 @@ import re
 from web_operation_agent.execution.read_summary import SummaryRefused, parse_summary_spec
 from web_operation_agent.goal.data import DataRefused
 
-from ..reads.api_content import REDACTED, composed, redacted
-from ..reads.turn_tables import TurnReadError
+from web_operation_agent.execution.turn_tables import REDACTED, compose_fenced_lines as composed, redact_api_content as redacted
+from web_operation_agent.execution.turn_tables import TurnReadError
 from .page_prompts import _ALL_ROWS, _API_CHARS, _GROUPS
 
 

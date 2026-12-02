@@ -14,7 +14,7 @@ from web_operation_agent.business.convention_writes import WriteRouteCapability
 from web_operation_agent.business.tools.contracts import form_control_unavailable
 from web_operation_agent.privacy import redact_sensitive_assignments
 
-from ..reads.turn_tables import TurnReadError, date_range
+from web_operation_agent.execution.turn_tables import TurnReadError, date_range
 from ..writes.convention_writes import YUDAO_WRITE_ROUTE_CAPABILITY
 from ..writes.live_forms import SUBMIT_WORDS, plain
 from ..writes.write_intent import WriteIntent

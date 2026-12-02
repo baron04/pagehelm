@@ -1,7 +1,7 @@
 """Shared planning fixtures and model doubles; contains no test cases."""
 from pathlib import Path
 
-from web_operation_agent.planning.contract import _segment_from_template
+from web_operation_agent.planning.contract_validation import _segment_from_template
 from web_operation_agent.tests.support.chat_port_contract import CancellableChatDouble
 from web_operation_agent.tests.support.route_fixture import FIXTURE_ROUTE_PORT
 from web_operation_agent.tests.support.source_fixture import fixture_source_map

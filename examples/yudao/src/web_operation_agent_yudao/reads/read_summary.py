@@ -16,7 +16,7 @@ from web_operation_agent.execution.read_summary import (
     SummarySpec, compute_summary,
 )
 
-from .api_content import REDACTED
+from web_operation_agent.execution.turn_tables import REDACTED
 
 
 _MONEY = re.compile(r"price|amount|money|balance|deposit|cost|income|expenditure|金额|单价|价格|余额|货币|人民币|(?:单位.{0,3})[元分]", re.I)

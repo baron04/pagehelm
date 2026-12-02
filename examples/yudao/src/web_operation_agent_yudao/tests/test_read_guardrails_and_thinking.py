@@ -10,7 +10,7 @@ from web_operation_agent.schemas.browser import PageObservation
 from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
 from web_operation_agent_yudao.executor.procedures import YudaoProceduresBase
 from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
-from web_operation_agent_yudao.reads.turn_tables import TurnTables
+from web_operation_agent.execution.turn_tables import TurnTables
 
 
 def _make_knowledge(docs: dict, pages_fn):

@@ -29,8 +29,8 @@ from web_operation_agent.privacy import redact_sensitive_assignments
 from web_operation_agent.schemas.browser import MAX_SCROLL_PAGES
 
 from ..reads import bound_data_reads
-from ..reads.api_content import fenced, redacted
-from ..reads.turn_tables import TurnReadError, date_range
+from web_operation_agent.execution.turn_tables import fence_untrusted_data as fenced, redact_api_content as redacted
+from web_operation_agent.execution.turn_tables import TurnReadError, date_range
 from ..writes.live_forms import SUBMIT_WORDS, observed_radio_choices, plain
 from ..writes.write_intent import WriteIntent
 from .actor_knowledge import ActorKnowledge, QueryParametersError

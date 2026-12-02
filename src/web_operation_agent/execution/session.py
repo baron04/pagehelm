@@ -39,8 +39,9 @@ from ..business.forms import ApplicationFormPort, ApplicationFormTools
 from ..business.form_entries import FormEntryDiscoveryPort, FormEntryTools
 from ..business.errors import BusinessToolPermissionError
 from ..business.text import trigger_requests_action
-from ..planning.contract import (ContractPlanner, PlanningFailed, _segment_from_template,
-                                expand_terms)
+from ..planning.contract_planner import ContractPlanner
+from ..planning.contract_validation import PlanningFailed, _segment_from_template
+from ..planning.contract_inputs import expand_terms
 from ..planning.retrieval import EvidenceBundle, SourceRetriever
 from ..business.controlplane import ControlPlaneClient, ControlPlaneError
 from ..modeling.egress import AuditedChat, ProviderEgressError

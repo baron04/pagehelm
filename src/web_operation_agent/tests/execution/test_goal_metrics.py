@@ -5,7 +5,7 @@ import unittest
 
 from web_operation_agent.answer.evidence import Origin, QueryEvidence, TurnEvidence
 from web_operation_agent.answer.goal_scope import AnswerGoal
-from web_operation_agent.execution.goal_metrics import materialize_goal_metrics
+from web_operation_agent.execution.business_reads import materialize_goal_metrics
 
 
 class GoalMetricsTest(unittest.TestCase):
