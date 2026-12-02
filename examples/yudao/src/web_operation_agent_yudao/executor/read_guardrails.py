@@ -11,6 +11,7 @@ from web_operation_agent.execution.model_loop import (
 )
 from ..reads.turn_tables import TurnTables
 from ..writes.write_intent import WriteIntent
+from .page_prompts import _ALL_ROWS
 
 
 _ARITHMETIC_AGG_RE = re.compile(
@@ -20,6 +21,9 @@ _ARITHMETIC_AGG_RE = re.compile(
 _SINGLE_PAGE_OR_TOPN_RE = re.compile(r"第\s*\d+\s*页|前\s*\d+\s*[条个项行名]|top\s*\d+", re.I)
 _FULL_SCOPE_OR_FILTER_RE = re.compile(
     r"全部|所有|列出|有哪些|清单|明细|合计|总计|总额|总金额|总价|筛选|最高|最低|最大|最小|最[早晚]"
+)
+_LIST_OR_EXTREMUM_RE = re.compile(
+    r"列出|有哪些|清单|明细|合计|总计|总额|总金额|总价|筛选|最高|最低|最大|最小|最[早晚]"
 )
 _PURE_COUNT_CUE_RE = re.compile(r"总数|多少[条个张笔单]|几[条个张笔单]|多少行")
 _ZERO_OR_EMPTY_ANSWER_RE = re.compile(r"0\s*[条个笔]|没有|暂无|为空|未找到|不存在")
@@ -501,14 +505,32 @@ class SlimReadGuardrailsMixin:
             tinfo = incomplete_tables[-1]
             row_n, tot_n = int(tinfo.get("row_count") or 0), int(tinfo["total"])
             disclosed = bool(
-                re.search(rf"未读全|未翻页|{row_n}\s*/\s*{tot_n}|(?:仅|只)[读含展列返].*{row_n}", answer_text)
+                re.search(rf"未读全|未翻页|超过.*上限|超限|{row_n}\s*/\s*{tot_n}|(?:仅|只)[读含展列返].*{row_n}", answer_text)
             )
-            wants_scope = bool(_FULL_SCOPE_OR_FILTER_RE.search(prompt_text)) or (
-                "统计" in prompt_text and not _PURE_COUNT_CUE_RE.search(prompt_text)
+            answer_digits = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", answer_text)
+            has_total = str(tot_n) in answer_digits
+            pure_count_prompt = (
+                bool(_PURE_COUNT_CUE_RE.search(prompt_text))
+                and not bool(_ARITHMETIC_AGG_RE.search(prompt_text))
+                and not bool(_LIST_OR_EXTREMUM_RE.search(prompt_text))
             )
-            needs_full = wants_scope or (str(tot_n) not in answer_text)
+            wants_scope = (
+                bool(_FULL_SCOPE_OR_FILTER_RE.search(prompt_text)) and not pure_count_prompt
+            ) or ("统计" in prompt_text and not _PURE_COUNT_CUE_RE.search(prompt_text))
+            needs_full = wants_scope or not has_total
             if needs_full and not disclosed:
                 turn["incomplete_read_bounced"] = True
+                if tot_n > _ALL_ROWS:
+                    return _fire(
+                        "incomplete_pagination_read",
+                        f"接口 {tinfo.get('path')} 共有 total={tot_n} 条，超过单次全量读取上限（{_ALL_ROWS} 条），"
+                        f"本轮行表仅读到首页 {row_n} 条（complete=False）；"
+                        f"不得把首页截断结果当作全量聚合/完整名单交付。请先补充接口原生筛选条件将范围缩小至 {_ALL_ROWS} 条以内，"
+                        "或如实说明超限未读全；若用户仅问当前接口条件下的总数，可直接准确引用服务端返回的 total。",
+                        path=str(tinfo.get("path") or ""),
+                        row_count=row_n,
+                        total=tot_n,
+                    )
                 return _fire(
                     "incomplete_pagination_read",
                     f"接口 {tinfo.get('path')} 共有 total={tot_n} 条，本轮行表仅读到 {row_n} 条（complete=False）；"

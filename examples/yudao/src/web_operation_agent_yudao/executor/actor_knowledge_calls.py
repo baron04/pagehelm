@@ -268,11 +268,11 @@ class ActorKnowledgeCallsMixin:
         if seen is not None and len(set(seen)) != len(seen):
             return data, rows, total, False, 1
         requests = 1
-        if follow and rows and len(rows) < min(total, _ALL_ROWS):
+        if follow and rows and total <= _ALL_ROWS and len(rows) < total:
             if seen is None:
                 return data, rows, total, False, requests
             visited = set(seen)
-            while len(rows) < min(total, _ALL_ROWS):
+            while len(rows) < total:
                 page += 1
                 requests += 1
                 if callable(on_page):
@@ -921,11 +921,20 @@ class ActorKnowledgeCallsMixin:
                 and isinstance(info.get("total"), int)
                 and info["total"] > int(info.get("row_count") or 0)
             ):
-                out.append(
-                    f"【未读全警告】本接口共有 total={info['total']} 条，当前仅读到 {info['row_count']} 条（complete=False）；"
-                    f"若需列出全部、统计、筛选或找极值，请加大 pageSize 或传 fields 翻页读全后再汇总，"
-                    f"不得拿单页 {info['row_count']}/{info['total']} 当全量答复。"
-                )
+                if info["total"] > _ALL_ROWS:
+                    out.append(
+                        f"【超过单次全量读取上限】本接口共有 total={info['total']} 条，"
+                        f"超过单次全量读取上限（{_ALL_ROWS} 条），本次仅返回首页 {info['row_count']} 条（complete=False）；"
+                        f"若仅需回答当前接口条件下的总数，可直接引用服务端返回的 total={info['total']}；"
+                        f"若需列全、客户端筛选、分组或聚合计算，请先补充接口原生筛选条件将范围缩小至 {_ALL_ROWS} 条以内，"
+                        f"否则请如实说明超限无法全量核实，不得拿首页 {info['row_count']}/{info['total']} 当全量答复。"
+                    )
+                else:
+                    out.append(
+                        f"【未读全警告】本接口共有 total={info['total']} 条，当前仅读到 {info['row_count']} 条（complete=False）；"
+                        f"若需列出全部、统计、筛选或找极值，请加大 pageSize 或传 fields 翻页读全后再汇总，"
+                        f"不得拿单页 {info['row_count']}/{info['total']} 当全量答复。"
+                    )
             observed = prepared["row_sink_payload"]["rows"]
             if observed:
                 nested_hints: list[str] = []

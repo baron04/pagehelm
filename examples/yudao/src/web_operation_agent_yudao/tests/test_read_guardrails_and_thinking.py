@@ -219,6 +219,30 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         tables_cnt.add(path="hrm/post/page", params={}, rows=[{"id": 1}, {"id": 2}], total=2, complete=True)
         self.assertEqual(loop_cnt._finish_feedback(s_cnt, {"read_tables_used": True}, {"status": "done", "answer": "共有 2 条。"}), "")
 
+        # 3b. Over-cap table (>2000): warns about cap, accepts comma-formatted pure total count,
+        # and still rejects undisclosed full-list claims with over-cap guidance.
+        docs_crm = {"paths": {"/admin-api/crm/contact/page": {"get": {"parameters": [], "responses": {}}}}}
+        know_crm = _make_knowledge(docs_crm, lambda *_a, **_kw: ({"list": rows, "total": 10257}, rows, 10257, False, 1))
+        loop_crm, _p_crm, s_crm, tables_crm, _ctx_crm, _ev_crm = _make_loop(
+            "所有 CRM 联系人一共有多少个?", know=know_crm, page_route="/crm/contact",
+        )
+        txt_crm = know_crm.call_api("/admin-api/crm/contact/page", {"pageNo": 1, "pageSize": 10}, row_sink=tables_crm.add)
+        self.assertIn("【超过单次全量读取上限】本接口共有 total=10257 条", txt_crm)
+        self.assertIn("超过单次全量读取上限（2000 条）", txt_crm)
+        self.assertEqual(
+            loop_crm._finish_feedback(s_crm, {"read_tables_used": True}, {"status": "done", "answer": "CRM 联系人共 10,257 个。"}),
+            "",
+        )
+        loop_list, _p_list, s_list, tables_list, _ctx_list, _ev_list = _make_loop(
+            "列出所有 CRM 联系人", know=know_crm, page_route="/crm/contact",
+        )
+        tables_list.add(path="crm/contact/page", params={}, rows=rows, total=10257, complete=False)
+        fb_over = loop_list._finish_feedback(s_list, {"read_tables_used": True}, {"status": "done", "answer": "以下是全部联系人名单。"})
+        self.assertNotEqual(fb_over, "")
+        self.assertEqual(fb_over.code, "incomplete_pagination_read")
+        self.assertIn("超过单次全量读取上限（2000 条）", fb_over.message)
+        self.assertNotIn("请传 fields 或增大 pageSize 翻页读全", fb_over.message)
+
         # 4. Single-record detail read preserves list[dict] arrays (e.g. products/receivers) and emits nested SQL hints, while filtering secrets
         detail = {
             "id": 11,

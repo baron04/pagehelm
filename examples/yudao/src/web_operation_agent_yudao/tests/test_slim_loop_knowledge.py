@@ -780,26 +780,26 @@ class KnowledgeTests(unittest.TestCase):
         self.assertLess(len(long), 10_600)
         self.assertRegex(long, r"next_row_offset=\d+；其余 \d+ 行尚未展示")
 
-    def test_more_than_five_thousand_rows_never_gets_a_partial_aggregate(self):
+    def test_more_than_all_rows_short_circuits_on_first_page_without_partial_aggregate(self):
         class LargeClient(Client):
             def get(self, path, **params):
                 if path != "deals/page":
                     return super().get(path, **params)
                 self.calls.append((path, params))
                 page, size = params["pageNo"], params["pageSize"]
-                return {"total": 20001, "list": [
-                    {"id": n + 1, "totalPrice": 999999 if n == 20000 else 1}
-                    for n in range((page - 1) * size, min(page * size, 20001))]}
+                return {"total": 2001, "list": [
+                    {"id": n + 1, "totalPrice": 999999 if n == 2000 else 1}
+                    for n in range((page - 1) * size, min(page * size, 2001))]}
 
         client = LargeClient()
         text = ActorKnowledge(client, lambda: DOCS).call_api(
             "deals/page", {"pageNo": 1, "pageSize": 100}, ["totalPrice"])
-        self.assertIn("total=20001（符合条件的总数），本次读了 20000 行", text)
+        self.assertIn("total=2001（符合条件的总数），本次读了 100 行", text)
         self.assertIn("没有读完符合条件的全部记录", text)
-        self.assertNotIn("totalPrice（20000 行）", text)
+        self.assertNotIn("totalPrice（100 行）", text)
         self.assertNotIn("最大 999999", text)
         self.assertEqual([params["pageNo"] for path, params in client.calls
-                          if path == "deals/page"], list(range(1, 201)))
+                          if path == "deals/page"], [1])
 
     def test_one_thousand_one_rows_gets_a_complete_aggregate(self):
         class LargeClient(Client):

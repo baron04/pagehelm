@@ -406,7 +406,7 @@ const submit = () => JobApi.updateJob(formData.value)
     def test_fix6_param_desc_pagesize_clamp_20k_dedup_empty_badge_and_loop_guard(self):
         self.assertEqual(TABLE_MAX_ROWS, 20000)
         self.assertEqual(SUMMARY_MAX_ROWS, 20000)
-        self.assertEqual(_ALL_ROWS, 20000)
+        self.assertEqual(_ALL_ROWS, 2000)
 
         long_desc = "参数前半段说明，逗号后半段关键枚举值说明（0=草稿，1=进行中，2=已完成）"
         docs = {

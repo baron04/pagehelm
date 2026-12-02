@@ -37,7 +37,7 @@ _PAGE_CHARS = 9_000
 #: the run's input-token ceiling before it can answer.
 _API_CHARS = 5_000
 #: How many rows a read of chosen columns follows the pages for.
-_ALL_ROWS = 20_000
+_ALL_ROWS = 2_000
 #: The most kinds a chosen column's rows are counted and summed by.
 _GROUPS = 32
 
@@ -109,7 +109,7 @@ TOOLS = [
         "path": {"type": "string"},
         "params": {"type": "string", "maxLength": 8000, "description": "查询参数 JSON 字符串，如 {\"pageNo\":1,\"pageSize\":20}"},
         "fields": {"type": "array", "items": {"type": "string"}, "description":
-                   "指定写入内存行表的字段（分页最多读 20000 行）；未指定只读单页。"}},
+                   "仅需拉全量明细写入内存行表做 SQL 过滤/聚合/列全时传入（总数 ≤ 2000 行自动翻全，超限只返首页）；纯查总数（无客户端二次筛选）或只需首页样本时不传 fields，直接读单页返回的 total 即可。"}},
         ["path"]),
     _tool("highlight", "标出当前页面中已确认归属目标记录的业务按钮交给用户自行点击（不会点击执行）。", {
         "index": {"type": "integer"},
