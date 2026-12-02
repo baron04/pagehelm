@@ -6,6 +6,7 @@ import json
 import unittest
 
 from web_operation_agent.modeling.observability import RuntimeObservability, parse_traceparent
+from web_operation_agent.state.ports import InProcessEventBus
 from web_operation_agent.transport.asgi_gateway import create_asgi_app
 from web_operation_agent.transport.registry import RemoteSessionRegistry
 
@@ -192,6 +193,61 @@ class ASGIGatewayTests(unittest.TestCase):
             )
             self.assertEqual(st_big, 413)
             self.assertEqual(json.loads(body_big)["code"], "payload_too_large")
+
+        asyncio.run(run())
+
+    def test_in_process_event_bus_eliminates_sse_lost_wakeup_race(self):
+        registry = RemoteSessionRegistry()
+        bus = InProcessEventBus()
+        grant, channel = registry.create(allowed_origins=["https://app.example"], session_id="sess-race-1")
+        app = create_asgi_app(registry, sse_wait_s=1.0, async_event_waiter=bus.wait_for_event)
+
+        async def run():
+            hello_payload = json.dumps({
+                "schema_version": 1,
+                "session_id": grant.session_id,
+                "client_id": "tab-race",
+                "runtime_instance_id": "rt-race",
+                "runtime": "woa-embedded-runtime",
+                "capabilities": ["observe"],
+                "page_origin": "https://app.example",
+            }).encode()
+            st_h, _, body_h = await _call_asgi(
+                app, "POST", f"/v1/sessions/{grant.session_id}/hello",
+                headers={
+                    "Authorization": f"Bearer {grant.client_token}",
+                    "Origin": "https://app.example",
+                    "Content-Type": "application/json",
+                },
+                body=hello_payload,
+            )
+            self.assertEqual(st_h, 200)
+            lease_id = json.loads(body_h)["lease_id"]
+            st_i, _, body_i = await _call_asgi(
+                app, "GET", f"/v1/sessions/{grant.session_id}/events",
+                headers={
+                    "Authorization": f"Bearer {grant.client_token}",
+                    "Origin": "https://app.example",
+                    "X-WOA-Lease": lease_id,
+                },
+            )
+            self.assertEqual(st_i, 200)
+            cursor = [l[4:].strip() for l in body_i.decode().splitlines() if l.startswith("id: ")][-1]
+
+            # Publish and notify BEFORE GET /events enters waiter: must return immediately, never stall
+            ev = channel.publish("progress", {"label": "race-free"})
+            bus.notify(grant.session_id, ev.event_id)
+            st_r, _, body_r = await _call_asgi(
+                app, "GET", f"/v1/sessions/{grant.session_id}/events",
+                headers={
+                    "Authorization": f"Bearer {grant.client_token}",
+                    "Origin": "https://app.example",
+                    "X-WOA-Lease": lease_id,
+                    "Last-Event-ID": cursor,
+                },
+            )
+            self.assertEqual(st_r, 200)
+            self.assertIn("race-free", body_r.decode("utf-8"))
 
         asyncio.run(run())
 

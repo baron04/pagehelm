@@ -129,6 +129,22 @@ class StoragePortContractTests(unittest.TestCase):
             t.join(2)
             self.assertTrue(woke)
 
+            # Pre-wait notify with newer cursor closes the lost-wakeup race immediately
+            bus.notify("s-race", "e00000002")
+            t0 = time.perf_counter()
+            woke_fast = await bus.wait_for_event("s-race", "e00000001", 2.0)
+            self.assertTrue(woke_fast)
+            self.assertLess(time.perf_counter() - t0, 0.2)
+
+            # Same or older event_id does not spuriously wake waiter
+            stale = await bus.wait_for_event("s-race", "e00000002", 0.03)
+            self.assertFalse(stale)
+
+            # forget() clears tracked session cursor
+            bus.forget("s-race")
+            after_forget = await bus.wait_for_event("s-race", "e00000001", 0.03)
+            self.assertFalse(after_forget)
+
         asyncio.run(run())
 
     def test_redis_write_rate_limit_enforces_rolling_window_and_isolation(self):

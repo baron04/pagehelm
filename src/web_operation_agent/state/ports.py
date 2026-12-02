@@ -86,21 +86,52 @@ class SessionEventBus(Protocol):
     async def wait_for_event(self, session_id: str, cursor: str, timeout_s: float) -> bool: ...
 
 
+def _event_id_is_newer(latest: str, cursor: str) -> bool:
+    """Return True when ``latest`` is strictly ahead of ``cursor``."""
+    if not latest:
+        return False
+    if not cursor:
+        return True
+    if latest == cursor:
+        return False
+    if (len(latest) >= 2 and latest[0] == "e" and latest[1:].isdigit()
+            and len(cursor) >= 2 and cursor[0] == "e" and cursor[1:].isdigit()):
+        return int(latest[1:]) > int(cursor[1:])
+    return True
+
+
 class InProcessEventBus:
     """Thread-safe to asyncio event notifier bridging sync turn workers to ASGI SSE.
 
-    Synchronous workers call ``notify(session_id)`` from any thread; idle ASGI SSE
+    Synchronous workers call ``notify(session_id, event_id)`` from any thread; idle ASGI SSE
     coroutines await ``wait_for_event(session_id, cursor, timeout_s)`` on the event loop
-    with zero blocked threads.
+    with zero blocked threads. Tracking the latest notified ``event_id`` per session closes
+    the lost-wakeup window between checking ``events_after(..., wait_s=0.0)`` and registering
+    the waiter.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_tracked_sessions: int = 10_000) -> None:
+        if type(max_tracked_sessions) is not int or max_tracked_sessions < 1:
+            raise ValueError("max_tracked_sessions must be a positive integer")
         self._lock = threading.Lock()
+        self._max_tracked_sessions = max_tracked_sessions
         self._waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+        self._latest_event_id: dict[str, str] = {}
+
+    def forget(self, session_id: str) -> None:
+        """Drop tracked cursor state when a session is retired."""
+        with self._lock:
+            self._latest_event_id.pop(session_id, None)
 
     def notify(self, session_id: str, event_id: str = "") -> None:
-        del event_id
         with self._lock:
+            if event_id:
+                prev = self._latest_event_id.get(session_id, "")
+                if _event_id_is_newer(event_id, prev):
+                    self._latest_event_id.pop(session_id, None)
+                    self._latest_event_id[session_id] = event_id
+                    while len(self._latest_event_id) > self._max_tracked_sessions:
+                        self._latest_event_id.pop(next(iter(self._latest_event_id)))
             targets = list(self._waiters.get(session_id, ()))
         for loop, event in targets:
             if not loop.is_closed():
@@ -110,11 +141,13 @@ class InProcessEventBus:
                     pass
 
     async def wait_for_event(self, session_id: str, cursor: str, timeout_s: float) -> bool:
-        del cursor
         loop = asyncio.get_running_loop()
         event = asyncio.Event()
         entry = (loop, event)
         with self._lock:
+            latest = self._latest_event_id.get(session_id, "")
+            if latest and _event_id_is_newer(latest, cursor):
+                return True
             self._waiters.setdefault(session_id, set()).add(entry)
         try:
             await asyncio.wait_for(event.wait(), timeout=max(0.0, float(timeout_s)))

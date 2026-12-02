@@ -374,14 +374,12 @@ def create_asgi_app(
                         return
                     cursor = headers.get("last-event-id", "")
                     if async_event_waiter is not None:
-                        events = await asyncio.to_thread(
-                            channel.events_after, cursor, lease_id=lease_id, wait_s=0.0
-                        )
+                        # wait_s=0.0 is a pure non-blocking in-memory slice; running it inline
+                        # avoids ThreadPoolExecutor hops and closes the SSE lost-wakeup window.
+                        events = channel.events_after(cursor, lease_id=lease_id, wait_s=0.0)
                         if not events and sse_wait_s > 0:
                             await async_event_waiter(session_id, cursor, sse_wait_s)
-                            events = await asyncio.to_thread(
-                                channel.events_after, cursor, lease_id=lease_id, wait_s=0.0
-                            )
+                            events = channel.events_after(cursor, lease_id=lease_id, wait_s=0.0)
                     else:
                         events = await asyncio.to_thread(
                             channel.events_after, cursor, lease_id=lease_id, wait_s=sse_wait_s
