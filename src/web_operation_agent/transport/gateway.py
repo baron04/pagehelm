@@ -408,7 +408,7 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
             self._cors(session_id)
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers",
-                             "Authorization, Content-Type, Last-Event-ID, X-WOA-Lease")
+                             "Authorization, Content-Type, Last-Event-ID, X-WOA-Lease, traceparent")
             self.send_header("Access-Control-Max-Age", "600")
             self.send_header("Content-Length", "0")
             try:
