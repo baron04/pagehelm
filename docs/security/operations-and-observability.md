@@ -7,7 +7,7 @@ This page covers online deployment and runtime operations: rollout scripts, heal
 
 ## 1. Online Deployment (`./deploy`)
 
-Hosted deployments default to `read-only` (writes, edit prefill, and user-facing source lookup disabled), with read-only HTTP method guards on static assets and proxy paths:
+Hosted deployments inherit the same explicit write policy as local environments: form prefill and adapter-reviewed write operations (with visible single-use confirmation cards and same-actor readback) are enabled unless `WOA_READ_ONLY=true` is set in `/opt/yudao/agent.env`. Static assets and proxy paths keep read-only HTTP method guards, and user-facing source lookup stays disabled:
 
 ```bash
 cp deploy.example.toml deploy.local.toml   # Set ssh_target and public_origin (git-ignored)

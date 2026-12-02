@@ -107,7 +107,7 @@ Integration happens on the server, and the core contains no application-specific
 ## Documentation & License
 
 - **Getting Started & Integration:** [Docs Home](docs/index.md) · [Local Demo Quickstart](docs/integration/quickstart.md) · [Declarative Application Onboarding](docs/integration/onboarding.md) · [Skills & Typed Writes](docs/integration/skills-and-writes.md)
-- **Architecture & Runtime:** [Architecture Overview](docs/architecture/overview.md) · [Execution & Browser Runtime](docs/architecture/execution-and-runtime.md)
+- **Architecture & Evaluation:** [Architecture Overview](docs/architecture/overview.md) · [Execution & Browser Runtime](docs/architecture/execution-and-runtime.md) · [Evaluation & Verification](docs/evaluation/methodology-and-harness.md)
 - **Security & Operations:** [Write Safety & Privacy](docs/security/verified-writes.md) · [Deployment & Operations](docs/security/operations-and-observability.md)
 - **Reference:** [Configuration & Protocol](docs/reference/protocol-and-configuration.md) · [Tools, Capabilities & Checks](docs/reference/tools-and-capabilities.md)
 - **Status & Licensing:** PageHelm is in alpha. Validate integrations in isolated, resettable test environments before deploying to live systems. [SECURITY](SECURITY.md) · [LICENSE](LICENSE) · [THIRD_PARTY](THIRD_PARTY.md)

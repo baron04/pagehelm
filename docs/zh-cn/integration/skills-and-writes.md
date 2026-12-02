@@ -47,18 +47,18 @@ skills/<kebab-case-name>/
 
 参考实现见 `testapps/contacts/adapter.py`（`TypedWriteSpec`）、`testapps/contacts/declarative/declarative_writes.py`、`src/web_operation_agent/business/compiled_writes.py` 与 `src/web_operation_agent/business/write_pipeline.py`（提供 `change_detail`、`create_detail`、`preserved_detail`、`side_effect_detail`、`derived_detail`、`target_rule_detail`、`body_detail` 辅助构造函数）。
 
-## 三、扁平对称约定更新（`ConventionWritePort`）
+## 三、编译型扁平写入与约定更新（`CompiledWrites` / `ConventionWritePort`）
 
-如果系统存在大量结构简单的编辑实体，为每个实体手写写工具成本较高。在 `GoalPort.capabilities()` 声明 `"updates"` 后，可通过 `DeclarativeConventionWritePort`（`testapps/contacts/declarative/declarative_writes.py`）或核心层的 `ConventionWritePort` / `CompiledWrites`（`src/web_operation_agent/business/convention_writes.py`、`src/web_operation_agent/business/compiled_writes.py`）自动派生写入能力：
+大型管理后台包含数十个简单编辑实体，逐一编写专用写工具维护成本过高。在 `GoalPort.capabilities()` 声明 `"updates"` 后，PageHelm 支持通过 `CompiledWrites`（`src/web_operation_agent/business/compiled_writes.py`，默认模式 `WOA_COMPILED_WRITES_MODE=clean_flat`）与 `ConventionWritePort`（`src/web_operation_agent/business/convention_writes.py`）自动派生受控扁平写操作：
 
-- **字段规范（`ConventionFieldSpec`）**：仅面向读写 1:1 往返对称的顶层标量字段（`string`、`integer`、`number`、`boolean`、`id_array`），支持定点单位缩放（`unit_scale`，如人民币分 `100`）与时间戳格式（`epoch_ms`、`datetime`、`date`）。
-- **敏感字段排除**：字段名或标签匹配 `DEFAULT_SECRET_FIELD_PATTERN`（密码、密钥、Token 等）的字段不会暴露给约定更新。
-- **派生操作与安全链路**：自动派生 `update_record` 与两态可逆的 `toggle_record_status`，均按 `verify_actor` -> `resolve_target` -> `read_record` -> 审批卡 -> `recheck_bindings` 派发前复读 -> 单飞派发 -> 同主体全量非易失字段回读的链路执行。
+- **三道静态清洗（`clean_flat`）**：自动剔除含密码/敏感字段/文件上传、伴生删建副作用、复杂非对称嵌套子表或无法同账号回读验证的接口，仅放行读写对称的顶层扁平写入。
+- **字段规范（`ConventionFieldSpec`）**：面向 `string`、`integer`、`number`、`boolean`、`id_array` 标量字段，支持定点单位缩放（`unit_scale`，如人民币分 `100`）与时间戳格式（`epoch_ms`、`datetime`、`date`），自动排除 `DEFAULT_SECRET_FIELD_PATTERN` 敏感字段。
+- **外键溯源约束**：仅声明 `reference_entity` 的外键允许根据本轮同账号已读记录把显示名绑定为 ID；同名多候选时触发 `need_input` 追问，不擅自猜测。
+- **统一安全链路**：自动派生的 `update_record`、扁平新建与两态 `toggle_record_status` 均走 `WritePipeline`（`verify_actor` -> `resolve_target` -> `read_record` -> 审批卡 -> `recheck_bindings` -> 单飞派发 -> 同主体回读）。
 
-## 四、原生表单提交与可撤销交接（`SubmitPort`）
+## 四、页面表单预填交接与行内状态提交（`SubmitPort`）
 
-对于未封装类型化接口、或用户需要在当前页面直接提交的表单与行操作，适配器可实现 `SubmitPort` 与 `SubmitConventions`（`src/web_operation_agent/execution/submit_contract.py`）：
+当写需求超出已审定的 Skill 或 `clean_flat` 范围（如复杂主子表表单、含密码/上传表单或删除操作）时，PageHelm 明确区分**页面表单**与**表格行内状态动作**：
 
-1. **声明记录约定（`SubmitConventions`）**：指定 `volatile_keys`（版本号、更新时间等复读时忽略的字段）、`record_key`、`line_key`、`name_key`、`epoch_zone` 与 `decode_write(status, body)`。
-2. **审批后单次点击（`request_submit`）**：先读取整张表单并校验值来源与追加保留，渲染审批卡片；批准后复读表单与后台记录，仅在一次性 `SubmitPermit` 下点击提交按钮一次并回读确认。
-3. **回退为预填交接（`MutationPrefillOffer` / `MutationPrefillPort`）**：用户选择“只填到表单，我自己提交”，或表单包含密码/上传控件（`credential_field`）及无法完整核验的字段时，切换为非授权预填，跳过受限控件并将焦点移至该控件，同时在面板保留“撤销本次自动填写”（`undoFormFill(turnId)`）。
+1. **页面表单：可撤销预填交接 + 交接后回读（`allow_form_submit=False`）**：页面表单一律不自动提交、不出表单审批卡（对页面表单调用 `request_submit` 会自动降级为预填交接）。助手通过 `fill_fields(then_highlight=...)` 填入已知字段，跳过密码和上传控件（`restricted_fields`）并保留面板“撤销本次自动填写”（`undoFormFill(turnId)`），高亮保存按钮交由用户点击，随后在同一回合内以同账号回读确认保存结果。
+2. **经审定的列表行内状态动作（`SubmitPort` / `SubmitConventions`）**：对在 `src/web_operation_agent/execution/submit_contract.py` 声明的表格行内操作（`row_id`），`request_submit` 校验值来源与 `volatile_keys` 后展示可见审批卡，用户批准后复读状态，在一次性 `SubmitPermit` 下点击一次并同账号回读核验。

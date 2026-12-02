@@ -47,18 +47,18 @@ Typed write tools separate proposal construction from irreversible execution:
 
 Reference implementations live in `testapps/contacts/adapter.py` (`TypedWriteSpec`), `testapps/contacts/declarative/declarative_writes.py`, `src/web_operation_agent/business/compiled_writes.py`, and `src/web_operation_agent/business/write_pipeline.py` (which provides `change_detail`, `create_detail`, `preserved_detail`, `side_effect_detail`, `derived_detail`, `target_rule_detail`, and `body_detail`).
 
-## 3. Symmetric Flat Convention Updates (`ConventionWritePort`)
+## 3. Compiled Flat Writes & Convention Updates (`CompiledWrites` / `ConventionWritePort`)
 
-Adapters that declare `"updates"` in `GoalPort.capabilities()` can use `DeclarativeConventionWritePort` (`testapps/contacts/declarative/declarative_writes.py`) or `ConventionWritePort` / `CompiledWrites` (`src/web_operation_agent/business/convention_writes.py`, `src/web_operation_agent/business/compiled_writes.py`) instead of hand-writing tools for every flat editable entity:
+Writing a bespoke tool for every simple entity does not scale across large admin apps. When an adapter declares `"updates"` in `GoalPort.capabilities()`, PageHelm supports statically vetted flat writes via `CompiledWrites` (`src/web_operation_agent/business/compiled_writes.py`, default mode `WOA_COMPILED_WRITES_MODE=clean_flat`) and `ConventionWritePort` (`src/web_operation_agent/business/convention_writes.py`):
 
-- **Field contract (`ConventionFieldSpec`):** Restricted to top-level scalar fields with 1:1 read/write symmetry (`string`, `integer`, `number`, `boolean`, `id_array`), with fixed-point scaling (`unit_scale`, e.g. `100` for cents) and timestamp formats (`epoch_ms`, `datetime`, `date`).
-- **Secret exclusion:** Fields whose names or labels match `DEFAULT_SECRET_FIELD_PATTERN` (passwords, keys, tokens) are excluded.
-- **Derived operations:** Generates `update_record` and two-state reversible `toggle_record_status`, both running `verify_actor` -> `resolve_target` -> `read_record` -> approval card -> `recheck_bindings` pre-dispatch reread -> single-flight dispatch -> same-actor readback of non-volatile fields.
+- **Static vetting (`clean_flat`):** Automatically filters out endpoints with password/secret/upload controls, destructive companion deletes, non-symmetric nested payloads, or unverifiable readbacks—exposing only symmetric top-level scalar writes.
+- **Field contract (`ConventionFieldSpec`):** Supports `string`, `integer`, `number`, `boolean`, and `id_array` with fixed-point scaling (`unit_scale`, e.g. `100` for cents), timestamp formats (`epoch_ms`, `datetime`, `date`), and automatic exclusion of `DEFAULT_SECRET_FIELD_PATTERN` fields.
+- **Foreign-key provenance:** Only fields declaring `reference_entity` may resolve display names to IDs from same-turn same-actor reads; ambiguous names prompt the user via `need_input` instead of guessing.
+- **Derived operations:** Generates `update_record`, flat creates, and two-state reversible `toggle_record_status`, all executing through `WritePipeline` (`verify_actor` -> `resolve_target` -> `read_record` -> approval card -> `recheck_bindings` -> single-flight dispatch -> same-actor readback).
 
-## 4. Native Form Submit and Undoable Handover (`SubmitPort`)
+## 4. Page Form Prefill Handover & Inline Row Actions (`SubmitPort`)
 
-For pages without dedicated typed write tools or when users prefer submitting on the live form, adapters can implement `SubmitPort` and `SubmitConventions` (`src/web_operation_agent/execution/submit_contract.py`):
+When a mutation falls outside vetted Skill/API routes (such as complex master-detail forms, password/upload forms, or deletions), PageHelm separates **page forms** from **inline table row actions**:
 
-1. **Declare `SubmitConventions`:** Specify `volatile_keys` (ignored during pre-dispatch reread), `record_key`, `line_key`, `name_key`, `epoch_zone`, and `decode_write(status, body)`.
-2. **Single approved click (`request_submit`):** Reads the full form, checks value provenance and append preservation, displays the approval card, rereads live form and backend state after approval, clicks submit once under a single-use `SubmitPermit`, and verifies readback.
-3. **Fallback to undoable prefill (`MutationPrefillOffer` / `MutationPrefillPort`):** When the user chooses "prefill only, I will submit", or when password/upload controls (`credential_field`) or non-verifiable forms are detected, switches to non-mutating draft prefill, skips restricted controls while focusing them for manual entry, and keeps `undoFormFill(turnId)` available in the panel.
+1. **Page forms — undoable prefill handover + post-handover readback (`allow_form_submit=False`):** Page forms never auto-submit or emit form approval cards (`request_submit` on a page form downgrades cleanly to prefill handover). The assistant fills known fields via `fill_fields(then_highlight=...)`, skips password and upload controls (`restricted_fields`), keeps `undoFormFill(turnId)` available, highlights the native save button for the operator to click, and reads back the saved record under the same actor to verify the result.
+2. **Reviewed inline table row actions (`SubmitPort` / `SubmitConventions`):** For reviewed inline row status actions (`row_id`) declared in `src/web_operation_agent/execution/submit_contract.py`, `request_submit` checks value provenance and `volatile_keys`, renders a visible approval card, rereads live state after confirmation, clicks once under a single-use `SubmitPermit`, and verifies same-actor readback.

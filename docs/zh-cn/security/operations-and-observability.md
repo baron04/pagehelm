@@ -7,7 +7,7 @@ description: 线上发布 ./deploy、优雅停机与探针、SQLite WAL 一致�
 
 ## 一、线上发布（`./deploy`）
 
-云端环境默认以 `read-only` 模式运行（关闭写入、编辑预填与用户态源码检索），静态资源与代理层额外配置只读 HTTP 方法围栏。
+云端环境与本地沿用同一写入策略：表单预填与适配器经审定的写操作（写前须人工在可见审批卡确认并同账号回读）默认可用；如需纯只读展示站点，在 `/opt/yudao/agent.env` 中设置 `WOA_READ_ONLY=true` 即可一键熔断。静态资源与代理层保持只读 HTTP 方法围栏，用户态源码检索默认关闭：
 
 ```bash
 cp deploy.example.toml deploy.local.toml   # 填写 ssh_target 与 public_origin（已忽略）

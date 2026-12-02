@@ -19,17 +19,19 @@ hero:
 | --- | --- |
 | Run the bundled local demo to inspect queries, prefill, and write approvals | [Local Demo Quickstart](integration/quickstart.md) |
 | Integrate PageHelm into your own web application | [Declarative Application Onboarding](integration/onboarding.md) · [Skills & Typed Writes](integration/skills-and-writes.md) |
-| Review trust boundaries, execution engine, and write safety | [Architecture Overview](architecture/overview.md) · [Write Safety & Privacy](security/verified-writes.md) |
+| Review trust boundaries, execution engine, and write safety | [Architecture Overview](architecture/overview.md) · [Execution & Browser Runtime](architecture/execution-and-runtime.md) · [Write Safety & Privacy](security/verified-writes.md) |
+| Author question sets, run portable target pools, and score dual-blind evaluations | [Evaluation & Verification](evaluation/methodology-and-harness.md) |
 | Deploy, reconcile writes, or look up config and protocol fields | [Deployment & Operations](security/operations-and-observability.md) · [Configuration & Protocol](reference/protocol-and-configuration.md) |
 
 ## Repository Layout
 
 | Path | Responsibility |
 | --- | --- |
-| `src/web_operation_agent/` | Application-neutral server core: turn loop, write pipeline, gateway, schemas, and SQLite stores |
+| `src/web_operation_agent/` | Application-neutral server core: turn loop, `TurnTables` SQL, `WritePipeline` / `CompiledWrites`, gateway, schemas, and SQLite stores |
 | `frontend/` | Browser Runtime (`assistant.js`), Shadow DOM panel, `PageController`, and shared `element-plus/` helpers |
-| `examples/yudao/` | Full-stack reference adapter with local Compose scripts (`./local`) and release CLI (`./deploy`) |
-| `testapps/contacts/` | Independent synthetic Contacts application verifying core contracts and browser integration |
+| `examples/yudao/` | Full-stack reference adapter with portable local Compose launcher (`./local`) and release CLI (`./deploy`) |
+| `testapps/contacts/` | Independent synthetic Contacts application and declarative onboarding reference verifying core contracts |
+| `evals/` | Application-neutral question-set validator/viewer (`evals/question_sets/`), portable evaluation harness (`evals/harness/`), and reference verification suites |
 | `docs/`, `frontend/docs/` | Bilingual Markdown documentation corpus and Astro Starlight docs site |
 
 > **Alpha notice:** PageHelm is pre-production software. Evaluate only against isolated, resettable synthetic environments—do not connect production databases, live accounts, or payment flows.

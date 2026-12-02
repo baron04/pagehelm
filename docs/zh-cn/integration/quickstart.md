@@ -77,25 +77,28 @@ AGENT_MODEL_SELF_HOSTED=true
 
 ## 三、启动本地参考环境（`./local`）
 
-本机提供两套相互隔离的 Docker Compose 实例，可同时运行：
+`./local` 默认启动单个隔离的 Docker Compose 槽位（槽位 1，地址 `http://localhost:40001`）；如需并行测评或 A/B 对照，可按机器算力通过 `--env N`（任意正整数）动态扩展更多槽位：
 
-| 实例 | 启动命令 | 浏览器地址 | Compose 项目名 |
+| 用法 | 启动命令 | 默认浏览器地址 | Compose 项目名 |
 | --- | --- | --- | --- |
-| 环境 1（默认） | `./local` | `http://localhost:40001` | `woa-yudao-env1` |
-| 环境 2 | `./local --env 2` | `http://localhost:40002` | `woa-yudao-env2` |
+| 默认单槽 | `./local` | `http://localhost:40001` | `woa-yudao-env1` |
+| 扩展多槽 `N` | `./local --env 2`（或 `3`、`4`…） | `http://localhost:<40000+N>` | `woa-yudao-env<N>` |
+| 自定义端口 | `./local --env 2 --port 42002` | `http://localhost:42002` | `woa-yudao-env2` |
+
+`./local` 默认采用 `--resource-mode auto`（不依赖特权容器侵入宿主机 cgroup），开箱兼容 macOS Docker Desktop、OrbStack、Colima、Linux rootless Docker 与 CI Runner；仅在支持 cgroup v2 的主机上做严格等配额基准对照时显式开启 `--resource-mode cgroup`（支持 `WOA_LOCAL_CPUS` / `WOA_LOCAL_MEMORY_GIB` 自定义限额）。也可通过 `WOA_LOCAL_PORT_BASE` 整体偏移默认端口段。
 
 常用操作命令：
 
 ```bash
 ./local check             # 只读检查：Docker、缓存版本、.env 配置、计价与策略
-./local                   # 启动或更新环境 1
+./local                   # 启动或更新槽位 1（默认）
 ./local --synthetic-clock # 将应用与 MySQL 时钟对齐合成数据基准日（2026-10-25T09:00:00+08:00）
 ./local status            # 核验业务接口、/readyz 与线上 assistant.js SHA-256
 ./local logs              # 查看助手日志（`./local logs app` 查看业务应用、MySQL 与 Redis 日志）
 ./local stop              # 仅停止助手容器，保留数据库与状态卷
 ```
 
-实例私有状态保存在仓库外 `$XDG_STATE_HOME/web-operation-agent/yudao/env{1,2}/`（默认 `~/.local/state/web-operation-agent/yudao/`）。修改 Python 源码时只重启助手容器，修改前端时自动重编 `assistant.js`，不会重置数据库卷。
+各槽位私有状态保存在仓库外 `$XDG_STATE_HOME/web-operation-agent/yudao/env<N>/`（默认 `~/.local/state/web-operation-agent/yudao/`）。修改 Python 源码时只重启助手容器，修改前端时自动重编 `assistant.js`，不会重置数据库卷。
 
 ## 四、合成数据工具（按需手动运行）
 

@@ -119,5 +119,6 @@ Storing a session ID only in `sessionStorage` causes a browser's "Duplicate Tab"
 ## Next Steps
 
 - Turn loop, temporary SQL, and browser settling: [Execution & Browser Runtime](./execution-and-runtime.md)
+- Portable evaluation methodology and dual-blind harness: [Evaluation & Verification](../evaluation/methodology-and-harness.md)
 - Write safety pipeline and privacy controls: [Write Safety & Privacy](../security/verified-writes.md)
 - Integrating a host application: [Declarative Application Onboarding](../integration/onboarding.md)

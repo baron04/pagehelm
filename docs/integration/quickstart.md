@@ -77,25 +77,28 @@ AGENT_MODEL_SELF_HOSTED=true
 
 ## 3. Start the Local Reference Environment (`./local`)
 
-Two isolated Docker Compose instances are available and can run side by side:
+`./local` starts one isolated Docker Compose slot by default (`slot 1` at `http://localhost:40001`), and scales to any positive slot number (`--env N`) when you want parallel isolated environments for evaluation or A/B runs:
 
-| Instance | Command | Browser URL | Compose project |
+| Usage | Command | Default URL | Compose project |
 | --- | --- | --- | --- |
-| Env 1 (default) | `./local` | `http://localhost:40001` | `woa-yudao-env1` |
-| Env 2 | `./local --env 2` | `http://localhost:40002` | `woa-yudao-env2` |
+| Default single slot | `./local` | `http://localhost:40001` | `woa-yudao-env1` |
+| Additional slot `N` | `./local --env 2` (or `3`, `4`, …) | `http://localhost:<40000+N>` | `woa-yudao-env<N>` |
+| Custom host port | `./local --env 2 --port 42002` | `http://localhost:42002` | `woa-yudao-env2` |
+
+By default, `./local` uses `--resource-mode auto` (no privileged Docker VM cgroup manipulation), so it runs cleanly on macOS Docker Desktop, OrbStack, Colima, rootless Docker, Linux hosts, and CI runners. Pass `--resource-mode cgroup` (configurable via `WOA_LOCAL_CPUS` / `WOA_LOCAL_MEMORY_GIB`) only when running strict equal-quota benchmarks on a host with cgroup v2 support. You can also shift default ports via `WOA_LOCAL_PORT_BASE`.
 
 Common commands:
 
 ```bash
 ./local check             # Read-only preflight: Docker, cache pins, .env config, pricing, policies
-./local                   # Start or update env 1
+./local                   # Start or update slot 1 (default)
 ./local --synthetic-clock # Align app and MySQL clocks to synthetic baseline (2026-10-25T09:00:00+08:00)
 ./local status            # Verify API, /readyz, and live assistant.js SHA-256
 ./local logs              # Tail assistant logs (`./local logs app` for app, MySQL, and Redis)
 ./local stop              # Stop only the assistant container, keeping database and state volumes
 ```
 
-Per-instance state is stored outside the repository under `$XDG_STATE_HOME/web-operation-agent/yudao/env{1,2}/` (default `~/.local/state/web-operation-agent/yudao/`). Python changes restart only the assistant container and frontend changes rebuild `assistant.js` without resetting database volumes.
+Per-slot state is stored outside the repository under `$XDG_STATE_HOME/web-operation-agent/yudao/env<N>/` (default `~/.local/state/web-operation-agent/yudao/`). Python changes restart only the assistant container and frontend changes rebuild `assistant.js` without resetting database volumes.
 
 ## 4. Synthetic Data Utilities (Manual)
 

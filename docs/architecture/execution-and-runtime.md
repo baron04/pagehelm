@@ -57,7 +57,12 @@ For joins, rankings, averages (`AVG`), or secondary slicing over rows already fe
 - **Isolation and lifecycle:** Opens `sqlite3.connect(":memory:", cached_statements=0)` with `SQLITE_LIMIT_ATTACHED = 0` and releases immediately on `TurnTables.close()` at turn end.
 - **Bounds:** See [Configuration & Protocol](../reference/protocol-and-configuration.md) (36 tables/turn, 5000 rows/table, 128 columns, 200-row / 14000-char model preview, 1.5s query timeout).
 - **Read-only SQL allowlist:** Permits only a single `SELECT` or `WITH` statement (others return `sql_refused`), strips comments while preserving string literals, and allowlists pure functions (`abs`, `avg`, `coalesce`, `count`, `date`, `datetime`, `dense_rank`, `group_concat`, `json_extract`, `lag`, `lead`, `rank`, `round`, `row_number`, `strftime`, `sum`, etc.).
-- **Redacted ingestion and export:** Drops sensitive column names on load and applies `SessionHandoffPolicy` cleaning.
+- **Redacted ingestion and export:** Drops sensitive column names on load, applies `SessionHandoffPolicy` cleaning, and appends human-readable local-time companion columns beside epoch-millisecond timestamp columns to prevent timezone or unit conversion mistakes in SQL filters.
+
+### Selective Recovery Thinking & Scoped Context
+
+- **Selective recovery thinking (`WOA_SELECTIVE_THINKING`, default `"true"`):** Routine steps keep thinking disabled for low latency and high KV-cache reuse; when a turn hits a multi-step recovery condition on a supported model, the loop activates bounded low-effort thinking (`WOA_SELECTIVE_THINKING_EFFORT=low`, `MAX_CALLS=2`, `MAX_TOKENS=2048`).
+- **Scoped module context:** Adapters can project concise terminology scoped to the operator's active page module so shared business nouns (such as "customer" or "order") resolve accurately without inflating the global prompt.
 
 ### Direct Structured Tables via `finish(table_ref=...)`
 

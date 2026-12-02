@@ -57,7 +57,12 @@ ModelDrivenTurnExecutor 主循环
 - **隔离与生命周期**：使用 `sqlite3.connect(":memory:", cached_statements=0)` 且设置 `SQLITE_LIMIT_ATTACHED = 0`，本轮结束后调用 `TurnTables.close()` 立即释放。
 - **容量与超时上限**：详见 [配置与通信协议](../reference/protocol-and-configuration.md)（单轮最多 36 张表、单表 5000 行 / 128 列，预览上限 200 行 / 14000 字符，单条 SQL 超时 1.5 秒）。
 - **只读白名单**：仅允许单条 `SELECT` 或 `WITH` 语句（其他语句返回 `sql_refused`）；保留字符串字面量的前提下剥离注释，仅白名单放行纯函数（`abs`、`avg`、`coalesce`、`count`、`date`、`datetime`、`dense_rank`、`group_concat`、`json_extract`、`lag`、`lead`、`rank`、`round`、`row_number`、`strftime`、`sum` 等）。
-- **脱敏入表与导出**：建表时自动跳过敏感命名列，并用 `SessionHandoffPolicy` 清洗内容。
+- **脱敏入表与时间辅助列**：建表时自动跳过敏感命名列并用 `SessionHandoffPolicy` 清洗内容，同时自动为 13 位 epoch 毫秒时间戳列旁附本地可读时间列，避免模型在 SQL 日期筛选中漏除 1000 或遗漏时区。
+
+### 按需恢复思考与页面作用域上下文
+
+- **按需恢复思考（`WOA_SELECTIVE_THINKING`，默认 `"true"`）**：常规步骤关闭思考以保持低延迟与高前缀缓存命中；仅在受支持模型遇到复杂多步或纠偏节点时触发受限低档思考（默认 `WOA_SELECTIVE_THINKING_EFFORT=low`、`MAX_CALLS=2`、`MAX_TOKENS=2048`）。
+- **页面模块作用域上下文**：适配器可按操作员当前所在业务模块注入精简口径与路由提示，减少跨模块同名概念歧义而不膨胀全局提示词。
 
 ### `finish(table_ref=...)` 结构化表格直出
 

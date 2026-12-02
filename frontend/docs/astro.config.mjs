@@ -115,6 +115,13 @@ export default defineConfig({
           ],
         },
         {
+          label: 'Evaluation',
+          translations: { 'zh-cn': '测评与验证' },
+          items: [
+            { label: 'Evaluation & Verification', translations: { 'zh-cn': '测评方法与工具指南' }, slug: 'evaluation/methodology-and-harness' },
+          ],
+        },
+        {
           label: 'Security & Operations',
           translations: { 'zh-cn': '安全与运维' },
           items: [
