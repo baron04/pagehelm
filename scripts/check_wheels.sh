@@ -27,7 +27,7 @@ build_and_check_wheel() {
   # only that the checkout is importable, which is the opposite of what this gate is for.
   # The adapter import reaches core's declared runtime dependencies. Install those in
   # the isolated environment so this probe tests the packaged distributions rather
-  # than failing because the smoke venv itself is missing PyYAML/jsonschema.
+  # than failing because the smoke venv itself is missing PyYAML.
   env -u PYTHONPATH "${smoke_venv}/bin/python" -m pip install "${core_wheel}" \
     | grep -v "^\[notice\]" || return 1
   env -u PYTHONPATH "${smoke_venv}/bin/python" -c \

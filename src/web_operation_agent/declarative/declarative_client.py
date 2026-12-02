@@ -18,6 +18,14 @@ from web_operation_agent.business.errors import (
 from web_operation_agent.business.write_pipeline import DEFAULT_SECRET_FIELD_PATTERN
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"unexpected redirect ({code})", headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
 def valid_record_id(rid: Any) -> bool:
     if isinstance(rid, int) and not isinstance(rid, bool):
         return rid >= 0
@@ -131,7 +139,7 @@ class DeclarativeRestClient:
         )
         with mutation_transport() as transport:
             try:
-                with urllib.request.urlopen(request, timeout=max(self.timeout_s, 5.0)) as resp:
+                with _NO_REDIRECT_OPENER.open(request, timeout=max(self.timeout_s, 5.0)) as resp:
                     if resp.status != 200:
                         raise BusinessMutationIndeterminate("unexpected status", phase="dispatch")
                     parsed = json.load(resp)
@@ -166,7 +174,7 @@ class DeclarativeRestClient:
         )
         with mutation_transport() as transport:
             try:
-                with urllib.request.urlopen(request, timeout=max(self.timeout_s, 10.0)) as response:
+                with _NO_REDIRECT_OPENER.open(request, timeout=max(self.timeout_s, 10.0)) as response:
                     result = json.load(response)
                     record = result.get(record_key) if (record_key and isinstance(result, dict)) else result
                     if not isinstance(record, dict) or not valid_record_id(record.get(id_field)):

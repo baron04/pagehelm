@@ -520,17 +520,11 @@ class YudaoGoalData:
 
     def _line_units(self, spec, list_key: str) -> dict[str, str]:
         """Raw API units take precedence over a column's formatted display units."""
+        from web_operation_agent.declarative.openapi import resolve_schema_ref
         schemas = self._docs.get("components", {}).get("schemas", {})
 
         def dereference(node):
-            seen = set()
-            while isinstance(node, dict) and "$ref" in node:
-                key = node["$ref"].rsplit("/", 1)[-1]
-                if key in seen:
-                    return {}
-                seen.add(key)
-                node = schemas.get(key, {})
-            return node if isinstance(node, dict) else {}
+            return resolve_schema_ref(node, schemas)
 
         operation = self._docs.get("paths", {}).get("/admin-api/" + spec.get_path, {}).get("get", {})
         content = operation.get("responses", {}).get("200", {}).get("content", {})

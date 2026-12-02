@@ -1,5 +1,6 @@
 """Host lifecycle over synthetic identity responses; no application or model calls."""
 from __future__ import annotations
+from contextlib import closing
 
 import json
 import os
@@ -1422,7 +1423,7 @@ class NativeCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             jpath = Path(td) / "guard.sqlite3"
             NativePageGuard(frozenset(), journal=jpath)
-            with sqlite3.connect(jpath) as db:
+            with closing(sqlite3.connect(jpath)) as db:
                 mode = db.execute("PRAGMA journal_mode").fetchone()[0]
             self.assertEqual(str(mode).lower(), "wal")
 

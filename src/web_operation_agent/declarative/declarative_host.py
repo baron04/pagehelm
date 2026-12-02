@@ -71,6 +71,9 @@ class DeclarativeHostConfig:
             or not 30 <= self.browser_idle_timeout_s <= 86_400
         ):
             raise ValueError("browser_idle_timeout_s must be from 30 to 86400")
+        if os.environ.get("WOA_READ_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}:
+            if self.allow_mutations or self.native_submit_writes:
+                raise ValueError("WOA_READ_ONLY forbids allow_mutations and native_submit_writes")
 
 
 class DeclarativeSessionHost:

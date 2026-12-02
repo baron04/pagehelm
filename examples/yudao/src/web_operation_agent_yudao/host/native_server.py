@@ -1183,7 +1183,12 @@ def _handler(host: YudaoHost):
             except Exception as exc:  # noqa: BLE001 -- no detail leaves the host
                 # The person is told only that the assistant is unavailable; the operator
                 # needs to know which failure it was.
-                print(f"yudao assistant: bootstrap failed: {type(exc).__name__}: {exc}"[:400],
+                from web_operation_agent.privacy import (
+                    redact_sensitive_assignments,
+                    redact_session_handoffs,
+                )
+                safe_msg = redact_sensitive_assignments(redact_session_handoffs(str(exc)))
+                print(f"yudao assistant: bootstrap failed: {type(exc).__name__}: {safe_msg}"[:400],
                       file=sys.stderr, flush=True)
                 self._json(503, {"error": "assistant_unavailable"})
     return Handler

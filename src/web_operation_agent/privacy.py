@@ -42,6 +42,13 @@ SENSITIVE_CREDENTIAL_ASSIGNMENT = re.compile(
     rf"(?=(?:[&;/?#\s\"'<>\\]|{_ENCODED_URL_DELIMITER}|$))",
     re.I,
 )
+SENSITIVE_HEADER_ASSIGNMENT = re.compile(
+    r"(?P<prefix>(?:(?:^|[\r\n\s\"'<>])authorization\s*:\s*(?:bearer|basic|token|digest)\s+"
+    r"|(?:^|[\r\n])\s*(?:set-cookie|cookie)\s*:\s*"
+    r"|\bbearer\s+))"
+    r"(?P<value>[A-Za-z0-9._~+/=;%:-]{8,})",
+    re.I,
+)
 
 
 _HANDOFF_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{1,63}\Z")
@@ -148,10 +155,11 @@ def has_unredacted_sensitive_assignment(value, *, url_decode_depth: int = 0) -> 
 
     current = value
     for _ in range(url_decode_depth + 1):
-        for match in SENSITIVE_CREDENTIAL_ASSIGNMENT.finditer(current):
-            if _contains_clear_value(
-                    match.group("value"), url_decode_depth=url_decode_depth):
-                return True
+        for pattern in (SENSITIVE_CREDENTIAL_ASSIGNMENT, SENSITIVE_HEADER_ASSIGNMENT):
+            for match in pattern.finditer(current):
+                if _contains_clear_value(
+                        match.group("value"), url_decode_depth=url_decode_depth):
+                    return True
         decoded = unquote(current)
         if decoded == current:
             break
@@ -191,6 +199,7 @@ def redact_sensitive_assignments(value, *, url_decode_depth: int = 3):
         return match.group("prefix") + "[redacted]"
 
     cleaned = SENSITIVE_CREDENTIAL_ASSIGNMENT.sub(replace, value)
+    cleaned = SENSITIVE_HEADER_ASSIGNMENT.sub(replace, cleaned)
     # Percent-encoding can hide characters inside the key itself (for example the underscore
     # in ``access_token``).  If exact span replacement cannot safely locate what the detector
     # sees after bounded decoding, redact this entire string leaf rather than persist it.

@@ -14,6 +14,14 @@ bound release source tree (`YudaoSource`), never hardcoded to benchmark prompts 
 """
 from __future__ import annotations
 
+from web_operation_agent.business.errors import (
+    BusinessToolAuthenticationError as _WoaAuthError,
+    BusinessToolPermissionError as _WoaPermError,
+)
+from web_operation_agent.modeling.spend import BudgetExhausted as _WoaBudgetExhausted
+from web_operation_agent.transport.browser import TurnCancelled as _WoaTurnCancelled
+_FATAL_READ_ERRORS = (_WoaTurnCancelled, _WoaBudgetExhausted, _WoaAuthError, _WoaPermError)
+
 from collections import OrderedDict
 from collections.abc import MutableMapping
 from dataclasses import replace
@@ -191,10 +199,8 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
 
     @staticmethod
     def _deref(schema, schemas: dict) -> dict:
-        if not isinstance(schema, dict):
-            return {}
-        ref = schema.get("$ref")
-        return schemas.get(ref.rsplit("/", 1)[-1], {}) if isinstance(ref, str) else schema
+        from web_operation_agent.declarative.openapi import resolve_schema_ref
+        return resolve_schema_ref(schema, schemas)
 
     @staticmethod
     def dedicated_tool_for(entity: str, kind: str) -> str | None:
@@ -497,6 +503,8 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
                 raw = self.client.get(ep)
                 if isinstance(raw, dict):
                     raw = raw.get("list")
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             return []
         return [r["id"] for r in (raw or ()) if isinstance(r, dict) and type(r.get("id")) is int]
@@ -512,6 +520,8 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
             else:
                 p_res = self.client.get(parent_ep)
                 parent_rows = p_res.get("list") if isinstance(p_res, dict) else p_res
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             return None
         if not isinstance(parent_rows, list):
@@ -801,11 +811,15 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
             else:
                 try:
                     found = self.goal_data.find(entity, raw, limit=8) if m_cand is not None else self.goal_data.find(entity, clean_name, limit=8)
+                except _FATAL_READ_ERRORS:
+                    raise
                 except Exception:
                     found = ()
                 if m_cand is not None and not found:
                     try:
                         found = self.goal_data.find(entity, clean_name, limit=8)
+                    except _FATAL_READ_ERRORS:
+                        raise
                     except Exception:
                         found = ()
                 exact_refs = [
@@ -1475,6 +1489,8 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
             return []
         try:
             _lp, name_keys, rows, _qp = self._list_ref_rows(spec.target_entity)
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             return [str(x) for x in ids]
         by_id = {str(r["id"]): next((str(r[k]).strip() for k in name_keys if r.get(k)), str(r["id"])) for r in rows}
@@ -1504,6 +1520,8 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
                 tokens.append(uname)
         try:
             info = self.client.get("system/auth/get-permission-info") or {}
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             info = {}
         user = info.get("user") if isinstance(info, dict) else None
@@ -1578,6 +1596,8 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
         )
         try:
             rows = self.client.get("system/dict-data/simple-list") or []
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             rows = []
         if isinstance(rows, list):

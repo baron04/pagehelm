@@ -829,6 +829,6 @@ class ActorKnowledge(ActorKnowledgeCallsMixin):
         return "\n".join(out)
 
     def _deref(self, schema):
-        ref = schema.get("$ref") if isinstance(schema, dict) else None
-        return self._schemas.get(ref.rsplit("/", 1)[-1], {}) if ref else (schema or {})
+        from web_operation_agent.declarative.openapi import resolve_schema_ref
+        return resolve_schema_ref(schema, self._schemas)
 

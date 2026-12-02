@@ -8,6 +8,7 @@ journal is evidence to reconcile, not authority to replay work.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -66,9 +67,9 @@ def _open_immutable(path: Path) -> sqlite3.Connection:
 def _online_copy(source: Path, destination: Path) -> None:
     _regular_file(source, "source database")
     try:
-        with sqlite3.connect(source, timeout=5) as live:
+        with closing(sqlite3.connect(source, timeout=5)) as live:
             _check_database(live, "source database")
-            with sqlite3.connect(destination, timeout=5) as snapshot:
+            with closing(sqlite3.connect(destination, timeout=5)) as snapshot:
                 live.backup(snapshot)
                 # The source normally uses WAL.  A self-contained backup must not depend
                 # on undeclared sidecars, so close the copied snapshot in rollback mode.
@@ -188,7 +189,7 @@ def verify_state_backup(bundle: str | Path) -> dict:
         if entry["sha256"] != _sha256(path):
             raise OperationalStateError(f"backup database {name} digest does not match")
         try:
-            with _open_immutable(path) as database:
+            with closing(_open_immutable(path)) as database:
                 _check_database(database, f"backup database {name}")
         except sqlite3.Error as exc:
             raise OperationalStateError(f"backup database {name} cannot be opened") from exc
@@ -200,7 +201,7 @@ def verify_state_backup(bundle: str | Path) -> dict:
 
 def _mutation_summary(path: Path) -> dict:
     try:
-        with _open_immutable(path) as database:
+        with closing(_open_immutable(path)) as database:
             table = database.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mutation_intents'"
             ).fetchone()
@@ -220,7 +221,7 @@ def inspect_mutation_journal(path: str | Path) -> dict:
     candidate = Path(path).expanduser().resolve(strict=False)
     _regular_file(candidate, "mutation journal")
     try:
-        with sqlite3.connect(candidate, timeout=5) as database:
+        with closing(sqlite3.connect(candidate, timeout=5)) as database:
             table = database.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mutation_intents'"
             ).fetchone()

@@ -31,6 +31,7 @@ export default defineConfig({
     // `#ffffff` to `#fff` and quietly re-writes rules; esbuild minifies whitespace without
     // touching any of that.
     cssMinify: 'esbuild',
+    minify: true,
     lib: {
       entry: fileURLToPath(new URL('./src/runtime/index.ts', import.meta.url)),
       formats: ['es'],
@@ -38,6 +39,7 @@ export default defineConfig({
     },
     rolldownOptions: {output: {
       inlineDynamicImports: true,
+      minify: true,
       banner: `/*! ai-motion 0.4.8\n${readFileSync(new URL('./src/visuals/ai-motion/LICENSE', import.meta.url), 'utf8')}*/`,
     }},
   },

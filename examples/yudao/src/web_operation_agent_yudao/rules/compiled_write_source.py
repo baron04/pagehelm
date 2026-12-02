@@ -52,10 +52,8 @@ from .compiled_write_ref_inference import (
 
 
 def _deref(schema, schemas: dict) -> dict:
-    if not isinstance(schema, dict):
-        return {}
-    ref = schema.get("$ref")
-    return schemas.get(ref.rsplit("/", 1)[-1], {}) if isinstance(ref, str) else schema
+    from web_operation_agent.declarative.openapi import resolve_schema_ref
+    return resolve_schema_ref(schema, schemas)
 
 
 def _resp_schema_props(op: dict, schemas: dict) -> dict:

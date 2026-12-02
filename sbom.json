@@ -5,41 +5,6 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"
-        }
-      ],
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ],
-      "name": "attrs",
-      "properties": [
-        {
-          "name": "woa:licenseSource",
-          "value": "license_expression"
-        },
-        {
-          "name": "woa:requiredBy",
-          "value": "examples/yudao, web-operation-agent, web-operation-agent[browser]"
-        },
-        {
-          "name": "woa:direct",
-          "value": "false"
-        },
-        {
-          "name": "woa:shipped",
-          "value": "true"
-        }
-      ],
-      "purl": "pkg:pypi/attrs@26.1.0",
-      "type": "library",
-      "version": "26.1.0"
-    },
-    {
-      "hashes": [
-        {
-          "alg": "SHA-256",
           "content": "f96f0e30b5a95c7631b12bfe214cbc90ec8fe8cfa36920596c10514a65743519"
         }
       ],
@@ -70,76 +35,6 @@
       "purl": "pkg:pypi/greenlet@3.5.6",
       "type": "library",
       "version": "3.5.6"
-    },
-    {
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce"
-        }
-      ],
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ],
-      "name": "jsonschema",
-      "properties": [
-        {
-          "name": "woa:licenseSource",
-          "value": "license_expression"
-        },
-        {
-          "name": "woa:requiredBy",
-          "value": "examples/yudao, web-operation-agent, web-operation-agent[browser]"
-        },
-        {
-          "name": "woa:direct",
-          "value": "true"
-        },
-        {
-          "name": "woa:shipped",
-          "value": "true"
-        }
-      ],
-      "purl": "pkg:pypi/jsonschema@4.26.0",
-      "type": "library",
-      "version": "4.26.0"
-    },
-    {
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe"
-        }
-      ],
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ],
-      "name": "jsonschema-specifications",
-      "properties": [
-        {
-          "name": "woa:licenseSource",
-          "value": "license_expression"
-        },
-        {
-          "name": "woa:requiredBy",
-          "value": "examples/yudao, web-operation-agent, web-operation-agent[browser]"
-        },
-        {
-          "name": "woa:direct",
-          "value": "false"
-        },
-        {
-          "name": "woa:shipped",
-          "value": "true"
-        }
-      ],
-      "purl": "pkg:pypi/jsonschema-specifications@2025.9.1",
-      "type": "library",
-      "version": "2025.9.1"
     },
     {
       "hashes": [
@@ -215,7 +110,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "2283a07e2c21a2aa78d9c4442724ec1eb15f5e42a723b99cb3d822d48f5f7ad1"
+          "content": "9d4211f080920629a90c9e31c51e326fb70cfae38f18d4128b9913c23642bace"
         }
       ],
       "licenses": [
@@ -242,79 +137,9 @@
           "value": "true"
         }
       ],
-      "purl": "pkg:pypi/pyyaml@6.0.3",
+      "purl": "pkg:pypi/pyyaml@6.0.4",
       "type": "library",
-      "version": "6.0.3"
-    },
-    {
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231"
-        }
-      ],
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ],
-      "name": "referencing",
-      "properties": [
-        {
-          "name": "woa:licenseSource",
-          "value": "license_expression"
-        },
-        {
-          "name": "woa:requiredBy",
-          "value": "examples/yudao, web-operation-agent, web-operation-agent[browser]"
-        },
-        {
-          "name": "woa:direct",
-          "value": "false"
-        },
-        {
-          "name": "woa:shipped",
-          "value": "true"
-        }
-      ],
-      "purl": "pkg:pypi/referencing@0.37.0",
-      "type": "library",
-      "version": "0.37.0"
-    },
-    {
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "eba5d173f7d5708b22a93815017a4611873ed54db9f268077c0dd1ed99cfc858"
-        }
-      ],
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ],
-      "name": "rpds-py",
-      "properties": [
-        {
-          "name": "woa:licenseSource",
-          "value": "license_expression"
-        },
-        {
-          "name": "woa:requiredBy",
-          "value": "examples/yudao, web-operation-agent, web-operation-agent[browser]"
-        },
-        {
-          "name": "woa:direct",
-          "value": "false"
-        },
-        {
-          "name": "woa:shipped",
-          "value": "true"
-        }
-      ],
-      "purl": "pkg:pypi/rpds-py@2026.9.1",
-      "type": "library",
-      "version": "2026.9.1"
+      "version": "6.0.4"
     },
     {
       "hashes": [

@@ -1,3 +1,11 @@
+from web_operation_agent.business.errors import (
+    BusinessToolAuthenticationError as _WoaAuthError,
+    BusinessToolPermissionError as _WoaPermError,
+)
+from web_operation_agent.modeling.spend import BudgetExhausted as _WoaBudgetExhausted
+from web_operation_agent.transport.browser import TurnCancelled as _WoaTurnCancelled
+_FATAL_READ_ERRORS = (_WoaTurnCancelled, _WoaBudgetExhausted, _WoaAuthError, _WoaPermError)
+
 """Actor-read relation names and hierarchy paths; no model-provided IDs."""
 from dataclasses import asdict
 from collections import Counter
@@ -16,6 +24,8 @@ def _resolve_self_user_profile(client):
         profile = client.get("system/user/profile/get")
         if isinstance(profile, dict) and type(profile.get("id")) is int:
             return profile
+    except _FATAL_READ_ERRORS:
+        raise
     except Exception:
         pass
     try:
@@ -24,6 +34,8 @@ def _resolve_self_user_profile(client):
         user = info.get("user") if isinstance(info, dict) else None
         if isinstance(user, dict) and type(user.get("id")) is int:
             return user
+    except _FATAL_READ_ERRORS:
+        raise
     except Exception:
         pass
     return None
@@ -39,6 +51,8 @@ def resolve_relation(client, contract, display):
         self_id = profile["id"]
         try:
             rows = client.get(contract.list_path)
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             rows = None
         if isinstance(rows, list):

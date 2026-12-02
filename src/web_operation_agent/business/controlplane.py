@@ -175,7 +175,9 @@ class ControlPlaneClient:
         except ControlPlaneError:
             raise
         except Exception as e:
-            raise ControlPlaneError(f"{method} {path} failed: {type(e).__name__}: {e}")
+            from ..privacy import redact_sensitive_assignments, redact_session_handoffs
+            safe = redact_sensitive_assignments(redact_session_handoffs(str(e)))
+            raise ControlPlaneError(f"{method} {path} failed: {type(e).__name__}: {safe}")
 
     def _require_active(self) -> str:
         if not self._active_run_id or self._lease_descriptor < 0:

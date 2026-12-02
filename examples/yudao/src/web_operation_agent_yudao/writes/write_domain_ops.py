@@ -1,6 +1,14 @@
 """Verified domain write handlers for non-flat / multi-table / full-merge entities."""
 from __future__ import annotations
 
+from web_operation_agent.business.errors import (
+    BusinessToolAuthenticationError as _WoaAuthError,
+    BusinessToolPermissionError as _WoaPermError,
+)
+from web_operation_agent.modeling.spend import BudgetExhausted as _WoaBudgetExhausted
+from web_operation_agent.transport.browser import TurnCancelled as _WoaTurnCancelled
+_FATAL_READ_ERRORS = (_WoaTurnCancelled, _WoaBudgetExhausted, _WoaAuthError, _WoaPermError)
+
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -222,6 +230,8 @@ def _resolve_product_and_unit(client, product_raw: Any) -> tuple[dict, int]:
             detail = client.get("erp/product/get", id=id_hint)
             if isinstance(detail, dict) and str(detail.get("id")) == str(id_hint):
                 prod = detail
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             prod = None
     if prod is None:
@@ -229,16 +239,22 @@ def _resolve_product_and_unit(client, product_raw: Any) -> tuple[dict, int]:
         if name_hint:
             try:
                 prod_rows = _list_rows(client, "erp/product/page", paged=True, name=name_hint)
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 prod_rows = []
             if not prod_rows:
                 try:
                     prod_rows = _list_rows(client, "erp/product/page", paged=True, barCode=name_hint)
+                except _FATAL_READ_ERRORS:
+                    raise
                 except Exception:
                     prod_rows = []
         if not prod_rows:
             try:
                 prod_rows = _list_rows(client, "erp/product/simple-list")
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 prod_rows = []
         if not prod_rows:
@@ -398,6 +414,8 @@ class _DomainOpsHandler:
         if id_hint is not None:
             try:
                 rec = self.client.get("member/user/get", id=id_hint)
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 rec = None
             if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
@@ -433,6 +451,8 @@ class _DomainOpsHandler:
         if name_hint:
             try:
                 rows = _list_rows(self.client, "oa/schedule/my-page", paged=True, title=name_hint)
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 rows = []
         if not rows:
@@ -448,6 +468,8 @@ class _DomainOpsHandler:
             profile = self.client.get("system/user/profile/get")
             if isinstance(profile, dict) and type(profile.get("id")) is int:
                 return int(profile["id"])
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             pass
         from ..reads.client import cached_permission_info
@@ -483,6 +505,8 @@ class _DomainOpsHandler:
         if id_hint is not None:
             try:
                 rec = self.client.get("system/user/get", id=id_hint)
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 rec = None
             if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
@@ -496,6 +520,8 @@ class _DomainOpsHandler:
         try:
             page_params = {"mobile": name_hint} if re.fullmatch(r"1\d{10}", name_hint) else {}
             rows = _list_rows(self.client, "system/user/page", paged=True, **page_params)
+        except _FATAL_READ_ERRORS:
+            raise
         except Exception:
             rows = []
         if not rows:
@@ -580,6 +606,8 @@ class _DomainOpsHandler:
                 params["name"] = name_hint
             try:
                 part = _list_rows(self.client, "product/spu/page", paged=True, **params)
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 part = []
             for r in part:
@@ -624,6 +652,8 @@ class _DomainOpsHandler:
                 else:
                     try:
                         brands = _list_rows(self.client, "product/brand/list-all-simple")
+                    except _FATAL_READ_ERRORS:
+                        raise
                     except Exception:
                         brands = _list_rows(self.client, "product/brand/page", paged=True)
                     new_val = int(_pick_unique(brands, v, entity="product/brand", keys=("name",))["id"])
@@ -696,6 +726,8 @@ class _DomainOpsHandler:
             if name_hint:
                 try:
                     tpls = _list_rows(self.client, "promotion/coupon-template/page", paged=True, name=name_hint)
+                except _FATAL_READ_ERRORS:
+                    raise
                 except Exception:
                     tpls = []
             if not tpls:
@@ -1317,6 +1349,8 @@ class _DomainOpsHandler:
                 rec = self.client.get("erp/purchase-order/get", id=id_hint)
                 if isinstance(rec, dict) and str(rec.get("id")) == str(id_hint):
                     order_detail = rec
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 order_detail = None
         if order_detail is None:
@@ -1324,6 +1358,8 @@ class _DomainOpsHandler:
             if no_hint:
                 try:
                     orders = _list_rows(self.client, "erp/purchase-order/page", paged=True, no=no_hint)
+                except _FATAL_READ_ERRORS:
+                    raise
                 except Exception:
                     orders = []
             if not orders:

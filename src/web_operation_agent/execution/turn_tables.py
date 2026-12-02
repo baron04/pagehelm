@@ -544,6 +544,12 @@ class TurnTables:
         self.precomputed_column_sums: set[str] = set()
         self.epoch_ms_columns: dict[str, frozenset[str]] = {}
 
+    def __enter__(self) -> "TurnTables":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
     def close(self) -> None:
         self.connection.close()
         self.receipts.clear()

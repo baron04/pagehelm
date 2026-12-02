@@ -1,6 +1,14 @@
 """Reference/dictionary resolution and field encoding extracted verbatim from `convention_writes.py`."""
 from __future__ import annotations
 
+from web_operation_agent.business.errors import (
+    BusinessToolAuthenticationError as _WoaAuthError,
+    BusinessToolPermissionError as _WoaPermError,
+)
+from web_operation_agent.modeling.spend import BudgetExhausted as _WoaBudgetExhausted
+from web_operation_agent.transport.browser import TurnCancelled as _WoaTurnCancelled
+_FATAL_READ_ERRORS = (_WoaTurnCancelled, _WoaBudgetExhausted, _WoaAuthError, _WoaPermError)
+
 from collections.abc import MutableMapping
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -492,6 +500,8 @@ class YudaoConventionEncodingMixin:
                 profile = self.client.get("system/user/profile/get")
                 if isinstance(profile, dict) and profile.get("id") is not None:
                     user = profile
+            except _FATAL_READ_ERRORS:
+                raise
             except Exception:
                 user = None
             if not isinstance(user, dict) or user.get("id") is None:
@@ -514,6 +524,8 @@ class YudaoConventionEncodingMixin:
                     try:
                         list_path, name_keys, rows, call_params = self._list_ref_rows("system/user", query_ctx=query_ctx)
                         row_match = next((r for r in rows if str(r.get("id")) == str(actor_uid)), None)
+                    except _FATAL_READ_ERRORS:
+                        raise
                     except Exception:
                         list_path, name_keys, call_params, row_match = "", ("nickname", "name"), {}, None
                     if row_match is not None:

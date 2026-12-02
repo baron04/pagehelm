@@ -946,8 +946,10 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
             ctx.prefix_limit = prev_prefix_limit
             ctx.explicit_sort = prev_explicit_sort
             ctx.turn_tables = prev_tables
-            self._record_session_read_targets(state, tables)
-            tables.close()
+            try:
+                self._record_session_read_targets(state, tables)
+            finally:
+                tables.close()
             self._active_model_state = prev_model_state
             ctx.write_intent = prev_intent
             ctx.earlier_requests = prev_earlier

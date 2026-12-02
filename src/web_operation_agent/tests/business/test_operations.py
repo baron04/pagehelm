@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextlib import closing
 
 import json
 import os
@@ -58,7 +59,7 @@ class OperationalBackupTests(unittest.TestCase):
                 self.assertEqual(database.execute(
                     "SELECT state FROM messages WHERE mid='message-one'"
                 ).fetchone()[0], "accepted")
-            with sqlite3.connect(root / "restored/mutation-journal.sqlite3") as database:
+            with closing(sqlite3.connect(root / "restored/mutation-journal.sqlite3")) as database:
                 self.assertEqual(database.execute(
                     "SELECT state FROM mutation_intents"
                 ).fetchone()[0], "dispatching")
@@ -82,7 +83,7 @@ class OperationalBackupTests(unittest.TestCase):
             _sessions, mutations = self._state(Path(temporary))
             self.assertEqual(inspect_mutation_journal(mutations), {
                 "present": True, "unresolved": 1})
-            with sqlite3.connect(mutations) as database:
+            with closing(sqlite3.connect(mutations)) as database:
                 self.assertEqual(database.execute(
                     "SELECT state FROM mutation_intents").fetchone()[0], "dispatching")
 

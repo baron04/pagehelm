@@ -252,6 +252,22 @@ def _resolve_ref(doc: Mapping[str, Any], schema: Any, seen: set[str] | None = No
     return _resolve_ref(doc, node, seen)
 
 
+resolve_openapi_ref = _resolve_ref
+
+
+def resolve_schema_ref(schema: Any, schemas: Mapping[str, Any]) -> dict[str, Any]:
+    """Cycle-safe ``$ref`` dereference against an OpenAPI ``components.schemas`` mapping."""
+    node = schema
+    seen: set[str] = set()
+    while isinstance(node, Mapping) and isinstance(node.get("$ref"), str):
+        key = node["$ref"].rsplit("/", 1)[-1]
+        if key in seen:
+            return {}
+        seen.add(key)
+        node = schemas.get(key, {})
+    return dict(node) if isinstance(node, Mapping) else {}
+
+
 def _json_response_schema(doc: Mapping[str, Any], operation: Mapping[str, Any]) -> dict[str, Any]:
     responses = operation.get("responses")
     if not isinstance(responses, Mapping):
