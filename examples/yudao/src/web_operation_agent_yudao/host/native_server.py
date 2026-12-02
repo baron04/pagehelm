@@ -98,14 +98,6 @@ class BootstrapRefused(Exception):
         self.status, self.code = status, code
 
 
-def native_write_options(environment) -> dict:
-    """Normal integration opt-in, shared by the local host and deployed CLI."""
-    value = environment.get("WOA_NATIVE_WRITES", "false").strip().lower()
-    if value not in {"true", "false"}:
-        raise ValueError("WOA_NATIVE_WRITES must be true or false")
-    return {"native_writes": value == "true"}
-
-
 def write_policy_options(environment, *, default_read_only: bool = False) -> dict:
     """Expand `WOA_READ_ONLY` (or legacy `WOA_NATIVE_WRITES`) into explicit host switches."""
     from web_operation_agent.modeling.client import _parse_optional_bool_env, expand_write_policy

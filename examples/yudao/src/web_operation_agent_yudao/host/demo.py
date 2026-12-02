@@ -430,37 +430,6 @@ def _open(page, url: str) -> None:
                 raise
 
 
-def verify_browser_ready(origin: str, account: YudaoAccount, start_path: str) -> None:
-    """Check the actor's admin page in a real browser before any paid model turn.
-
-    The deployed UI may have an API origin baked into its bundle that differs from the
-    reachable server URL. An HTTP health check cannot detect that broken page.
-    """
-    tokens = _browser_login(origin, account)
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        try:
-            context = browser.new_context()
-            context.add_init_script(script=_signed_in_script(origin, account, tokens))
-            page = context.new_page()
-            permission_url = origin.rstrip("/") + "/admin-api/system/auth/get-permission-info"
-
-            def load_with_permission():
-                with page.expect_response(lambda response: response.url.startswith(permission_url),
-                                          timeout=15_000) as received:
-                    page.goto(origin.rstrip("/") + start_path,
-                              wait_until="domcontentloaded", timeout=30_000)
-                if received.value.status != 200:
-                    raise RuntimeError("the admin UI's permission request failed")
-
-            _stage("the admin UI's same-origin permission request", load_with_permission)
-            _stage("the admin page to render", lambda: page.wait_for_function(
-                _ADMIN_RENDERED, timeout=15_000))
-        finally:
-            browser.close()
-
-
 def _breadcrumb_last(page) -> str:
     """The page's own name, as a person reads it: the breadcrumb's last item, or -- on a
     detail page, whose route is hidden from the menu and so has no breadcrumb -- the name of

@@ -255,10 +255,6 @@ class SourceHit:
         return line if len(line) <= self.max_chars else line[:self.max_chars - 1] + "…"
 
 
-def render_fact(fact: SourceFact, *, route: Callable[[str], str] | None = None) -> str:
-    return SourceHit(evidence=fact.evidence, text=fact_text(fact, route=route)).line
-
-
 @runtime_checkable
 class SourceLookup(Protocol):
     """A local lookup over one exact release, returning only cited source bytes."""

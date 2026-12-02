@@ -1308,11 +1308,6 @@ def _extract_conditional_trigger_fields(chunk: str, call_pos: int) -> set[str]:
     return set(fields)
 
 
-def _extract_conditional_guard_text(chunk: str, call_pos: int) -> str:
-    _dead, _mode, _fields, text = _analyze_guard_at(chunk, call_pos)
-    return text
-
-
 def _load_parsed_service(
     iface: str,
     source,

@@ -627,17 +627,3 @@ class LiveProductServer:
 
     def __exit__(self, *_exc) -> None:
         self.close()
-
-
-def render_live_replay(*, result_path: str | Path, ledger_path: str | Path,
-                       output_path: str | Path, label: str, mode: str,
-                       case_id: str = "live") -> dict:
-    """Project one completed live run into the existing privacy-safe replay."""
-    case = build_trace_case(
-        case_id=case_id, label=label, mode=mode,
-        result_path=Path(result_path), ledger_path=Path(ledger_path))
-    output = Path(output_path)
-    bundle_path = output.with_name("trace-data.json")
-    bundle = write_trace_bundle([case], bundle_path)
-    render_trace_html(bundle, output)
-    return bundle

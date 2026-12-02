@@ -11,7 +11,8 @@ import socket
 import tempfile
 
 from web_operation_agent.business.controlplane import (ControlGatewayConfig, ControlPlaneClient,
-                                              ControlPlaneError, plan_from_spec)
+                                              ControlPlaneError)
+from web_operation_agent.schemas.control import ControlPlan, ControlTicket
 
 OPS = [{"webapp": "accounting", "request": "createSomething",
         "targets": [{"thingId": "42", "otherId": "demo1"}], "changes": {"amount": "20"}}]
@@ -30,33 +31,16 @@ def _hold_process_lock(path: str, ready, release) -> None:
         os.close(descriptor)
 
 
-class PlanConstruction(unittest.TestCase):
-    def test_a_plan_is_built_from_the_operators_entries(self):
-        plan = plan_from_spec("p1", "T", OPS)
-        self.assertEqual(len(plan.tickets), 1)
-        self.assertEqual(plan.tickets[0].request, "createSomething")
-
-    def test_uri_is_accepted_as_a_spelling_of_request(self):
-        plan = plan_from_spec("p1", "T", [{"webapp": "w", "uri": "r", "targets": [{"a": "1"}]}])
-        self.assertEqual(plan.tickets[0].request, "r")
-
-    def test_an_entry_without_a_target_is_refused(self):
-        for bad in ({"webapp": "w", "request": "r"},
-                    {"webapp": "w", "request": "r", "targets": []},
-                    {"webapp": "w", "targets": [{"a": "1"}]}):
-            with self.assertRaises(ControlPlaneError):
-                plan_from_spec("p1", "T", [bad])
-
-    def test_the_same_authorisation_always_has_the_same_digest(self):
-        """Equivalent authorisation inputs must produce an identical plan."""
-        a = plan_from_spec("p1", "T", OPS)
-        b = plan_from_spec("p1", "T", json.loads(json.dumps(OPS)))
-        self.assertEqual(a.content_digest, b.content_digest)
-
-    def test_a_different_authorisation_has_a_different_digest(self):
-        other = [dict(OPS[0], changes={"amount": "21"})]
-        self.assertNotEqual(plan_from_spec("p1", "T", OPS).content_digest,
-                            plan_from_spec("p1", "T", other).content_digest)
+def plan_from_spec(plan_id: str, task: str, operations: list[dict]) -> ControlPlan:
+    tickets = []
+    for entry in operations:
+        tickets.append(ControlTicket(
+            webapp=entry["webapp"],
+            request=entry.get("request") or entry["uri"],
+            targets=tuple(dict(t) for t in entry["targets"]),
+            changes=dict(entry.get("changes") or {}),
+        ))
+    return ControlPlan(plan_id, task, tuple(tickets))
 
 
 class _FakeGateway(BaseHTTPRequestHandler):

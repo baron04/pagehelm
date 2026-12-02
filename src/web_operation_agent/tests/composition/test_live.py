@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from web_operation_agent.composition.live import (LiveConversationRunner, LiveProductServer,
-                                      LiveProductSession, render_live_replay)
+                                      LiveProductSession)
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.business.errors import BusinessToolAuthenticationError
 from web_operation_agent.state.identity import PrincipalContext
@@ -846,33 +846,6 @@ class LiveProductSessionTests(unittest.TestCase):
             self.assertTrue(teardown_done)
             self.assertFalse(session.status().running)
             self.assertEqual(marker.read_text(encoding="utf-8"), "flushed")
-
-    def test_live_result_can_be_projected_to_one_case_replay(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            result = {
-                "product_run_id": "live-run", "task": "Open orders",
-                "product_success": True, "started_at": time.time() - 1,
-                "finished_at": time.time(),
-                "agent": {
-                    "page_actions": 1, "terminal_reason": "agent_finished",
-                    "agent_said": "Done", "spend": {"provider_calls": 1,
-                    "cost_cny": .01}, "control": {"permit_consumed": 0,
-                    "write_blocked": 0},
-                },
-            }
-            (root / "result.json").write_text(json.dumps(result))
-            (root / "session.jsonl").write_text(
-                json.dumps({
-                    "seq": 1, "t": result["started_at"], "run_id": "live-run",
-                    "event": "product_verification", "product_success": True,
-                }) + "\n")
-            bundle = render_live_replay(
-                result_path=root / "result.json", ledger_path=root / "session.jsonl",
-                output_path=root / "replay.html", label="Live", mode="embedded")
-            self.assertEqual(len(bundle["cases"]), 1)
-            self.assertTrue((root / "replay.html").exists())
-            self.assertTrue((root / "trace-data.json").exists())
 
     def test_native_submit_indeterminate_reconciliation_returns_unknown_and_missing_turn_404(self):
         from types import SimpleNamespace

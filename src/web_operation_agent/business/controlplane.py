@@ -357,27 +357,6 @@ def assert_scope_is_not_the_answer(scope: str, plan: ControlPlan, prompt: str) -
                         f"the task itself does not mention")
 
 
-def plan_from_spec(plan_id: str, task_ref: str, operations: list[dict]) -> ControlPlan:
-    """Build a plan from the operator's authorisation entries.
-
-    An entry is `{webapp, request|uri, targets: [{...}], changes: {...}}`. Nothing here reads
-    a task id, a prompt or an evaluator: the caller supplies exactly what the user authorised
-    for this run, and the same shape works for a single write or an ordered multi-stage one.
-    """
-    tickets = []
-    for op in operations:
-        request = op.get("request") or op.get("uri")
-        if not op.get("webapp") or not request:
-            raise ControlPlaneError(f"authorisation entry needs webapp and request: {op}")
-        targets = op.get("targets") or []
-        if not targets:
-            raise ControlPlaneError(f"authorisation entry needs at least one target: {op}")
-        tickets.append(ControlTicket(webapp=op["webapp"], request=request,
-                                     targets=tuple(dict(t) for t in targets),
-                                     changes=dict(op.get("changes") or {})))
-    return ControlPlan(plan_id=plan_id, task_ref=task_ref, tickets=tuple(tickets))
-
-
 def _where(event: dict) -> str:
     """`webapp/request` for one decision, for reports that must name what happened."""
     return f"{event.get('webapp', '?')}/{event.get('uri', '?')}"
