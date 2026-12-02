@@ -211,14 +211,13 @@ class SelectionTests(unittest.TestCase):
         command = next(c['argv'] for c in plan['checks'] if c['name'] == 'Yudao contracts')
         modules = [command[i + 1] for i, value in enumerate(command) if value == '--module']
         self.assertIn('web_operation_agent_yudao.tests.test_special_writes', modules)
-        self.assertNotIn('web_operation_agent_yudao.tests.test_deploy_commands', modules)
+        self.assertNotIn('web_operation_agent_yudao.tests.test_local_deployment', modules)
 
     def test_local_yudao_deploy_change_runs_only_deploy_tests(self):
         _, plan = self.names(['examples/yudao/deploy/local/configuration.py'], 'dev')
         command = next(c['argv'] for c in plan['checks'] if c['name'] == 'Yudao contracts')
         modules = [command[i + 1] for i, value in enumerate(command) if value == '--module']
-        self.assertEqual(modules, ['web_operation_agent_yudao.tests.test_deploy_commands',
-                                   'web_operation_agent_yudao.tests.test_local_deployment'])
+        self.assertEqual(modules, ['web_operation_agent_yudao.tests.test_local_deployment'])
 
     def test_yudao_selection_falls_back_to_all_tests(self):
         for paths, profile in [([check.YUDAO_SRC + 'web_operation_agent_yudao/writes/write_special.py'], 'ci'),

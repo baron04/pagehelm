@@ -17,9 +17,12 @@ import threading
 import uuid
 from typing import Iterable
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LEASE_STATE_FILE = _REPO_ROOT / ".q0-cache/eval-leases/env-state.json"
-DEFAULT_LEASE_LOCK_FILE = _REPO_ROOT / ".q0-cache/eval-leases/locks/env-state.lock"
+_STATE_ROOT = (
+    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    / "web-operation-agent/eval-leases"
+)
+DEFAULT_LEASE_STATE_FILE = _STATE_ROOT / "env-state.json"
+DEFAULT_LEASE_LOCK_FILE = _STATE_ROOT / "locks/env-state.lock"
 
 _ACTIVE_GUARDS: list["EnvLeaseGuard"] = []
 _ORIGINAL_HANDLERS: dict[int, object] = {}

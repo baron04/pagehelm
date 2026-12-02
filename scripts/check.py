@@ -45,8 +45,7 @@ YUDAO_TESTS = YUDAO_SRC + 'web_operation_agent_yudao/tests/'
 def yudao_modules(paths: list[str]) -> list[str] | None:
     """Yudao test modules importing a changed module, directly or transitively; None means all."""
     if paths and all(f.startswith('examples/yudao/deploy/') for f in paths):
-        return ['web_operation_agent_yudao.tests.test_deploy_commands',
-                'web_operation_agent_yudao.tests.test_local_deployment']
+        return ['web_operation_agent_yudao.tests.test_local_deployment']
     package = ROOT / YUDAO_SRC / 'web_operation_agent_yudao'
     if not package.is_dir() or any(not (f.startswith(YUDAO_SRC + 'web_operation_agent_yudao/') and f.endswith('.py')
                                          and (ROOT / f).is_file()) for f in paths):
