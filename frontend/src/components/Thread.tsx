@@ -249,13 +249,28 @@ const WorkProcess = memo(function WorkProcess({turn, labels, stopping}: {
   // nothing a list can add, so it gets no list: how it ended and how long it took, on the
   // same line a turn with steps has. Everything else keeps its steps after the answer lands.
   const bare = turn.steps.length <= 1 && !turn.steps.some(step => step.step)
+  if (turn.running && turn.steps.length === 0) {
+    return (
+      <div className="woa-work" data-running="true">
+        <span className="woa-work__live" data-stopping={stopping ? 'true' : undefined}>
+          <span className="woa-work__mark" aria-hidden="true"><span className="woa-spinner" /></span>
+          {stopping
+            ? <span className="woa-work__now" key="stopping">{labels.statusStopping}</span>
+            : <span className="woa-work__now" key="starting">{labels.turnStarting}</span>}
+          {total && <span className="woa-work__clock">{total}</span>}
+        </span>
+      </div>
+    )
+  }
   if (!turn.running && bare) {
     return (
-      <p className="woa-took" data-failed={failed ? 'true' : undefined}
-         data-stopped={stopped ? 'true' : undefined}
-         data-declined={declined ? 'true' : undefined}>
-        {mark}<span>{labels.elapsedPrefix} {total}</span>
-      </p>
+      <div className="woa-work">
+        <p className="woa-took" data-failed={failed ? 'true' : undefined}
+           data-stopped={stopped ? 'true' : undefined}
+           data-declined={declined ? 'true' : undefined}>
+          {mark}<span>{labels.elapsedPrefix} {total}</span>
+        </p>
+      </div>
     )
   }
   // Folded either way, one press from the whole record. While it runs, the line is what it
@@ -312,21 +327,6 @@ const WorkProcess = memo(function WorkProcess({turn, labels, stopping}: {
     </div>
   )
 })
-
-/**
- * What a turn shows between being sent and the server's first step: the same live line a
- * working turn has, at once, so sending never looks like nothing happening.
- */
-function Starting({labels}: {labels: Labels}): React.JSX.Element {
-  return (
-    <div className="woa-work" data-running="true">
-      <span className="woa-work__live">
-        <span className="woa-work__mark" aria-hidden="true"><span className="woa-spinner" /></span>
-        <span className="woa-work__now">{labels.turnStarting}</span>
-      </span>
-    </div>
-  )
-}
 
 function reasonCategoryIcon(kind: 'indeterminate' | 'refused' | 'declined', category: ReasonCategory | null) {
   if (kind === 'indeterminate') return AlertTriangle
@@ -829,8 +829,46 @@ export function Thread(props: ThreadProps): React.JSX.Element {
       )}
       {loading ? <Skeleton /> : historyUnavailable ? null : empty ? props.children : (
         <ol className="woa-turns">
-          {turns.map((turn, turnIndex) => {
-            const isLatestTurn = turnIndex === turns.length - 1
+          {[
+            ...turns.map((turn, turnIndex) => ({
+              kind: 'turn' as const,
+              key: turn.id || 'session',
+              turn,
+              isLatestTurn: turnIndex === turns.length - 1 && !snapshot.optimistic,
+            })),
+            ...(snapshot.optimistic
+              ? [{
+                  kind: 'optimistic' as const,
+                  key: snapshot.optimistic.turnId,
+                  optimistic: snapshot.optimistic,
+                }]
+              : []),
+          ].map(row => {
+            if (row.kind === 'optimistic') {
+              const {optimistic} = row
+              return (
+                <li className="woa-turn woa-pending" key={row.key} data-turn-id={optimistic.turnId}>
+                  <p className="woa-user">{optimistic.text}</p>
+                  {optimistic.failed
+                    ? (
+                      <span className="woa-undelivered">
+                        <CircleAlert {...iconProps(12)} />
+                        {labels.undelivered} · <button type="button" onClick={onRetry}>{labels.retry}</button>
+                      </span>
+                    )
+                    : (
+                      <div className="woa-agent">
+                        <WorkProcess
+                          turn={{id: optimistic.turnId, goal: null, steps: [], outcome: null, running: true}}
+                          labels={labels}
+                          stopping={snapshot.connection.stopping}
+                        />
+                      </div>
+                    )}
+                </li>
+              )
+            }
+            const {turn, isLatestTurn} = row
             const optionsDisabled = snapshot.connection.busy || snapshot.closed || !isLatestTurn
             const hasOutcomeContent = Boolean(
               turn.outcome && (
@@ -847,17 +885,17 @@ export function Thread(props: ThreadProps): React.JSX.Element {
                 ? (turn.outcome.panel_state === 'error' && Boolean(turn.outcome.retryable))
                 : turn.steps.some(step => step.panel_state === 'error' && Boolean(step.retryable))
             )
+            const showWork = (turn.running && turn.steps.length === 0 && !turn.outcome)
+              || (turn.steps.length > 0 && !(props.footer && turn.running
+                && turn.steps.at(-1)?.kind === 'approval'))
             return (
-            <li className="woa-turn" key={turn.id || 'session'} data-turn-id={turn.id}
+            <li className="woa-turn" key={row.key} data-turn-id={turn.id}
                 data-settled={turn.running ? undefined : 'true'}>
               {turn.goal && <p className="woa-user" data-entry-id={turn.goal.id}>{turn.goal.text}</p>}
               <div className="woa-agent">
                 {/* While the card is up, the card is what the turn is doing: a line above it
                     saying that a confirmation is needed said it twice. */}
-                {turn.running && turn.steps.length === 0 && !turn.outcome
-                  && <Starting labels={labels} />}
-                {turn.steps.length > 0 && !(props.footer && turn.running
-                    && turn.steps.at(-1)?.kind === 'approval') && (
+                {showWork && (
                   <WorkProcess turn={turn} labels={labels}
                                stopping={turn.running && snapshot.connection.stopping} />
                 )}
@@ -889,19 +927,6 @@ export function Thread(props: ThreadProps): React.JSX.Element {
             )
           })}
         </ol>
-      )}
-      {snapshot.optimistic && (
-        <div className="woa-pending">
-          <p className="woa-user">{snapshot.optimistic.text}</p>
-          {snapshot.optimistic.failed
-            ? (
-              <span className="woa-undelivered">
-                <CircleAlert {...iconProps(12)} />
-                {labels.undelivered} · <button type="button" onClick={onRetry}>{labels.retry}</button>
-              </span>
-            )
-            : <div className="woa-agent"><Starting labels={labels} /></div>}
-        </div>
       )}
       {props.footer}
       <div ref={bottom} aria-hidden="true" />

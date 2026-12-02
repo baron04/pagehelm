@@ -1,26 +1,28 @@
 /* ─────────────────────────────────────────────── composer */
-/* The composer sits on the window's own surface; the field is the one object in it. */
+/* Floating elevated capsule dock in conversation; anchored identically from welcome. */
 .woa-composer {
   flex: none;
-  padding: 6px 14px;
+  padding: 8px 16px 12px;
   background: var(--woa-bg);
 }
 .woa-field {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  padding: 12px 8px 8px 14px;
-  border-radius: var(--woa-radius-field);
-  background: var(--woa-bg);
-  box-shadow: inset 0 0 0 1px var(--woa-line-strong), var(--woa-shadow-1);
-  transition: box-shadow var(--woa-motion-fast) var(--woa-motion-easing);
+  gap: 10px;
+  padding: 11px 10px 10px 16px;
+  border-radius: var(--woa-radius-composer);
+  background: var(--woa-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--woa-line-strong), var(--woa-shadow-composer);
+  transition: box-shadow var(--woa-motion-fast) var(--woa-motion-easing),
+    background var(--woa-motion-fast) var(--woa-motion-easing);
 }
+.woa-field:has(textarea:disabled),
 .woa-field[data-ended] {
-  background: var(--woa-surface-muted);
-  box-shadow: none;
+  background: var(--woa-surface);
+  box-shadow: inset 0 0 0 1px var(--woa-line);
 }
 .woa-field[data-focus] {
-  box-shadow: inset 0 0 0 1px var(--woa-accent), 0 0 0 3px var(--woa-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--woa-accent), 0 0 0 3px var(--woa-accent-soft), var(--woa-shadow-composer);
 }
 .woa-field textarea {
   flex: 1;
@@ -54,8 +56,8 @@
   max-height: calc(2em * var(--woa-line-height));
 }
 
-/* One rounded control in both views: a gradient to send, a quiet empty state, and a
-   solid stop state distinguished by its square glyph. */
+/* One circular control in both views: the same subtle blue-indigo gradient for both send
+   and stop (distinguished by arrow vs square glyph), and a quiet muted circle at rest. */
 .woa-send {
   width: var(--woa-send-size);
   height: var(--woa-send-size);
@@ -63,29 +65,31 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--woa-radius-control);
+  border-radius: var(--woa-radius-pill);
   background: linear-gradient(135deg, var(--woa-welcome-send-start), var(--woa-welcome-send-end));
   color: var(--woa-welcome-send-ink);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--woa-welcome-send-start) 26%, transparent);
   transition: background var(--woa-motion-fast) var(--woa-motion-easing),
-    transform var(--woa-motion-fast) var(--woa-motion-easing);
+    transform var(--woa-motion-fast) var(--woa-motion-easing),
+    box-shadow var(--woa-motion-fast) var(--woa-motion-easing);
 }
-.woa-send:not([data-off]):hover {
+.woa-send:not([data-off]):not(:disabled):hover {
   background: linear-gradient(135deg, var(--woa-welcome-send-hover-start), var(--woa-welcome-send-hover-end));
 }
 .woa-send:not([data-off]):active {
   transform: scale(0.94);
 }
 .woa-send[data-off] {
-  background: var(--woa-surface-muted);
+  background: var(--woa-pill-muted);
   color: var(--woa-ink-faint);
   box-shadow: none;
 }
 .woa-send[data-stop] {
-  background: var(--woa-accent);
-  color: var(--woa-accent-ink);
+  background: linear-gradient(135deg, var(--woa-welcome-send-start), var(--woa-welcome-send-end));
+  color: var(--woa-welcome-send-ink);
 }
 .woa-send[data-stop]:not(:disabled):hover {
-  background: var(--woa-accent-hover);
+  background: linear-gradient(135deg, var(--woa-welcome-send-hover-start), var(--woa-welcome-send-hover-end));
 }
 .woa-composer__limit {
   margin: 6px 2px 0;
@@ -103,8 +107,8 @@
 .woa-composer__disclaimer {
   margin: 6px 0 0;
   text-align: center;
-  font-size: var(--woa-font-size-meta);
-  line-height: var(--woa-line-height);
+  font-size: var(--woa-font-size-micro);
+  line-height: 1.45;
   color: var(--woa-ink-faint);
   user-select: none;
 }
@@ -126,7 +130,7 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--woa-line-strong) transparent;
-  padding: 0 24px 14px;
+  padding: 0 24px 0;
 }
 .woa-empty > .woa-thread-shell {
   display: none;
@@ -146,7 +150,7 @@
 .woa-empty::after {
   order: 3;
 }
-.woa-empty > :not(.woa-thread-shell) {
+.woa-empty > :not(.woa-thread-shell):not(.woa-composer) {
   width: 100%;
   max-width: 520px;
   margin-inline: auto;
@@ -159,9 +163,6 @@
 }
 .woa-empty .woa-composer {
   order: 4;
-}
-.woa-empty > .woa-composer__disclaimer {
-  order: 5;
 }
 
 /* The assistant introduces itself: its face on a soft halo, one line beside it. */
@@ -261,26 +262,21 @@
   text-wrap: pretty;
 }
 
-/* The writing surface is the largest object here: a floating card, not a hairline box. */
+/* Same outer & inner geometry as conversation mode so the composer and circular send
+   button stay anchored at (Δx = 0, Δy = 0) when the first message is sent. */
 .woa-empty .woa-composer {
-  width: calc(100% + 8px);
-  max-width: 528px;
-  margin-inline: -4px;
-  padding: 0;
+  width: calc(100% + 48px);
+  margin-inline: -24px;
+  padding: 8px 16px 12px;
   background: transparent;
 }
 .woa-empty .woa-field {
-  gap: 12px;
-  padding: 14px 14px 14px 16px;
-  border-radius: var(--woa-radius-composer);
   background: var(--woa-welcome-input);
-  border: 1px solid var(--woa-field-edge);
-  box-shadow: var(--woa-welcome-input-shadow);
+  box-shadow: inset 0 0 0 1px var(--woa-field-edge), var(--woa-welcome-input-shadow);
   transition: box-shadow var(--woa-motion-base) var(--woa-motion-easing);
 }
 .woa-empty .woa-field[data-focus] {
-  border-color: var(--woa-accent);
-  box-shadow: var(--woa-welcome-input-focus-shadow);
+  box-shadow: inset 0 0 0 1px var(--woa-accent), var(--woa-welcome-input-focus-shadow);
 }
 .woa-empty .woa-field textarea {
   width: 100%;
@@ -383,14 +379,13 @@
 .woa-example[data-kind="more"]:is(:hover, :focus-visible) .woa-example__text {
   color: var(--woa-warning);
 }
-.woa-empty > .woa-composer__disclaimer {
-  flex: none;
-  margin-top: 10px;
-  font-size: var(--woa-font-size-micro);
-}
 @container (max-width: 360px) {
   .woa-empty {
-    padding: 24px 16px 20px;
+    padding: 24px 16px 0;
+  }
+  .woa-empty .woa-composer {
+    width: calc(100% + 32px);
+    margin-inline: -16px;
   }
   .woa-empty__hero {
     padding-bottom: 20px;

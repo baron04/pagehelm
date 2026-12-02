@@ -322,8 +322,11 @@ export function PanelWindow({host, allowedOrigins}: {
         {/* The assistant's face and name belong to a conversation. A new conversation opens
             on the face in its own greeting instead, so the bar carries only its controls. */}
         {!welcome && <span className="woa-brand">
-          <img className="woa-brand__face" src={avatar} alt="" aria-hidden="true" />
-          <span className="woa-brand__word">{labels.product}</span></span>}
+          <span className="woa-brand__face-wrap">
+            <img className="woa-brand__face" src={avatar} alt="" aria-hidden="true" />
+          </span>
+          <span className="woa-brand__word">{labels.product}</span>
+        </span>}
         {host.configuration.read_only_mode && (
           <span className="woa-readonly-badge">{labels.readOnlyMode}</span>
         )}
@@ -381,7 +384,6 @@ export function PanelWindow({host, allowedOrigins}: {
                   onSubmit={submit} onCancel={cancel} />
         {welcome && <ExamplePrompts labels={labels} examples={host.examples ?? []}
                       onPick={text => { setDraft(text); setPicked(count => count + 1) }} />}
-        {welcome && <p className="woa-composer__disclaimer">{labels.aiDisclaimer}</p>}
       </div>
     </section>
     </>

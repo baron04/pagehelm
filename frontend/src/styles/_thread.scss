@@ -34,9 +34,9 @@
   /* Prepending history is anchored explicitly to the visible turn. */
   overflow-anchor: none;
   /* The right padding plus the panel's own 8px scrollbar below must land on the composer's
-     14px edge: the transcript's right edge then sits on the input's edge, with the bar
+     16px edge: the transcript's right edge then sits on the input's edge, with the bar
      reserved in the gap between them. */
-  padding: 16px 6px 4px 14px;
+  padding: 16px 8px 4px 16px;
 }
 /* The transcript remains keyboard-scrollable, but a saturated ring around the entire
    reading area looks like an application error. Use the same quiet boundary as the rest
@@ -53,6 +53,9 @@
 .woa-thread__content:not([data-empty])::after {
   content: "";
   flex: 0 0 60px;
+}
+.woa-thread__content[data-approval]::after {
+  flex: 0 0 8px;
 }
 /* With nothing said yet, the greeting starts at the top, under the title bar. */
 .woa-thread__content[data-empty] {
@@ -123,8 +126,7 @@
 /* What arrives, arrives: a short fade and a 4px rise, on the person's words and on each
    part of the reply as it is added. */
 .woa-user,
-.woa-agent > *,
-.woa-pending {
+.woa-agent > * {
   animation: woa-arrive var(--woa-motion-base) var(--woa-motion-easing);
 }
 @keyframes woa-arrive {
@@ -138,12 +140,14 @@
    agent's words get no bubble at all -- they are the page, set for reading. */
 .woa-user {
   align-self: flex-end;
-  max-width: 85%;
+  max-width: 86%;
   margin: 0;
-  padding: 8px 14px;
+  padding: 9px 14px;
   border-radius: var(--woa-radius-field) var(--woa-radius-field) var(--woa-radius-inline) var(--woa-radius-field);
-  background: var(--woa-accent-soft);
+  background: var(--woa-user-bg);
+  box-shadow: inset 0 0 0 1px var(--woa-user-border);
   color: var(--woa-ink);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -166,14 +170,6 @@
   flex: none;
 }
 
-/* A boundary the server drew: everything above it is still readable, and no longer
-   context for the model. */
-.woa-pending {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 16px;
-}
 .woa-sending,
 .woa-undelivered {
   align-self: flex-end;
@@ -182,6 +178,9 @@
   gap: 4px;
   font-size: var(--woa-font-size-meta);
   color: var(--woa-ink-faint);
+}
+.woa-pending > .woa-undelivered {
+  margin-top: -8px;
 }
 .woa-undelivered {
   color: var(--woa-danger);
@@ -284,15 +283,19 @@
   align-items: center;
   gap: 8px;
   inline-size: calc(100% + 12px);
+  min-block-size: 28px;
+  margin-block: 0;
   margin-inline: -6px;
-  padding: 3px 6px;
+  padding: 4px 6px;
   border-radius: var(--woa-radius-control);
   font-size: var(--woa-font-size-small);
+  line-height: 20px;
   text-align: start;
   color: var(--woa-ink);
+  overflow: hidden;
   transition: background var(--woa-motion-fast) var(--woa-motion-easing);
 }
-.woa-work__live:hover {
+button.woa-work__live:hover {
   background: var(--woa-surface-muted);
 }
 .woa-work__live:focus-visible {
@@ -329,7 +332,7 @@
 @keyframes woa-step-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(3px);
   }
 }
 .woa-work__live[data-waiting] .woa-work__now {
@@ -360,17 +363,22 @@
   animation: woa-unfold var(--woa-motion-base) var(--woa-motion-easing);
 }
 
-/* A landed turn's steps, folded to one line: how much work stood behind the answer, and a
-   way in. Quiet, because the answer below it is the point. */
+/* A landed turn's steps, folded to one tactile pill: how much work stood behind the answer,
+   and a way in. Quiet, because the answer below it is the point. */
 .woa-work__summary {
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px 3px 6px;
-  margin-inline-start: -6px;
-  border-radius: var(--woa-radius-control);
-  font-size: var(--woa-font-size-small);
+  min-block-size: 28px;
+  margin-block: 0;
+  margin-inline-start: 0;
+  padding: 4px 10px 4px 8px;
+  border-radius: var(--woa-radius-pill);
+  background: var(--woa-pill-muted);
+  font-size: var(--woa-font-size-meta);
+  font-weight: 500;
+  line-height: 20px;
   color: var(--woa-ink-muted);
   font-variant-numeric: tabular-nums;
   transition: background var(--woa-motion-fast) var(--woa-motion-easing),
@@ -539,10 +547,10 @@ button.woa-step__line:focus-visible {
 .woa-step__detail {
   grid-column: 2;
   margin: 4px 0;
-  padding: 8px;
+  padding: 8px 10px;
   border-radius: var(--woa-radius-card);
-  background: var(--woa-surface);
-  box-shadow: inset 0 0 0 1px var(--woa-line);
+  background: var(--woa-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--woa-line), var(--woa-shadow-card);
   display: grid;
   grid-template-columns: auto 1fr;
   column-gap: 8px;
@@ -559,16 +567,20 @@ button.woa-step__line:focus-visible {
 .woa-step__detail code {
   font-size: var(--woa-font-size-meta);
 }
-/* The summary line of a turn with nothing to unfold: its mark and words sit where the
-   summary button's do, without the button. */
+/* The summary line of a turn with nothing to unfold: matches the summary pill. */
 .woa-took {
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-block-size: 28px;
   margin: 0;
-  padding-block: 3px;
-  font-size: var(--woa-font-size-small);
+  padding: 4px 10px 4px 8px;
+  border-radius: var(--woa-radius-pill);
+  background: var(--woa-pill-muted);
+  font-size: var(--woa-font-size-meta);
+  font-weight: 500;
+  line-height: 20px;
   color: var(--woa-ink-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -642,6 +654,7 @@ ul.woa-md__list {
   list-style-type: disc;
 }
 .woa-md__list li::marker {
+  color: var(--woa-ink-faint);
   font-variant-numeric: tabular-nums;
 }
 .woa-md blockquote {
@@ -657,9 +670,11 @@ ul.woa-md__list {
 .woa-md__code {
   font-family: var(--woa-mono-stack);
   font-size: var(--woa-font-size-meta);
-  padding: 1px 4px;
-  border-radius: var(--woa-radius-inline);
-  background: var(--woa-surface-muted);
+  padding: 1px 6px;
+  margin: 0 2px;
+  border-radius: 5px;
+  background: var(--woa-code-bg);
+  box-shadow: inset 0 0 0 1px var(--woa-code-border);
 }
 .woa-md__inert {
   color: var(--woa-ink);
@@ -705,18 +720,19 @@ ul.woa-md__list {
   margin: 0;
   border-radius: var(--woa-radius-card);
   overflow: hidden;
-  background: var(--woa-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--woa-line);
+  background: var(--woa-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--woa-line), var(--woa-shadow-card);
 }
 .woa-md__block header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 6px 10px;
   font-family: var(--woa-mono-stack);
   font-size: var(--woa-font-size-micro);
+  background: var(--woa-surface);
   color: var(--woa-ink-faint);
-  border-bottom: 1px solid var(--woa-line);
+  border-bottom: 1px solid var(--woa-line-soft);
 }
 .woa-md__copy {
   margin-left: auto;

@@ -75,10 +75,25 @@ export function HandoffCard({
 
   return (
     <section className="woa-handoff" data-testid="woa-handoff" aria-label={labels.handoffTitle}>
-      <h3 className="woa-handoff__title">
-        <ClipboardCheck {...iconProps(14)} />
-        <span>{labels.handoffTitle}</span>
-      </h3>
+      <div className="woa-handoff__top">
+        <h3 className="woa-handoff__title">
+          <ClipboardCheck {...iconProps(14)} />
+          <span>{labels.handoffTitle}</span>
+        </h3>
+
+        {showUndo && (
+          <button
+            type="button"
+            className="woa-handoff__undo"
+            data-undone={undone ? 'true' : undefined}
+            disabled={undone || undoing}
+            onClick={() => { void handleUndo() }}
+          >
+            {undone ? <Check {...iconProps(14)} /> : <Undo2 {...iconProps(14)} />}
+            <span>{undone ? labels.handoffUndoDone : labels.handoffUndoFill}</span>
+          </button>
+        )}
+      </div>
 
       <HandoffFieldSection
         title={labels.handoffCompletedFields}
@@ -110,21 +125,6 @@ export function HandoffCard({
             </li>
           ))}
         </ul>
-      )}
-
-      {showUndo && (
-        <div className="woa-handoff__actions">
-          <button
-            type="button"
-            className="woa-btn woa-btn--ghost woa-handoff__undo"
-            data-undone={undone ? 'true' : undefined}
-            disabled={undone || undoing}
-            onClick={() => { void handleUndo() }}
-          >
-            {undone ? <Check {...iconProps(14)} /> : <Undo2 {...iconProps(14)} />}
-            <span>{undone ? labels.handoffUndoDone : labels.handoffUndoFill}</span>
-          </button>
-        </div>
       )}
     </section>
   )

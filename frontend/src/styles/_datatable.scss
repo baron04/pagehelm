@@ -13,7 +13,8 @@
   max-width: 100%;
   border-radius: var(--woa-radius-card);
   border: 1px solid var(--woa-line);
-  background: var(--woa-bg);
+  background: var(--woa-surface-raised);
+  box-shadow: var(--woa-shadow-card);
   overflow: hidden;
 }
 .woa-datatable__frame::after {
@@ -25,7 +26,7 @@
   width: 16px;
   pointer-events: none;
   opacity: 0;
-  background: linear-gradient(to left, var(--woa-bg), transparent);
+  background: linear-gradient(to left, var(--woa-surface-raised), transparent);
   transition: opacity var(--woa-motion-fast) var(--woa-motion-easing);
   z-index: 4;
 }
@@ -44,26 +45,26 @@
   border-collapse: separate;
   border-spacing: 0;
   font-size: var(--woa-font-size-meta);
-  line-height: 1.45;
+  line-height: 1.48;
 }
 .woa-datatable__table thead th {
   position: sticky;
   top: 0;
   z-index: 1;
   text-align: left;
-  background: var(--woa-surface-muted);
+  background: var(--woa-surface);
   color: var(--woa-ink-muted);
   font-weight: 600;
   font-size: var(--woa-font-size-meta);
-  padding: 8px 10px;
+  padding: 8px 12px;
   white-space: nowrap;
-  border-bottom: 1px solid var(--woa-line);
+  border-bottom: 1px solid var(--woa-line-soft);
 }
 .woa-datatable__table tbody td {
-  padding: 8px 10px;
-  background: var(--woa-bg);
+  padding: 8.5px 12px;
+  background: var(--woa-surface-raised);
   color: var(--woa-ink);
-  border-bottom: 1px solid var(--woa-line);
+  border-bottom: 1px solid var(--woa-line-soft);
   vertical-align: top;
 }
 .woa-datatable__table tbody td[data-wrap="nowrap"] {
@@ -78,11 +79,11 @@
 }
 .woa-datatable__table th:first-child,
 .woa-datatable__table td:first-child {
-  padding-inline-start: 10px;
+  padding-inline-start: 12px;
 }
 .woa-datatable__table th:last-child,
 .woa-datatable__table td:last-child {
-  padding-inline-end: 10px;
+  padding-inline-end: 12px;
 }
 .woa-datatable__table tbody tr:last-child td {
   border-bottom: 0;
@@ -167,9 +168,9 @@
   justify-content: center;
   min-width: 26px;
   height: 26px;
-  padding: 0 6px;
+  padding: 0 7px;
   border: 1px solid transparent;
-  border-radius: var(--woa-radius-control);
+  border-radius: var(--woa-radius-pill);
   font-size: var(--woa-font-size-meta);
   font-variant-numeric: tabular-nums;
   color: var(--woa-ink-muted);

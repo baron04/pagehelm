@@ -329,18 +329,20 @@
 }
 
 /* ─────────────────────────────────────────────── title bar */
-/* The bar is part of the window's own surface: no fill of its own and no rule under it.
-   The rule appears only once the conversation has scrolled beneath it (.woa-thread-shell). */
+/* Frosted translucent bar in conversation mode; transparent on the welcome canvas. */
 .woa-titlebar {
   position: relative;
   flex: none;
-  height: 52px;
+  height: 54px;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 0 8px 0 14px;
+  gap: 4px;
+  padding: 0 10px 0 16px;
   cursor: grab;
-  background: var(--woa-bg);
+  background: var(--woa-titlebar-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--woa-line-soft);
 }
 .woa-window[data-dragging="move"] .woa-titlebar {
   cursor: grabbing;
@@ -349,9 +351,10 @@
    on their own -- where the brand's `margin-right: auto` would otherwise put them. */
 .woa-titlebar[data-welcome] {
   justify-content: flex-end;
-}
-.woa-titlebar[data-welcome] {
   background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom-color: transparent;
   height: 56px;
   padding-right: 24px;
 }
@@ -359,21 +362,32 @@
 .woa-brand {
   display: flex;
   align-items: center;
+  gap: 9px;
   margin-right: auto;
 }
-.woa-brand__face {
+.woa-brand__face-wrap {
+  position: relative;
   width: 30px;
   height: 30px;
-  margin-right: 8px;
+  padding: 1.5px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--woa-face-ring), var(--woa-face-ring-mid), var(--woa-face-ring-end));
+  flex: none;
+}
+.woa-brand__face {
+  display: block;
+  width: 100%;
+  height: 100%;
   border-radius: 50%;
   object-fit: cover;
   background: var(--woa-accent-soft);
-  box-shadow: 0 0 0 1px var(--woa-line);
+  border: 1.5px solid var(--woa-surface-raised);
 }
 
 .woa-brand__word {
-  font-size: var(--woa-font-size-title);
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
   color: var(--woa-ink);
   user-select: none;
 }

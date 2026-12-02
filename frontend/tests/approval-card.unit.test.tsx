@@ -238,4 +238,95 @@ describe('ApprovalCard (UX-04)', () => {
     pressKey(toggle, 'Escape')
     expect(onDecide).toHaveBeenCalledWith('denied')
   })
+
+  it('renders V3 voucher targets, comparison matrix header, and operate prose layouts cleanly', () => {
+    const voucherApproval = makeApproval({
+      targets: ['报价单：S00002', '客户：Acme Corporation', '金额：1,231.00'],
+    })
+    act(() => {
+      root.render(createElement(ApprovalCard, {
+        approval: voucherApproval,
+        labels,
+        limits,
+        visibility,
+        busy: false,
+        onDecide: vi.fn(),
+        onRefused: vi.fn(),
+      }))
+    })
+    const targetsList = host.querySelector('.woa-approval__targets')!
+    expect(targetsList.getAttribute('data-target-layout')).toBe('voucher')
+    expect(targetsList.textContent).toContain('报价单：S00002')
+    expect(targetsList.textContent).toContain('客户：Acme Corporation')
+    expect(targetsList.textContent).toContain('金额：1,231.00')
+
+    const matrixApproval = makeApproval({
+      offer_prefill: true,
+      details: [
+        {kind: 'change', label: '手机号码', text: '13800138000 → 13900139088'},
+        {kind: 'derived', label: '影响范围', text: '仅更新主档资料'},
+      ],
+    })
+    act(() => {
+      root.render(createElement(ApprovalCard, {
+        approval: matrixApproval,
+        labels,
+        limits,
+        visibility,
+        busy: false,
+        onDecide: vi.fn(),
+        onRefused: vi.fn(),
+      }))
+    })
+    expect(host.querySelector('.woa-approval__targets')?.getAttribute('data-target-layout')).toBe('entity')
+    const matrixHead = host.querySelector('.woa-approval__matrix-head')!
+    expect(matrixHead.textContent).toContain(labels.approvalFieldCol)
+    expect(matrixHead.textContent).toContain(labels.approvalBeforeCol)
+    expect(matrixHead.textContent).toContain(labels.approvalAfterCol)
+    expect(host.querySelector('.woa-approval__actions')?.getAttribute('data-split')).toBe('true')
+
+    const operateApproval = makeApproval({
+      kind: 'operate',
+      effect: '在页面上帮你完成这件事',
+      targets: ['会打开页面、点击、填写和选择'],
+    })
+    act(() => {
+      root.render(createElement(ApprovalCard, {
+        approval: operateApproval,
+        labels,
+        limits,
+        visibility,
+        busy: false,
+        onDecide: vi.fn(),
+        onRefused: vi.fn(),
+      }))
+    })
+    expect(host.querySelector('.woa-approval__targets')?.getAttribute('data-target-layout')).toBe('prose')
+
+    const multiFieldApproval = makeApproval({
+      effect: '新建 1 个系统用户',
+      targets: [
+        '用户名称：linxiaofeng',
+        '用户昵称：林晓峰',
+        '归属部门：研发中心',
+        '手机号码：13800000001',
+        '状态：正常',
+      ],
+    })
+    act(() => {
+      root.render(createElement(ApprovalCard, {
+        approval: multiFieldApproval,
+        labels,
+        limits,
+        visibility,
+        busy: false,
+        onDecide: vi.fn(),
+        onRefused: vi.fn(),
+      }))
+    })
+    const kvList = host.querySelector('.woa-approval__targets')!
+    expect(kvList.getAttribute('data-target-layout')).toBe('kv-list')
+    expect(kvList.querySelectorAll('li')).toHaveLength(5)
+    expect(kvList.textContent).toContain('归属部门：研发中心')
+  })
 })

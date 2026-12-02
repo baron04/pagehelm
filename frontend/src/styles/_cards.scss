@@ -1,24 +1,23 @@
 /* ─────────────────────────────────────────────── outcome cards */
-/* The two endings a person has to act on share the confirmation card's shell: a hairline,
-   the raised surface, and the meaning carried by the icon's tinted disc, not by a wash of
-   colour over the whole card. */
+/* Shared V3 family shell: elevated white card, 14px radius, crisp hairline, capsule actions. */
 .woa-outcome {
   border-radius: var(--woa-radius-card);
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   background: var(--woa-surface-raised);
   border: 1px solid var(--woa-line);
+  box-shadow: var(--woa-shadow-card);
 }
+
+/* Related page & record navigation chips */
 .woa-answer-targets {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 16px 0 4px;
-  padding-left: 10px;
-  border-left: 2px solid var(--woa-line);
-  font-size: var(--woa-font-size-small);
+  margin: 10px 0 4px;
+  font-size: var(--woa-font-size-meta);
 }
 .woa-answer-targets > span {
   color: var(--woa-ink-muted);
@@ -26,23 +25,28 @@
 }
 .woa-answer-targets ul {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .woa-answer-targets a {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  padding: 5px 6px;
-  margin-left: -6px;
-  border-radius: var(--woa-radius-inline);
+  max-width: 100%;
+  padding: 5px 12px;
+  border-radius: var(--woa-radius-pill);
+  background: var(--woa-surface-raised);
+  border: 1px solid var(--woa-line);
+  box-shadow: var(--woa-shadow-card);
   color: var(--woa-accent);
+  font-weight: 500;
   text-decoration: none;
-  transition: background var(--woa-motion-fast) var(--woa-motion-easing);
+  transition: background var(--woa-motion-fast) var(--woa-motion-easing),
+    border-color var(--woa-motion-fast) var(--woa-motion-easing);
 }
 .woa-answer-targets a > span {
   flex: 1;
@@ -51,15 +55,13 @@
 }
 .woa-answer-targets a > svg {
   flex: none;
-  color: var(--woa-ink-muted);
+  color: var(--woa-accent);
 }
 .woa-answer-targets a:hover {
   background: var(--woa-accent-soft);
+  border-color: var(--woa-accent);
 }
-.woa-answer-targets a:hover > span {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
+
 .woa-outcome h3 {
   margin: 0;
   display: flex;
@@ -107,7 +109,8 @@
   gap: 6px;
   font-size: var(--woa-font-size-meta);
   line-height: var(--woa-line-height);
-  background: var(--woa-surface-muted);
+  background: var(--woa-surface);
+  box-shadow: inset 0 0 0 1px var(--woa-line-soft);
   color: var(--woa-ink);
 }
 .woa-outcome__reconcile > svg {
@@ -132,7 +135,7 @@
 }
 .woa-outcome__reconcile-btn {
   height: 30px;
-  padding: 0 12px;
+  padding: 0 13px;
   font-size: var(--woa-font-size-meta);
 }
 
@@ -147,10 +150,11 @@
   display: inline-flex;
   align-items: center;
   min-height: 30px;
-  padding: 4px 12px;
+  padding: 4px 13px;
   border-radius: var(--woa-radius-pill);
   background: var(--woa-surface-raised);
   border: var(--woa-border-width) solid var(--woa-line-strong);
+  box-shadow: var(--woa-shadow-card);
   font-size: var(--woa-font-size-small);
   line-height: var(--woa-line-height);
   color: var(--woa-ink);
@@ -176,19 +180,29 @@
 /* ─────────────────────────────────────────────── handoff summary card */
 .woa-handoff {
   border-radius: var(--woa-radius-card);
-  padding: 12px 14px;
+  padding: 13px 15px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
   background: var(--woa-surface-raised);
-  border: var(--woa-border-width) solid var(--woa-line-strong);
+  border: var(--woa-border-width) solid var(--woa-line);
+  box-shadow: var(--woa-shadow-card);
+}
+.woa-handoff__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--woa-line-soft);
 }
 .woa-handoff__title {
   margin: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: var(--woa-font-size-small);
+  gap: 7px;
+  font-size: var(--woa-font-size-meta);
   font-weight: 600;
   line-height: var(--woa-line-height);
   color: var(--woa-ink);
@@ -197,34 +211,53 @@
   flex: none;
   color: var(--woa-accent);
 }
+.woa-handoff__undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  margin-right: -4px;
+  border-radius: var(--woa-radius-pill);
+  background: transparent;
+  color: var(--woa-accent);
+  font-size: var(--woa-font-size-meta);
+  font-weight: 600;
+  transition: background var(--woa-motion-fast) var(--woa-motion-easing);
+}
+.woa-handoff__undo:hover:not(:disabled) {
+  background: var(--woa-accent-soft);
+}
+.woa-handoff__undo[data-undone="true"] {
+  background: var(--woa-success-soft);
+  color: var(--woa-success);
+  padding: 2px 9px;
+  opacity: 1;
+}
 .woa-handoff__section {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 .woa-handoff__section-title {
   margin: 0;
-  font-size: var(--woa-font-size-meta);
+  font-size: var(--woa-font-size-micro);
   font-weight: 500;
   line-height: var(--woa-line-height);
-  color: var(--woa-ink-muted);
+  color: var(--woa-ink-faint);
 }
 .woa-handoff__fields {
   margin: 0;
-  padding: 6px 10px;
-  border-radius: var(--woa-radius-control);
-  background: var(--woa-surface);
-  box-shadow: inset 0 0 0 var(--woa-border-width) var(--woa-line);
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 .woa-handoff__field {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   font-size: var(--woa-font-size-meta);
   line-height: var(--woa-line-height);
 }
@@ -235,6 +268,9 @@
 .woa-handoff__field dd {
   margin: 0;
   color: var(--woa-ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
   overflow-wrap: anywhere;
 }
 .woa-handoff__controls {
@@ -242,62 +278,48 @@
   margin: 0;
   padding: 0;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
 }
 .woa-handoff__control {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--woa-radius-control);
-  background: var(--woa-warning-soft);
-  box-shadow: inset 0 0 0 var(--woa-border-width) color-mix(in srgb, var(--woa-warning) 24%, transparent);
+  gap: 6px;
 }
 .woa-handoff__control-label {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--woa-radius-pill);
+  background: var(--woa-surface);
+  box-shadow: inset 0 0 0 1px var(--woa-line-strong);
   font-size: var(--woa-font-size-meta);
   font-weight: 500;
-  color: var(--woa-warning);
+  color: var(--woa-ink);
 }
-.woa-handoff__locate,
-.woa-handoff__undo {
+.woa-handoff__locate {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 12px;
   font-size: var(--woa-font-size-meta);
 }
-.woa-handoff__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.woa-handoff__undo[data-undone="true"] {
-  background: var(--woa-success-soft);
-  color: var(--woa-success);
-  opacity: 1;
-}
+
 @media (prefers-reduced-motion: reduce) {
   .woa-input-option {
     transition: none;
   }
 }
 
-/* ─────────────────────────────────────────────── approval */
-/* A confirmation is the one moment a write can happen, so it keeps a frame nothing in an
-   answer can draw -- but a small one: a header line, what will happen, to what, and two
-   answers at its foot. In the conversation, as the last thing in the one box that scrolls,
-   so what led to it stays readable above it. */
+/* ─────────────────────────────────────────────── approval (V3 Family + Option B Matrix) */
 .woa-approval {
   position: relative;
-  margin: 4px 0;
+  margin: 2px 0;
   border-radius: var(--woa-radius-card);
   background: var(--woa-surface-raised);
-  /* A real border, not an inset shadow: an inset shadow is painted beneath the card's
-     children, so the answers pinned to its foot covered the edge beside and below them. */
-  border: 1px solid var(--woa-line-strong);
-  box-shadow: var(--woa-shadow-1);
+  border: 1px solid var(--woa-line);
+  box-shadow: var(--woa-shadow-card);
   overflow: hidden;
   animation: woa-rise var(--woa-motion-base) var(--woa-motion-easing);
 }
@@ -311,33 +333,278 @@
     transform: none;
   }
 }
+
 .woa-approval__inner {
-  padding: 12px 14px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
+
+/* 1. Single Action Headline (merged icon + concrete effect + optional urgent countdown) */
+.woa-approval h2 {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--woa-font-size);
+  font-weight: 600;
+  line-height: 1.42;
+  letter-spacing: -0.01em;
+  color: var(--woa-ink);
+}
+.woa-approval h2 > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--woa-warning);
+}
+.woa-approval[data-kind="operate"] h2 > svg {
+  color: var(--woa-accent);
+}
+.woa-approval__effect-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.woa-approval__time {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--woa-font-size-meta);
+  font-weight: 500;
+  color: var(--woa-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+.woa-approval__time[data-urgent] {
+  color: var(--woa-warning);
+}
+
+/* 2A. Targets: Option B Horizontal Voucher Grid / Multi-Field KV List / Entity / Operate Prose */
+.woa-approval__targets {
+  list-style: none;
+  margin: 0;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--woa-surface);
+  box-shadow: inset 0 0 0 1px var(--woa-line-soft);
+}
+.woa-approval__targets:empty {
+  display: none;
+}
+.woa-approval__targets li {
+  font-family: var(--woa-mono-stack);
+  font-size: var(--woa-font-size-meta);
+  line-height: 1.5;
+  color: var(--woa-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+/* Horizontal 2-3 column voucher metrics (e.g. 报价单 S00002 | 客户 Acme | 金额 1,231.00) */
+.woa-approval__targets[data-target-layout="voucher"] {
+  padding: 11px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 8px 12px;
+}
+.woa-approval__targets[data-target-layout="voucher"] li {
+  font-family: var(--woa-font-stack);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.38;
+  min-width: 0;
+}
+.woa-approval__targets[data-target-layout="voucher"] li + li {
+  border-left: 1px solid var(--woa-line-soft);
+  padding-left: 12px;
+}
+
+/* Vertical 2-column receipt list for 1 item, >3 items, or long values */
+.woa-approval__targets[data-target-layout="kv-list"] {
+  padding: 5px 13px;
+  display: flex;
+  flex-direction: column;
+}
+.woa-approval__targets[data-target-layout="kv-list"] li {
+  font-family: var(--woa-font-stack);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  line-height: 1.42;
+}
+.woa-approval__targets[data-target-layout="kv-list"] li + li {
+  border-top: 1px solid var(--woa-line-soft);
+}
+.woa-approval__targets[data-target-layout="kv-list"] .woa-approval__target-key {
+  font-size: var(--woa-font-size-meta);
+  flex-shrink: 0;
+}
+.woa-approval__targets[data-target-layout="kv-list"] .woa-approval__target-val {
+  font-size: var(--woa-font-size-meta);
+  text-align: right;
+}
+
+.woa-approval__target-key {
+  font-size: var(--woa-font-size-micro);
+  font-weight: 500;
+  color: var(--woa-ink-muted);
+}
+/* Preserves exact colon character in DOM textContent while hiding it visually in structured layouts */
+.woa-approval__target-colon {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.woa-approval__target-val {
+  font-size: var(--woa-font-size-small);
+  font-weight: 600;
+  color: var(--woa-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.woa-approval__target-val[data-code="true"] {
+  font-family: var(--woa-mono-stack);
+  font-size: var(--woa-font-size-meta);
+}
+
+/* Compact inline entity subtitle when paired with field changes below */
+.woa-approval__targets[data-target-layout="entity"] {
+  margin-top: -5px;
+  padding: 0 0 0 24px;
+  background: transparent;
+  box-shadow: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.woa-approval__targets[data-target-layout="entity"] li {
+  font-family: var(--woa-font-stack);
+  font-size: var(--woa-font-size-meta);
+  line-height: 1.4;
+  color: var(--woa-ink-muted);
+}
+.woa-approval__targets[data-target-layout="entity"] li + li::before {
+  content: "·";
+  margin-right: 10px;
+  color: var(--woa-ink-faint);
+}
+
+/* Clean prose scope for `operate` (eliminates fake disabled-input box) */
+.woa-approval__targets[data-target-layout="prose"] {
+  margin-top: -3px;
+  padding: 0 0 0 24px;
+  background: transparent;
+  box-shadow: none;
+}
+.woa-approval__targets[data-target-layout="prose"] li {
+  font-family: var(--woa-font-stack);
+  font-size: var(--woa-font-size-small);
+  line-height: 1.48;
+  color: var(--woa-ink);
+}
+
+/* 2B. Option B 3-Column Comparison Matrix (变更字段 | 修改前 | 修改后) */
+.woa-approval__matrix {
+  border-radius: 10px;
+  background: var(--woa-surface);
+  box-shadow: inset 0 0 0 1px var(--woa-line-soft);
+  overflow: hidden;
+}
+.woa-approval__matrix-head {
+  display: grid;
+  grid-template-columns: 5.6em minmax(0, 1fr) minmax(0, 1fr);
+  padding: 6px 12px;
+  background: var(--woa-pill-muted);
+  border-bottom: 1px solid var(--woa-line-soft);
+  font-size: var(--woa-font-size-micro);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--woa-ink-muted);
+}
+.woa-approval__matrix-head span:last-child {
+  padding-left: 10px;
+}
+
 .woa-approval__details {
-  margin: 10px 0 0;
+  margin: 0;
   padding: 0;
 }
-.woa-approval__detail {
+
+.woa-approval__details--matrix .woa-approval__detail {
   display: grid;
-  grid-template-columns: 6.5em minmax(0, 1fr);
-  column-gap: 12px;
+  grid-template-columns: 5.6em minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 0;
   align-items: baseline;
-  padding: 6px 0;
-  font-size: var(--woa-font-size-small);
+  padding: 7px 12px;
+  font-size: var(--woa-font-size-meta);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.woa-approval__details--matrix .woa-approval__detail + .woa-approval__detail {
+  border-top: 1px solid var(--woa-line-soft);
+}
+.woa-approval__details--matrix .woa-approval__detail-label {
+  padding-right: 8px;
+}
+.woa-approval__details--matrix .woa-approval__detail-value,
+.woa-approval__details--matrix .woa-approval__diff {
+  display: contents;
+}
+.woa-approval__details--matrix .woa-approval__diff-old {
+  padding: 0 8px 0 0;
+  background: transparent;
+  color: var(--woa-ink-faint);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  overflow-wrap: anywhere;
+}
+.woa-approval__details--matrix .woa-approval__diff-arrow {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.woa-approval__details--matrix .woa-approval__diff-new {
+  padding: 0 0 0 10px;
+  background: transparent;
+  border-left: 1px solid var(--woa-line-soft);
+  color: var(--woa-success);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Non-matrix detail rows (derived, side_effect, body, non-arrow change) */
+.woa-approval__details:not(.woa-approval__details--matrix) .woa-approval__detail {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  font-size: var(--woa-font-size-meta);
   line-height: var(--woa-line-height);
 }
-.woa-approval__detail + .woa-approval__detail:not([data-kind="side_effect"]) {
-  border-top: 1px solid var(--woa-line);
-}
-.woa-approval__detail[data-kind="side_effect"] + .woa-approval__detail:not([data-kind="side_effect"]) {
-  border-top: 0;
-  margin-top: 4px;
+.woa-approval__details:not(.woa-approval__details--matrix) .woa-approval__detail + .woa-approval__detail {
+  border-top: 1px solid var(--woa-line-soft);
 }
 .woa-approval__detail-label {
   font-size: var(--woa-font-size-meta);
   font-weight: 500;
   color: var(--woa-ink-muted);
+  flex-shrink: 0;
   overflow-wrap: anywhere;
 }
 .woa-approval__detail-label strong {
@@ -348,25 +615,44 @@
   min-width: 0;
   color: var(--woa-ink);
 }
+.woa-approval__details:not(.woa-approval__details--matrix) .woa-approval__detail:not([data-layout="block"]) .woa-approval__detail-value {
+  text-align: right;
+}
 .woa-approval__detail-value pre {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
 }
-.woa-approval__detail[data-kind="change"] .woa-approval__detail-value {
-  font-weight: 500;
+.woa-approval__detail[data-kind="side_effect"] .woa-approval__detail-label {
+  color: var(--woa-warning);
+  font-weight: 600;
 }
+.woa-approval__detail[data-layout="block"] {
+  display: block !important;
+}
+.woa-approval__detail[data-layout="block"] .woa-approval__detail-label {
+  display: block;
+  margin-bottom: 4px;
+}
+.woa-approval__detail[data-layout="block"] .woa-approval__detail-value pre {
+  padding: 7px 10px;
+  border-radius: var(--woa-radius-control);
+  background: var(--woa-surface);
+  box-shadow: inset 0 0 0 1px var(--woa-line-soft);
+  font-size: var(--woa-font-size-meta);
+  line-height: var(--woa-line-height-code);
+  text-align: left;
+}
+
+/* Fallback inline diff styling if ever rendered outside matrix */
 .woa-approval__diff {
   display: inline;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .woa-approval__diff-old {
-  padding: 1px 5px;
-  border-radius: var(--woa-radius-inline);
-  background: var(--woa-danger-soft);
-  color: var(--woa-danger);
+  color: var(--woa-ink-faint);
   text-decoration: line-through;
 }
 .woa-approval__diff-old:empty {
@@ -374,30 +660,30 @@
 }
 .woa-approval__diff-arrow {
   color: var(--woa-ink-faint);
-  font-weight: 400;
 }
 .woa-approval__diff-new {
-  padding: 1px 5px;
-  border-radius: var(--woa-radius-inline);
-  background: var(--woa-success-soft);
   color: var(--woa-success);
   font-weight: 600;
 }
 .woa-approval__diff-new:empty {
   display: none;
 }
+
+/* Collapsible Preserved Fields */
 .woa-approval__preserved {
-  margin-top: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--woa-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: -2px;
 }
 .woa-approval__preserved-toggle {
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
-  margin-left: -8px;
-  border-radius: var(--woa-radius-control);
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: var(--woa-radius-pill);
   font-size: var(--woa-font-size-meta);
   font-weight: 500;
   line-height: var(--woa-line-height);
@@ -422,15 +708,17 @@
   transform: rotate(180deg);
 }
 .woa-approval__details--preserved {
-  margin-top: 4px;
-  padding: 4px 8px;
-  border-radius: var(--woa-radius-control);
-  background: var(--woa-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--woa-line);
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--woa-surface);
+  box-shadow: inset 0 0 0 1px var(--woa-line-soft);
 }
 .woa-approval__details--preserved .woa-approval__detail-value {
-  color: var(--woa-ink-muted);
+  color: var(--woa-ink);
+  font-family: var(--woa-mono-stack);
+  font-size: var(--woa-font-size-meta);
 }
+
 @media (prefers-reduced-motion: reduce) {
   .woa-approval,
   .woa-approval__preserved-toggle,
@@ -440,100 +728,19 @@
   }
 }
 @media (forced-colors: active) {
-  .woa-approval__details--preserved {
+  .woa-approval__details--preserved,
+  .woa-approval__matrix {
     border: 1px solid CanvasText;
   }
 }
-.woa-approval__detail[data-kind="side_effect"] {
-  margin: 4px -8px 0;
-  padding: 7px 8px;
-  border-radius: var(--woa-radius-control);
-  background: var(--woa-warning-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--woa-warning) 24%, transparent);
-}
-.woa-approval__detail[data-kind="side_effect"] .woa-approval__detail-label {
-  color: var(--woa-warning);
-  font-weight: 600;
-}
-.woa-approval__detail[data-layout="block"] {
-  display: block;
-}
-.woa-approval__detail[data-layout="block"] .woa-approval__detail-label {
-  display: block;
-  margin-bottom: 4px;
-}
-.woa-approval__detail[data-layout="block"]:not([data-kind="side_effect"]) .woa-approval__detail-value pre {
-  padding: 6px 10px;
-  border-radius: var(--woa-radius-control);
-  background: var(--woa-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--woa-line);
-  font-size: var(--woa-font-size-meta);
-  line-height: var(--woa-line-height-code);
-}
 
-/* The header is a caption, not a headline: the effect below it is what is being asked. */
-.woa-approval h2 {
-  margin: 0 0 6px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--woa-font-size-meta);
-  font-weight: 500;
-  line-height: var(--woa-line-height);
-  color: var(--woa-warning);
-}
-.woa-approval h2 > svg {
-  flex: none;
-}
-.woa-approval__time {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 400;
-  color: var(--woa-ink-faint);
-  font-variant-numeric: tabular-nums;
-}
-.woa-approval__time[data-urgent] {
-  color: var(--woa-warning);
-}
-
-.woa-approval__effect {
-  margin: 0;
-  font-size: var(--woa-font-size);
-  font-weight: 600;
-  line-height: var(--woa-line-height);
-  overflow-wrap: anywhere;
-}
-/* Record identifiers, not prose: a monospaced block is harder to pass a sentence off as. */
-.woa-approval__targets {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 6px 10px;
-  border-radius: var(--woa-radius-control);
-  background: var(--woa-surface-muted);
-  /* The dark theme's muted surface is within a shade of the card's; the hairline keeps the
-     record a block of its own in both. */
-  box-shadow: inset 0 0 0 1px var(--woa-line);
-}
-.woa-approval__targets:empty {
-  display: none;
-}
-.woa-approval__targets li {
-  font-family: var(--woa-mono-stack);
-  font-size: var(--woa-font-size-meta);
-  line-height: var(--woa-line-height-code);
-  letter-spacing: -0.01em;
-  color: var(--woa-ink-muted);
-  overflow-wrap: anywhere;
-}
 .woa-approval__fine {
-  margin: 8px 0 0;
+  margin: -3px 0 0;
+  padding-left: 24px;
   font-size: var(--woa-font-size-meta);
-  line-height: var(--woa-line-height);
-  color: var(--woa-ink-faint);
+  line-height: 1.48;
+  color: var(--woa-ink-muted);
 }
-/* Read to a screen reader, not shown: it restates what the two buttons already mean. */
 .woa-approval__fine[data-quiet] {
   position: absolute;
   width: 1px;
@@ -545,37 +752,42 @@
   white-space: nowrap;
 }
 .woa-approval__blocked {
-  margin: 8px 0 0;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--woa-danger-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--woa-danger) 20%, transparent);
   display: flex;
   gap: 6px;
   align-items: flex-start;
   font-size: var(--woa-font-size-meta);
-  line-height: var(--woa-line-height);
-  color: var(--woa-warning);
+  line-height: 1.4;
+  color: var(--woa-danger);
 }
 .woa-approval__blocked svg {
   flex: none;
   margin-top: 2px;
 }
 
+/* 4. Capsule Pill Action Row */
 .woa-approval__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  /* When the card is taller than the window can show -- a narrow or zoomed one -- the two
-     answers stay pinned at its foot. Focusing the first one then has nothing to scroll to,
-     so the header and the time left are not pushed out of view to reach it. */
-  position: sticky;
-  bottom: 0;
-  margin: 10px -14px -12px;
-  padding: 10px 14px 12px;
-  border-top: 1px solid var(--woa-line);
-  background: var(--woa-surface-raised);
+  padding-top: 4px;
+}
+.woa-approval__actions[data-split="true"] .woa-approval__spacer {
+  display: block;
+  flex: 1 1 auto;
 }
 .woa-approval__actions .woa-btn {
   height: 32px;
-  padding: 0 14px;
+  padding: 0 15px;
+}
+.woa-approval__actions .woa-btn--quiet {
+  padding: 0 10px;
 }
 .woa-approval__spacer {
   display: none;
@@ -585,15 +797,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 36px;
+  gap: 5px;
+  height: 34px;
   padding: 0 16px;
-  border-radius: var(--woa-radius-control);
+  border-radius: var(--woa-radius-pill);
   font-weight: 500;
   font-size: var(--woa-font-size-small);
   white-space: nowrap;
   transition: background var(--woa-motion-fast) var(--woa-motion-easing),
-    transform var(--woa-motion-fast) var(--woa-motion-easing);
+    transform var(--woa-motion-fast) var(--woa-motion-easing),
+    box-shadow var(--woa-motion-fast) var(--woa-motion-easing);
 }
 .woa-btn:active:not(:disabled) {
   transform: scale(0.98);
@@ -601,34 +814,41 @@
 .woa-btn--primary {
   background: var(--woa-accent);
   color: var(--woa-accent-ink);
+  font-weight: 600;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--woa-accent) 24%, transparent);
 }
 .woa-btn--primary:hover:not(:disabled) {
   background: var(--woa-accent-hover);
 }
-/* A hairline as well as the fill: in the dark theme the muted fill is within a shade of the
-   card it sits on, and the button read as loose text. */
 .woa-btn--ghost {
-  background: var(--woa-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--woa-line);
+  background: var(--woa-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--woa-line-strong);
   color: var(--woa-ink);
 }
 .woa-btn--ghost:hover:not(:disabled) {
-  background: var(--woa-line);
+  background: var(--woa-surface-muted);
+}
+.woa-btn--quiet {
+  background: transparent;
+  box-shadow: none;
+  color: var(--woa-ink-muted);
+}
+.woa-btn--quiet:hover:not(:disabled) {
+  background: var(--woa-surface-muted);
+  color: var(--woa-ink);
 }
 .woa-btn:disabled {
   opacity: 0.42;
 }
 
 /* ─────────────────────────────────────────────── inline error */
-/* "Can I keep going?" is answered right above the composer, on a small raised card rather
-   than a band across the window: it belongs to the conversation, not to the frame. */
 .woa-inline-error {
   flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0 14px 6px;
-  padding: 10px 12px;
+  margin: 0 16px 6px;
+  padding: 10px 13px;
   border-radius: var(--woa-radius-card);
   font-size: var(--woa-font-size-small);
   line-height: var(--woa-line-height);
@@ -656,7 +876,7 @@
   align-items: center;
   gap: 4px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   border-radius: var(--woa-radius-pill);
   background: var(--woa-surface-muted);
   color: var(--woa-ink);

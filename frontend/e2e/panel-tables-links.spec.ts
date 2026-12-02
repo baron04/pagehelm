@@ -50,12 +50,17 @@ test.describe('composer layout and caret', () => {
     const panel = await open(snapshot())
     const page = panel.page
     await page.locator('.woa-launcher').click()
+    await panel.settle()
     const input = page.locator('#woa-composer-input')
     await input.fill('保留尚未提交的草稿')
+    const sendBefore = await page.locator('.woa-send').boundingBox()
     const original = await input.elementHandle()
     await input.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(2, 5))
     await panel.set({entries: [entry('e1', 'goal', '其他页面提交的问题')]})
     await expect(page.locator('.woa-empty')).toHaveCount(0)
+    const sendAfter = await page.locator('.woa-send').boundingBox()
+    expect(Math.abs(sendAfter!.x - sendBefore!.x)).toBeLessThan(0.5)
+    expect(Math.abs(sendAfter!.y - sendBefore!.y)).toBeLessThan(0.5)
     expect(await input.evaluate((node, previous) => node === previous, original)).toBe(true)
     await expect(input).toHaveValue('保留尚未提交的草稿')
     await expect(input).toBeFocused()
@@ -64,6 +69,51 @@ test.describe('composer layout and caret', () => {
     const window = await page.locator('.woa-window').boundingBox()
     const composer = await page.locator('.woa-composer').boundingBox()
     expect(window!.y + window!.height - (composer!.y + composer!.height)).toBeLessThan(2)
+    expect(panel.errors).toEqual([])
+  })
+
+  test('step capsule row keeps constant height and y-offset from optimistic send through tool execution to completion', async ({open}) => {
+    const panel = await open(snapshot({
+      connection: {state: 'acting', busy: true, stopping: false, online: true},
+      optimistic: {turnId: 'turn-1', text: '查询待开票订单', failed: false},
+    }))
+    const page = panel.page
+    await page.locator('.woa-launcher').click()
+    await page.locator('.woa-work').waitFor()
+    await panel.settle()
+    const boxOptimistic = (await page.locator('.woa-work').boundingBox())!
+
+    await panel.set({
+      connection: {state: 'acting', busy: true, stopping: false, online: true},
+      optimistic: null,
+      entries: [entry('e1', 'goal', '查询待开票订单')],
+    })
+    const boxAccepted = (await page.locator('.woa-work').boundingBox())!
+    expect(Math.abs(boxAccepted.y - boxOptimistic.y)).toBeLessThan(0.5)
+    expect(Math.abs(boxAccepted.height - boxOptimistic.height)).toBeLessThan(0.5)
+
+    await panel.set({
+      connection: {state: 'acting', busy: true, stopping: false, online: true},
+      entries: [
+        entry('e1', 'goal', '查询待开票订单'),
+        {...entry('e2', 'progress', '正在读取当前列表'), step: {stage: 'read_page'}},
+      ],
+    })
+    const boxTool = (await page.locator('.woa-work').boundingBox())!
+    expect(Math.abs(boxTool.y - boxOptimistic.y)).toBeLessThan(0.5)
+    expect(Math.abs(boxTool.height - boxOptimistic.height)).toBeLessThan(0.5)
+
+    await panel.set({
+      connection: {state: 'ready', busy: false, stopping: false, online: true},
+      entries: [
+        entry('e1', 'goal', '查询待开票订单'),
+        {...entry('e2', 'progress', '已读取当前列表'), step: {stage: 'read_done', tool: 'read_page'}},
+        {...entry('e3', 'result', '共 3 条待开票订单。'), panel_state: 'completed'},
+      ],
+    })
+    const boxDone = (await page.locator('.woa-work').boundingBox())!
+    expect(Math.abs(boxDone.y - boxOptimistic.y)).toBeLessThan(0.5)
+    expect(Math.abs(boxDone.height - boxOptimistic.height)).toBeLessThan(0.5)
     expect(panel.errors).toEqual([])
   })
 
