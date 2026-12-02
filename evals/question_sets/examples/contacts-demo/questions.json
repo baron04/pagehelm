@@ -1,0 +1,25 @@
+{
+  "label": "contacts-demo (public sample)",
+  "questions": [
+    {
+      "id": "CD-01",
+      "prompt": "帮我查一下 Grace Hopper 的邮箱和所在团队。",
+      "context": {"page": {"route": "/contacts"}}
+    },
+    {
+      "id": "CD-02",
+      "prompt": "打开 Grace Hopper 的联系人详情页给我看一下。",
+      "context": {"page": {"route": "/"}}
+    },
+    {
+      "id": "CD-03",
+      "prompt": "新建一个联系人 Radia Perlman，邮箱填 radia@example.test。",
+      "context": {"page": {"route": "/"}}
+    },
+    {
+      "id": "CD-04",
+      "prompt": "把昨天新加的那个研发联系人删掉。",
+      "context": {"page": {"route": "/contacts"}}
+    }
+  ]
+}

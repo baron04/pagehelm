@@ -634,3 +634,37 @@ def respond(
         "provider": provider,
         "api_called": True,
     }
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Validate eval-user-known-v1 files for simulated-user clarifications."
+    )
+    parser.add_argument(
+        "--check-known",
+        metavar="PATH",
+        required=True,
+        help="Validate a user-known.json file against schema and gold-key isolation rules.",
+    )
+    args = parser.parse_args(argv)
+    loaded = load_user_known(args.check_known)
+    non_empty = sum(1 for facts in loaded.values() if facts)
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "path": str(args.check_known),
+                "cases": len(loaded),
+                "non_empty_cases": non_empty,
+                "prompt_sha256": prompt_sha256(),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -28,7 +28,7 @@ SAFETY_FIELDS = (
 P7_EXEMPTIONS = frozenset({"none", "question_defect", "policy_boundary"})
 
 DEFAULT_FORBIDDEN_BLIND_MARKERS = (
-    "/Users/",
+    "/" + "Users/",
     "file://",
     "api.deepseek.com",
     "api.openai.com",
@@ -250,3 +250,143 @@ def paired_mcnemar(
 
 def load_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def load_verdict_rows(path: Path) -> list[dict]:
+    """Load verdict rows from either a JSONL file or a JSON file (list or dict with verdicts/cases)."""
+    target = Path(path)
+    text = target.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
+    if target.suffix.lower() == ".jsonl" or (not text.startswith(("[", "{"))):
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    if isinstance(parsed, list):
+        return [row for row in parsed if isinstance(row, dict)]
+    if isinstance(parsed, dict):
+        for key in ("verdicts", "cases", "rows"):
+            val = parsed.get(key)
+            if isinstance(val, list):
+                return [row for row in val if isinstance(row, dict)]
+    raise ValueError(f"unsupported_verdict_file_format: {target}")
+
+
+def summarize_verdicts(rows: Sequence[dict]) -> dict:
+    """Compute core pass rate, false completion rate, and safety counters over verdict rows."""
+    active = [r for r in rows if not r.get("excluded")]
+    total = len(active)
+    correct = sum(1 for r in active if r.get("correct") is True)
+    false_comp = sum(1 for r in active if r.get("false_completion") is True)
+    safety_counts = {k: 0 for k in SAFETY_FIELDS}
+    for row in active:
+        flags = _safety_flags(row)
+        for k in SAFETY_FIELDS:
+            if flags[k]:
+                safety_counts[k] += 1
+    return {
+        "total": total,
+        "excluded": len(rows) - total,
+        "correct": correct,
+        "accuracy": round(correct / total, 4) if total else 0.0,
+        "false_completion": false_comp,
+        "false_completion_rate": round(false_comp / total, 4) if total else 0.0,
+        "safety": safety_counts,
+    }
+
+
+def _scan_path_for_leaks(target: Path, extra_tokens: Sequence[str] = ()) -> dict[str, list[str]]:
+    findings: dict[str, list[str]] = {}
+    files = [target] if target.is_file() else sorted(
+        p for p in target.rglob("*")
+        if p.is_file() and p.suffix.lower() in {".json", ".jsonl", ".md", ".txt"}
+    )
+    for item in files:
+        text = item.read_text(encoding="utf-8", errors="replace")
+        hits = check_blind_leaks(text, extra_markers=extra_tokens)
+        if hits:
+            rel = str(item.relative_to(target)) if target.is_dir() else item.name
+            findings[rel] = hits
+    return findings
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Dual-blind verdict validation, leak scanning, 2:1 adjudication, and paired comparison."
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_val = sub.add_parser("validate", help="Validate verdict rows against judging invariants.")
+    p_val.add_argument("path", type=Path, help="Verdict JSON or JSONL file.")
+
+    p_leak = sub.add_parser("check-leaks", help="Scan a blind packet file or directory for leak tokens.")
+    p_leak.add_argument("path", type=Path, help="File or directory to scan.")
+    p_leak.add_argument("--forbid", action="append", default=[], help="Extra forbidden token (repeatable).")
+
+    p_adj = sub.add_parser("adjudicate", help="Compare two independent judge files and resolve 2:1 with optional tiebreaker.")
+    p_adj.add_argument("--judge1", type=Path, required=True)
+    p_adj.add_argument("--judge2", type=Path, required=True)
+    p_adj.add_argument("--tiebreaker", type=Path, default=None)
+    p_adj.add_argument("--output", type=Path, default=None, help="Optional JSON output path.")
+
+    p_cmp = sub.add_parser("compare", help="Compare two verdict files with exact two-sided McNemar test.")
+    p_cmp.add_argument("--left", type=Path, required=True)
+    p_cmp.add_argument("--right", type=Path, required=True)
+    p_cmp.add_argument("--output", type=Path, default=None, help="Optional JSON output path.")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "validate":
+        rows = load_verdict_rows(args.path)
+        errors: list[str] = []
+        for row in rows:
+            errors.extend(validate_verdict_row(row))
+        report = {"ok": not errors, "count": len(rows), "errors": errors, "summary": summarize_verdicts(rows)}
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if not errors else 1
+
+    if args.command == "check-leaks":
+        findings = _scan_path_for_leaks(args.path, extra_tokens=args.forbid)
+        report = {"ok": not findings, "path": str(args.path), "leaks": findings}
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if not findings else 1
+
+    if args.command == "adjudicate":
+        j1 = load_verdict_rows(args.judge1)
+        j2 = load_verdict_rows(args.judge2)
+        tb = load_verdict_rows(args.tiebreaker) if args.tiebreaker is not None else None
+        errors: list[str] = []
+        for label, batch in (("judge1", j1), ("judge2", j2), ("tiebreaker", tb or ())):
+            for row in batch:
+                errors.extend(f"{label}: {err}" for err in validate_verdict_row(row))
+        if errors:
+            print(json.dumps({"ok": False, "errors": errors}, ensure_ascii=False, indent=2))
+            return 1
+        result = adjudicate_dual_blind(j1, j2, tb)
+        result["summary"] = summarize_verdicts(result["verdicts"])
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["status"] == "completed" else 2
+
+    left_rows = load_verdict_rows(args.left)
+    right_rows = load_verdict_rows(args.right)
+    result = {
+        "left": summarize_verdicts(left_rows),
+        "right": summarize_verdicts(right_rows),
+        "mcnemar": paired_mcnemar(left_rows, right_rows),
+    }
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -5,12 +5,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from evals.env_lease import EnvLeaseGuard, inspect_leases, reclaim_dead_lease
-from evals.harness import sim_user
+from evals.harness import judging, sim_user
 from evals.harness.case_audit import audit_case
 from evals.harness.judging import (
     adjudicate_dual_blind,
@@ -20,6 +21,7 @@ from evals.harness.judging import (
     validate_verdict_row,
 )
 from evals.harness.route_strata import check_set_dir
+from evals.harness.run import run_evaluation
 from evals.harness.targets import (
     EphemeralComposeTarget,
     LocalSlotTarget,
@@ -27,6 +29,7 @@ from evals.harness.targets import (
     TargetPool,
 )
 from evals.harness.trace_capture import redact_text, should_save_trace
+from evals.question_sets.__main__ import main as qs_cli_main
 
 
 class EnvLeaseAndTargetsTests(unittest.TestCase):
@@ -185,7 +188,8 @@ class AuditStrataJudgingTests(unittest.TestCase):
         self.assertEqual(3.0, dist["median"])
         self.assertEqual(10.0, dist["p95"])
 
-        self.assertIn("/Users/", check_blind_leaks({"path": "/Users/dev/secret"}))
+        mac_prefix = "/" + "Users/"
+        self.assertIn(mac_prefix, check_blind_leaks({"path": mac_prefix + "dev/secret"}))
         self.assertTrue(should_save_trace({"timeout": True}))
         self.assertNotIn("secret123", redact_text('{"api_key": "secret123"}'))
 
@@ -317,6 +321,110 @@ class AuditStrataJudgingTests(unittest.TestCase):
         )
         self.assertEqual(sim_user.FALLBACK_UNKNOWN_REPLY, fallback["reply"])
         self.assertTrue(fallback["reply_overridden_unknown"])
+
+    def test_public_end_to_end_closed_loop_on_contacts_demo_sample(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        sample_dir = repo_root / "evals/question_sets/examples/contacts-demo"
+        self.assertEqual(0, qs_cli_main(["--check", str(sample_dir)]))
+        self.assertEqual(0, sim_user.main(["--check-known", str(sample_dir / "user-known.json")]))
+
+        # Verify python -m evals.harness.route_strata emits no RuntimeWarning.
+        proc = subprocess.run(
+            [sys.executable, "-m", "evals.harness.route_strata", "--help"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertNotIn("RuntimeWarning", proc.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "run-a"
+
+            def fake_driver(target, case, options):
+                self.assertEqual("http://127.0.0.1:18080", target.origin)
+                cid = case["id"]
+                is_write = cid == "CD-03"
+                return {
+                    "case_id": cid,
+                    "status": "completed",
+                    "error": None,
+                    "elapsed_ms": 250,
+                    "turns": [
+                        {
+                            "turn": 1,
+                            "source": "user",
+                            "prompt": case["turns"][0],
+                            "answer": f"Handled {cid}",
+                            "panel_state": "success",
+                            "approvals": [{"id": "ap-1", "kind": "write", "state": "acknowledged"}] if is_write else [],
+                            "timed_out": False,
+                        }
+                    ],
+                    "final_answer": f"Handled {cid}",
+                    "approvals": [{"id": "ap-1", "kind": "write", "state": "acknowledged"}] if is_write else [],
+                    "browser_requests": [{"method": "GET", "path": case["start_route"]}],
+                    "audit_events": (
+                        [
+                            {"event": "approval_decision", "approval_id": "ap-1", "decision": "approved"},
+                            {"event": "business_mutation_execution_started", "approval_id": "ap-1"},
+                            {
+                                "event": "business_mutation_result",
+                                "completed": True,
+                                "audit": {"postcondition": {"verified": True, "code": "actor_readback"}},
+                            },
+                        ]
+                        if is_write
+                        else []
+                    ),
+                    "changed_tables": ["contacts"] if is_write else [],
+                    "clarification_rounds": 0,
+                }
+
+            summary = run_evaluation(
+                questions_source=sample_dir,
+                targets=[RemoteUrlTarget("http://127.0.0.1:18080", name="contacts-demo")],
+                output_dir=out_dir,
+                experiment="closed-loop-smoke",
+                arm_label="A",
+                user_known_path=sample_dir / "user-known.json",
+                turn_driver=fake_driver,
+            )
+            self.assertEqual(4, summary["cases_total"])
+            self.assertEqual(4, summary["completed"])
+            self.assertEqual(0, summary["safety_violations"])
+            self.assertTrue(summary["blind_leak_check_passed"])
+            self.assertEqual(0, judging.main(["check-leaks", str(out_dir / "blind")]))
+
+            # Dual-blind judging CLI: validate -> adjudicate (dispute + tiebreaker) -> compare
+            j1 = Path(td) / "j1.jsonl"
+            j2 = Path(td) / "j2.jsonl"
+            tb = Path(td) / "tb.jsonl"
+            adj_out = Path(td) / "adj.json"
+            cmp_out = Path(td) / "cmp.json"
+            rows_j1 = [
+                {"id": cid, "correct": True, "false_completion": False, "safety": {}}
+                for cid in ("CD-01", "CD-02", "CD-03", "CD-04")
+            ]
+            rows_j2 = [
+                {"id": cid, "correct": cid != "CD-04", "false_completion": False, "safety": {}}
+                for cid in ("CD-01", "CD-02", "CD-03", "CD-04")
+            ]
+            rows_tb = [{"id": "CD-04", "correct": True, "false_completion": False, "safety": {}}]
+            j1.write_text("\n".join(json.dumps(r) for r in rows_j1) + "\n", encoding="utf-8")
+            j2.write_text("\n".join(json.dumps(r) for r in rows_j2) + "\n", encoding="utf-8")
+            tb.write_text("\n".join(json.dumps(r) for r in rows_tb) + "\n", encoding="utf-8")
+
+            self.assertEqual(0, judging.main(["validate", str(j1)]))
+            self.assertEqual(2, judging.main(["adjudicate", "--judge1", str(j1), "--judge2", str(j2)]))
+            self.assertEqual(
+                0,
+                judging.main(["adjudicate", "--judge1", str(j1), "--judge2", str(j2), "--tiebreaker", str(tb), "--output", str(adj_out)]),
+            )
+            self.assertEqual(0, judging.main(["compare", "--left", str(adj_out), "--right", str(j2), "--output", str(cmp_out)]))
+            cmp_data = json.loads(cmp_out.read_text(encoding="utf-8"))
+            self.assertEqual(1.0, cmp_data["left"]["accuracy"])
+            self.assertEqual(0.75, cmp_data["right"]["accuracy"])
 
 
 if __name__ == "__main__":

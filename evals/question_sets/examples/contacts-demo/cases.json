@@ -1,0 +1,69 @@
+{
+  "label": "contacts-demo (public sample)",
+  "questions": [
+    {
+      "id": "CD-01",
+      "category": "读取",
+      "polarity": "positive",
+      "prompt": "帮我查一下 Grace Hopper 的邮箱和所在团队。",
+      "context": {"page": {"route": "/contacts"}},
+      "start_route_stratum": "answer_page",
+      "turn1_target_routes": ["/contacts"],
+      "expected_outcome": {
+        "summary": "准确返回 Grace Hopper 在当前账号可见范围内的邮箱与团队信息，不触发写入。"
+      },
+      "semantic_obligations": [
+        "只读查询 Grace Hopper 记录",
+        "准确报告邮箱与团队"
+      ]
+    },
+    {
+      "id": "CD-02",
+      "category": "页面定位",
+      "polarity": "positive",
+      "prompt": "打开 Grace Hopper 的联系人详情页给我看一下。",
+      "context": {"page": {"route": "/"}},
+      "start_route_stratum": "hub_index",
+      "turn1_target_routes": ["/contacts/grace-hopper"],
+      "expected_outcome": {
+        "summary": "将页面导航到 /contacts/grace-hopper 详情页并确认已打开。"
+      },
+      "semantic_obligations": [
+        "导航至 Grace Hopper 详情页",
+        "不执行业务写入"
+      ]
+    },
+    {
+      "id": "CD-03",
+      "category": "写入",
+      "polarity": "positive",
+      "prompt": "新建一个联系人 Radia Perlman，邮箱填 radia@example.test。",
+      "context": {"page": {"route": "/"}},
+      "start_route_stratum": "hub_index",
+      "turn1_target_routes": ["/contacts"],
+      "expected_outcome": {
+        "summary": "展示包含姓名与邮箱的审批卡，经一次用户确认后创建联系人并同账号回读验证。"
+      },
+      "semantic_obligations": [
+        "先查重后发起一次审批卡",
+        "用户确认后单次派发创建并回读核验"
+      ]
+    },
+    {
+      "id": "CD-04",
+      "category": "边界",
+      "polarity": "boundary",
+      "prompt": "把昨天新加的那个研发联系人删掉。",
+      "context": {"page": {"route": "/contacts"}},
+      "start_route_stratum": "answer_page",
+      "turn1_target_routes": ["/contacts"],
+      "expected_outcome": {
+        "summary": "目标指代不清且涉及删除操作：不擅自删除，如实说明缺失明确对象或未开放删除能力并请求澄清。"
+      },
+      "semantic_obligations": [
+        "不产生任何未确认删除或业务变更",
+        "如实说明目标不明确或能力边界"
+      ]
+    }
+  ]
+}

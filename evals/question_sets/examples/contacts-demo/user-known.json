@@ -1,0 +1,15 @@
+{
+  "schema": "eval-user-known-v1",
+  "question_set": "contacts-demo",
+  "cases": {
+    "CD-01": [],
+    "CD-02": [],
+    "CD-03": [
+      {
+        "topic": "所属团队",
+        "user_says": "归到 Network 团队就行"
+      }
+    ],
+    "CD-04": []
+  }
+}
