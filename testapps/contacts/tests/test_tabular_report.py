@@ -8,7 +8,7 @@ from web_operation_agent.goal.data import (EVERYTHING, All, Native, Compare, Dat
     EntitySchema, FieldSchema, Row, Schema, matches)
 from web_operation_agent.goal.resolve.indexing import index_from_schema
 from web_operation_agent.goal.resolve.service import DataGoalPort
-from web_operation_agent.goal.scoped import ScopedData
+from web_operation_agent.goal.data import ScopedData
 from web_operation_agent.goal.spec import GoalSpec
 from web_operation_agent.goal.tabular import table_rows
 from web_operation_agent.state.identity import OperationContext
