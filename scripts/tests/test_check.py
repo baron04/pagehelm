@@ -136,6 +136,18 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn('core regression', names)
         self.assertFalse(plan['needs_python_browser'] or plan['needs_node_browser'])
 
+        qs_names, _ = self.names(['evals/question_sets/format.py'])
+        self.assertIn('evals/question_sets apparatus', qs_names)
+        self.assertNotIn('core regression', qs_names)
+
+        h_names, _ = self.names(['evals/harness/targets.py'])
+        self.assertIn('evals/harness apparatus', h_names)
+        self.assertNotIn('core regression', h_names)
+
+        lease_names, _ = self.names(['evals/env_lease.py'])
+        self.assertIn('evals/harness apparatus', lease_names)
+        self.assertIn('evals/yudao apparatus', lease_names)
+
     def test_hygiene_gate_runs_on_code_and_env_template_changes(self):
         names, _ = self.names(['.env.example'])
         self.assertIn('repository hygiene', names)

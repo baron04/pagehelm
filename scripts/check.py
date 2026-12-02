@@ -255,10 +255,18 @@ def make_plan(paths: list[str], profile: str = 'dev', reason: str = 'explicit pa
                                '--top-level', YUDAO_SRC.rstrip('/'), '--only-browser', '--strict-skips'],
             needs_python_packages=True, needs_page_controller=True, needs_python_browser=True)
     # Evaluators are development tools with their own owners, not product dependencies.
-    for prefix, directory, top in [('evals/yudao/', 'evals/yudao/tests', '.')]:
-        if any(f.startswith(prefix) for f in p):
-            add(prefix.rstrip('/') + ' apparatus', ['@python', '-m', 'unittest', 'discover', '-s', directory,
-                                                    '-t', top], needs_python_packages=True)
+    seen_evals: set[str] = set()
+    for prefix, label, directory, top in [
+        ('evals/yudao/', 'evals/yudao apparatus', 'evals/yudao/tests', '.'),
+        ('evals/env_lease.py', 'evals/yudao apparatus', 'evals/yudao/tests', '.'),
+        ('evals/question_sets/', 'evals/question_sets apparatus', 'evals/question_sets/tests', '.'),
+        ('evals/harness/', 'evals/harness apparatus', 'evals/harness/tests', '.'),
+        ('evals/env_lease.py', 'evals/harness apparatus', 'evals/harness/tests', '.'),
+    ]:
+        if label not in seen_evals and any(f == prefix or f.startswith(prefix) for f in p):
+            seen_evals.add(label)
+            add(label, ['@python', '-m', 'unittest', 'discover', '-s', directory,
+                        '-t', top], needs_python_packages=True)
     known = lambda f: (f.startswith((CORE, '.agents/', 'frontend/', 'examples/yudao/', 'testapps/contacts/', 'evals/', 'docs/', 'scripts/', '.github/'))
                        or f in {'AGENTS.md', '.gitignore', '.gitattributes', '.editorconfig', '.env.example',
                                 'LICENSE', 'SECURITY.md', 'pyproject.toml',

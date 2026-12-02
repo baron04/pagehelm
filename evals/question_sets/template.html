@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --border: #e2e0da; --text: #2b2a27; --muted: #6b6a65;
+    --accent: #b45309; --head: #f0efe9; --hover: #fcfbf8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1b1a18; --card: #24231f; --border: #3a3832; --text: #ebe9e2; --muted: #a09d94;
+            --accent: #e0913a; --head: #2c2a25; --hover: #2a2924; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 24px 16px 64px; background: var(--bg); color: var(--text);
+         font: 15px/1.55 -apple-system, "PingFang SC", "Helvetica Neue", Arial, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .subtitle { color: var(--muted); margin: 0 0 16px; font-size: 13px; }
+  .bar { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px;
+         margin-bottom: 10px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .bar .name { font-size: 12px; color: var(--muted); padding: 0 6px; }
+  .tab { font: inherit; font-size: 13px; padding: 5px 11px; border-radius: 999px; cursor: pointer;
+         border: 1px solid var(--border); background: var(--card); color: var(--text); }
+  .tab .n { color: var(--muted); font-size: 11px; }
+  .tab.active { background: var(--c, var(--accent)); border-color: var(--c, var(--accent)); color: #fff; }
+  .tab.active .n { color: rgba(255,255,255,.85); }
+  .tab:disabled { opacity: .45; cursor: default; }
+  .toolbar { position: sticky; top: 0; z-index: 5; }
+  .toolbar input[type=search] { font: inherit; padding: 8px 10px; border: 1px solid var(--border);
+         border-radius: 8px; background: var(--card); color: var(--text); flex: 1; min-width: 180px; }
+  .count { color: var(--muted); font-size: 13px; margin-left: auto; padding-right: 6px; }
+  .path { color: var(--muted); font-size: 12px; margin: 0 0 10px 4px; font-family: ui-monospace, Menlo, monospace; }
+  .wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--card); scroll-margin-top: 56px; }
+  table { width: 100%; border-collapse: collapse; min-width: 760px; }
+  thead th { text-align: left; font-size: 12px; color: var(--muted); background: var(--head);
+             padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  tbody td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--hover); }
+  .col-seq { width: 52px; text-align: right; color: var(--muted); font-size: 13px; }
+  .col-set { width: 150px; }
+  .col-id { width: 110px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .col-cat { width: 110px; color: var(--muted); font-size: 13px; }
+  .col-expected { width: 36%; color: var(--muted); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+  .prompt-text { font-size: 14px; }
+  .reply-line { font-size: 13px; padding-left: 8px; border-left: 2px solid var(--border); margin-top: 4px; }
+  .tag, .start { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
+  .start { font-family: ui-monospace, Menlo, monospace; }
+  .badge { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; color: #fff;
+           background: var(--c, var(--accent)); }
+  .phase { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .copy-btn { font: inherit; font-size: 12px; margin-top: 6px; padding: 2px 10px; border-radius: 6px;
+              cursor: pointer; border: 1px solid var(--border); background: var(--card); color: var(--muted); }
+  .copy-btn.copied { color: #15803d; border-color: #15803d; }
+  details { margin-top: 6px; } summary { cursor: pointer; font-size: 12px; }
+  details pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 6px 0 0; }
+  .col-answer { width: 30%; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+  .state { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; color: #fff; margin-right: 6px; }
+  .state.ok { background: #15803d; } .state.bad { background: #b91c1c; } .state.na { background: #6b7280; }
+  .why { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .none { color: var(--muted); font-size: 12px; }
+  .more { text-align: center; padding: 14px; }
+  .pageinfo { color: var(--muted); font-size: 13px; padding: 0 10px; }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<h1>题集总览</h1>
+<p class="subtitle">__SUBTITLE__</p>
+
+<div class="bar" id="phases"><span class="name">分组</span></div>
+<div class="bar" id="sets"><span class="name">题集</span></div>
+<div class="bar" id="runs" hidden><span class="name">作答批次</span></div>
+<div class="bar toolbar">
+  <input type="search" id="search" placeholder="搜索编号、问题、预期…" autocomplete="off">
+  <span class="count" id="count"></span>
+</div>
+<p class="path" id="path"></p>
+<div class="wrap" id="wrap">
+<table>
+  <thead id="head"></thead>
+  <tbody id="rows"></tbody>
+</table>
+<div class="more" id="pager" hidden>
+  <button class="tab" id="prevBtn">上一页</button>
+  <span class="pageinfo" id="pageInfo"></span>
+  <button class="tab" id="nextBtn">下一页</button>
+</div>
+</div>
+
+<script>
+(function () {
+  const SETS = /*__DATA__*/[];
+  const PATH_PREFIX = __PATH_PREFIX__;
+  const PAGE = 50;
+  const el = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  const hue = i => `hsl(${Math.round(i * 137.5) % 360}, 55%, 40%)`;
+  SETS.forEach((s, i) => {
+    s.color = hue(i);
+    s.questions.forEach(q => {
+      q.search = [q.id, q.category, q.tag, q.turns.join(' '), q.expected, q.detail].join(' ').toLowerCase();
+    });
+  });
+  const phases = [...new Set(SETS.map(s => s.phase))];
+  let phase = '', set = '', run = '', page = 1;
+
+  function button(label, n, active, color, onClick) {
+    const b = document.createElement('button');
+    b.className = 'tab' + (active ? ' active' : '');
+    if (color) b.style.setProperty('--c', color);
+    b.innerHTML = `${esc(label)} <span class="n">${n}</span>`;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  const size = list => list.reduce((n, s) => n + s.questions.length, 0);
+
+  function bars() {
+    const p = el('phases'), s = el('sets');
+    p.querySelectorAll('button').forEach(b => b.remove());
+    s.querySelectorAll('button').forEach(b => b.remove());
+    p.append(button('全部', size(SETS), phase === '', '', () => { phase = ''; set = ''; run = ''; page = 1; draw(); }));
+    phases.forEach(name => p.append(button(name, size(SETS.filter(x => x.phase === name)), phase === name, '',
+      () => { phase = name; set = ''; run = ''; page = 1; draw(); })));
+    const within = SETS.filter(x => !phase || x.phase === phase);
+    s.append(button('全部', size(within), set === '', '', () => { set = ''; run = ''; page = 1; draw(); }));
+    within.forEach(x => s.append(button(x.label, x.questions.length, set === x.key, x.color,
+      () => { set = x.key; run = ''; page = 1; draw(); })));
+    const r = el('runs'), one = SETS.find(x => x.key === set);
+    r.querySelectorAll('button').forEach(b => b.remove());
+    r.hidden = !(one && one.runs && one.runs.length > 1);
+    if (!r.hidden) {
+      r.append(button('不看作答', '', run === '', '', () => { run = ''; draw(); }));
+      one.runs.forEach(x => {
+        const rows = Object.values(x.rows), judged = rows.filter(v => v.passed !== null);
+        const n = x.available ? `${judged.filter(v => v.passed).length}/${judged.length || rows.length}` : '无记录';
+        r.append(button(x.label, n, run === x.id, '', () => { run = x.id; draw(); }));
+      });
+    }
+  }
+  function answer(row) {
+    if (!row) return '<span class="none">这一批没有这道题的记录</span>';
+    const state = row.passed === null ? ['na', row.outcome || '未判定'] : row.passed ? ['ok', row.verdict || '通过'] : ['bad', row.verdict || '未通过'];
+    const tail = [row.outcome && row.passed !== null ? row.outcome : '', row.seconds != null ? `${Number(row.seconds).toFixed(1)} 秒` : ''].filter(Boolean).join(' · ');
+    return `<span class="state ${state[0]}">${esc(state[1])}</span><span class="none">${esc(tail)}</span>
+      <div>${esc(row.answer || '（没有答复）')}</div>${row.reasons.length ? `<div class="why">${esc(row.reasons.join('；'))}</div>` : ''}`;
+  }
+
+  function draw() {
+    bars();
+    const q = el('search').value.trim().toLowerCase();
+    const chosen = SETS.filter(x => (!phase || x.phase === phase) && (!set || x.key === set));
+    const rows = [];
+    chosen.forEach(s => s.questions.forEach(item => { if (!q || item.search.includes(q)) rows.push([s, item]); }));
+    el('path').textContent = set ? PATH_PREFIX + chosen[0].path + (chosen[0].runs.length ? '' : ' · 本入口未登记作答批次，仅展示题面和已有金标') : '';
+    el('count').textContent = `${rows.length} 题`;
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+    if (page > pages) page = pages;
+    const shown = rows.slice((page - 1) * PAGE, page * PAGE);
+    const active = chosen.length === 1 && chosen[0].runs.length === 1 ? chosen[0].runs[0].id : run;
+    const picked = active && chosen.length === 1 ? chosen[0].runs.find(x => x.id === active) : null;
+    el('head').innerHTML = `<tr><th>序号</th><th>题集</th><th>编号</th><th>题型</th><th>问题</th><th>预期 / 判定依据</th>${picked ? '<th>助手作答</th>' : ''}</tr>`;
+    if (picked) el('path').textContent += '    批次：' + PATH_PREFIX + picked.path;
+    el('rows').innerHTML = shown.map(([s, item], i) => {
+      const turns = item.turns.map((t, i) => i === 0
+        ? `<div class="prompt-text">${esc(t)}</div>` : `<div class="reply-line">→ ${esc(t)}</div>`).join('');
+      const copy = item.turns.join(' → ');
+      return `<tr>
+        <td class="col-seq">${(page - 1) * PAGE + i + 1}</td>
+        <td class="col-set"><span class="badge" style="--c:${s.color}">${esc(s.label)}</span><span class="phase">${esc(s.phase)}</span></td>
+        <td class="col-id">${esc(item.id)}${item.tag ? `<span class="tag">${esc(item.tag)}</span>` : ''}</td>
+        <td class="col-cat">${esc(item.category)}</td>
+        <td>${turns}${item.start ? `<span class="start">起始页 ${esc(item.start)}</span>` : ''}
+          <button class="copy-btn" data-copy="${esc(copy)}">复制</button></td>
+        <td class="col-expected">${esc(item.expected)}${item.detail
+          ? `<details><summary>完整金标</summary><pre>${esc(item.detail)}</pre></details>` : ''}</td>
+        ${picked ? `<td class="col-answer">${answer(picked.rows[item.id])}</td>` : ''}
+      </tr>`;
+    }).join('') || `<tr><td colspan="${picked ? 7 : 6}" class="empty">没有符合条件的题</td></tr>`;
+    el('pager').hidden = pages <= 1;
+    el('prevBtn').disabled = page <= 1;
+    el('nextBtn').disabled = page >= pages;
+    el('pageInfo').textContent = `第 ${page} / ${pages} 页`;
+  }
+
+  el('search').addEventListener('input', () => { page = 1; draw(); });
+  el('prevBtn').addEventListener('click', () => { page--; draw(); el('wrap').scrollIntoView(); });
+  el('nextBtn').addEventListener('click', () => { page++; draw(); el('wrap').scrollIntoView(); });
+  el('rows').addEventListener('click', async event => {
+    const btn = event.target.closest('.copy-btn');
+    if (!btn) return;
+    const text = btn.getAttribute('data-copy');
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); document.body.removeChild(ta);
+    }
+    btn.textContent = '已复制'; btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('copied'); }, 1200);
+  });
+  draw();
+})();
+</script>
+</body>
+</html>

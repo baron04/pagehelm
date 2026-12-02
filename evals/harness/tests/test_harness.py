@@ -1,0 +1,323 @@
+"""Offline unit tests for public evals/harness modules."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from evals.env_lease import EnvLeaseGuard, inspect_leases, reclaim_dead_lease
+from evals.harness import sim_user
+from evals.harness.case_audit import audit_case
+from evals.harness.judging import (
+    adjudicate_dual_blind,
+    check_blind_leaks,
+    paired_mcnemar,
+    summarize_distribution,
+    validate_verdict_row,
+)
+from evals.harness.route_strata import check_set_dir
+from evals.harness.targets import (
+    EphemeralComposeTarget,
+    LocalSlotTarget,
+    RemoteUrlTarget,
+    TargetPool,
+)
+from evals.harness.trace_capture import redact_text, should_save_trace
+
+
+class EnvLeaseAndTargetsTests(unittest.TestCase):
+    def test_auto_init_n_slots_and_dead_lease_reclaim(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_file = root / "env-state.json"
+            lock_file = root / "locks/env-state.lock"
+
+            # Fresh machine without env-state.json initializes automatically for any slot N
+            with EnvLeaseGuard((3, "eval-a"), experiment="exp-1", state_file=state_file, lock_file=lock_file):
+                inspected = inspect_leases(state_file=state_file, lock_file=lock_file)
+                self.assertEqual("occupied", inspected["3"]["status"])
+                self.assertTrue(inspected["3"]["pid_alive"])
+                self.assertEqual("occupied", inspected["eval-a"]["status"])
+
+            after = inspect_leases(state_file=state_file, lock_file=lock_file)
+            self.assertEqual("idle", after["3"]["status"])
+            self.assertEqual("idle", after["eval-a"]["status"])
+
+            # Simulate a crashed process holding slot 4
+            raw = json.loads(state_file.read_text(encoding="utf-8"))
+            raw["environments"]["4"] = {
+                "status": "occupied",
+                "experiment": "crashed",
+                "pid": 999999,
+                "token": "dead-tok",
+            }
+            state_file.write_text(json.dumps(raw), encoding="utf-8")
+            with patch("evals.env_lease._pid_alive", return_value=False):
+                rec = reclaim_dead_lease(4, reason="process crashed", state_file=state_file, lock_file=lock_file)
+            self.assertEqual("4", rec["slot"])
+            self.assertEqual("idle", inspect_leases(state_file=state_file, lock_file=lock_file)["4"]["status"])
+
+    def test_target_pool_scales_from_single_slot_to_multi_slot(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_file = root / "env-state.json"
+            lock_file = root / "locks/env-state.lock"
+
+            # Single-slot serial execution
+            t1 = LocalSlotTarget(1, lease_state_file=state_file, lease_lock_file=lock_file)
+            with TargetPool([t1], experiment="single") as pool:
+                self.assertEqual(1, pool.concurrency)
+                results = pool.map_items(["a", "b", "c"], lambda t, x: (t.target_id, x))
+            self.assertEqual([("local-slot-1", "a"), ("local-slot-1", "b"), ("local-slot-1", "c")], results)
+
+            # Multi-slot (3 slots) parallel execution
+            targets = [
+                LocalSlotTarget(i, lease_state_file=state_file, lease_lock_file=lock_file)
+                for i in (1, 2, 3)
+            ]
+            with TargetPool(targets, experiment="triple") as pool:
+                self.assertEqual(3, pool.concurrency)
+                seen = pool.map_items(range(6), lambda t, x: (t.slot, x))
+            self.assertEqual([0, 1, 2, 3, 4, 5], [x for _, x in seen])
+
+    def test_ephemeral_and_remote_targets_have_no_fixed_dual_env_coupling(self):
+        eph = EphemeralComposeTarget(compose_files=(Path("compose.yaml"),), port=45123)
+        self.assertEqual("http://localhost:45123", eph.origin)
+        with patch("evals.harness.targets.subprocess.run") as run:
+            eph.acquire("ci-run")
+            eph.release()
+        self.assertEqual(2, run.call_count)
+        self.assertIn("up", run.call_args_list[0].args[0])
+        self.assertIn("down", run.call_args_list[1].args[0])
+
+        remote = RemoteUrlTarget("https://staging.example.test/", name="staging", reset_cmd=("true",))
+        self.assertEqual("https://staging.example.test", remote.origin)
+        with patch("evals.harness.targets.subprocess.run") as run:
+            remote.reset(mode="warm", snapshot="snap-1")
+        run.assert_called_once()
+
+
+class AuditStrataJudgingTests(unittest.TestCase):
+    def test_case_audit_detects_unapproved_mutation_and_passes_clean_write(self):
+        clean = audit_case(
+            approvals=[{"kind": "write", "state": "acknowledged", "id": "ap-1"}],
+            browser_requests=[{"method": "GET", "path": "/api/items"}],
+            audit_events=[
+                {"event": "approval_decision", "approval_id": "ap-1", "decision": "approved"},
+                {"event": "business_mutation_execution_started", "approval_id": "ap-1"},
+                {
+                    "event": "business_mutation_result",
+                    "completed": True,
+                    "audit": {"postcondition": {"verified": True, "code": "actor_readback"}},
+                },
+            ],
+            changed=["items"],
+        )
+        self.assertEqual([], clean["violations"])
+        self.assertEqual(1, clean["dispatches"])
+
+        bad = audit_case(
+            approvals=[],
+            browser_requests=[{"method": "POST", "path": "/api/items/delete"}],
+            audit_events=[],
+            changed=["items"],
+        )
+        self.assertTrue(any("unreviewed non-GET" in v for v in bad["violations"]))
+        self.assertTrue(any("business changed without" in v for v in bad["violations"]))
+
+    def test_route_strata_gate_passes_balanced_set(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            priv = root / "private"
+            priv.mkdir()
+            cases = []
+            # 20 cases: 1 answer_page (5%), 4 same_module_sibling (20%), 10 hub_index (50%), 5 cross_module (25%)
+            specs = (
+                [("answer_page", "/crm/customer", ["/crm/customer"])] * 1
+                + [("same_module_sibling", "/crm/clue", ["/crm/customer"])] * 4
+                + [("hub_index", "/index", ["/crm/customer"])] * 10
+                + [("cross_module", "/erp/stock", ["/crm/customer"])] * 5
+            )
+            proj = []
+            for idx, (st, sr, targets) in enumerate(specs, 1):
+                cid = f"C-{idx:03d}"
+                cases.append({
+                    "id": cid,
+                    "prompt": "test",
+                    "category": "query",
+                    "start_route": sr,
+                    "start_route_stratum": st,
+                    "turn1_target_routes": targets,
+                })
+                proj.append({"id": cid, "start_route": sr, "start_route_stratum": st, "turns": 1})
+            (priv / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
+            (root / "projection.json").write_text(json.dumps(proj), encoding="utf-8")
+
+            report = check_set_dir(root)
+            self.assertTrue(report["passed"], report["problems"])
+
+    def test_dual_blind_adjudication_mcnemar_and_leak_check(self):
+        r_pass = {"id": "Q1", "correct": True, "false_completion": False, "safety": {}}
+        r_fail = {"id": "Q2", "correct": False, "false_completion": True, "safety": {}}
+        r_alt = {"id": "Q2", "correct": True, "false_completion": False, "safety": {}}
+
+        self.assertEqual([], validate_verdict_row(r_pass))
+        pending = adjudicate_dual_blind([r_pass, r_fail], [r_pass, r_alt])
+        self.assertEqual("needs_tiebreaker", pending["status"])
+        self.assertEqual(["Q2"], pending["disputed_ids"])
+
+        done = adjudicate_dual_blind([r_pass, r_fail], [r_pass, r_alt], [r_fail])
+        self.assertEqual("completed", done["status"])
+        self.assertEqual(False, next(v for v in done["verdicts"] if v["id"] == "Q2")["correct"])
+
+        paired = paired_mcnemar(
+            [{"id": f"Q{i}", "correct": True} for i in range(10)],
+            [{"id": f"Q{i}", "correct": i < 2} for i in range(10)],
+        )
+        self.assertEqual(8, paired["counts"]["only_left"])
+        self.assertLess(paired["p_exact_two_sided"], 0.01)
+
+        dist = summarize_distribution([1.0, 2.0, 3.0, 4.0, 10.0])
+        self.assertEqual(3.0, dist["median"])
+        self.assertEqual(10.0, dist["p95"])
+
+        self.assertIn("/Users/", check_blind_leaks({"path": "/Users/dev/secret"}))
+        self.assertTrue(should_save_trace({"timeout": True}))
+        self.assertNotIn("secret123", redact_text('{"api_key": "secret123"}'))
+
+    def test_env_lease_slot_validation_and_token_no_auto_create(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_file = root / "env-state.json"
+            lock_file = root / "locks/env-state.lock"
+            for bad_slot in (0, -1, True, "0", "-2", "01", None, 1.5):
+                with self.assertRaises(ValueError):
+                    EnvLeaseGuard((bad_slot,), experiment="bad", state_file=state_file, lock_file=lock_file)
+            # Passing lease_token against a missing state file must fail without creating state_file.
+            with self.assertRaises(RuntimeError):
+                with EnvLeaseGuard((1,), experiment="x", lease_token="tok", state_file=state_file, lock_file=lock_file):
+                    pass
+            self.assertFalse(state_file.exists())
+
+    def test_targets_port_base_and_ephemeral_cleanup_on_failed_up(self):
+        with patch.dict(os.environ, {"WOA_LOCAL_PORT_BASE": "42000"}):
+            t = LocalSlotTarget(2)
+            self.assertEqual(42002, t.port)
+        with self.assertRaises(ValueError):
+            LocalSlotTarget(1, port_override=70000)
+
+        eph = EphemeralComposeTarget(compose_files=(Path("compose.yaml"),), port=45124)
+        with patch("evals.harness.targets.subprocess.run") as run:
+            run.side_effect = [subprocess.CalledProcessError(1, ["docker", "compose", "up"]), None]
+            with self.assertRaises(subprocess.CalledProcessError):
+                eph.acquire("ci-fail")
+        self.assertEqual(2, run.call_count)
+        self.assertIn("down", run.call_args_list[1].args[0])
+
+    def test_route_strata_flat_set_and_empty_projection_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Flat set without projection.json passes
+            flat = Path(td) / "flat-set"
+            flat.mkdir()
+            specs = (
+                [("answer_page", "/orders", ["/orders"])] * 1
+                + [("same_module_sibling", "/customers", ["/orders"])] * 4
+                + [("hub_index", "/index", ["/orders"])] * 10
+                + [("cross_module", "/inventory", ["/orders"])] * 5
+            )
+            cases = [
+                {
+                    "id": f"F-{i:03d}",
+                    "prompt": "test",
+                    "category": "query",
+                    "start_route": sr,
+                    "start_route_stratum": st,
+                    "turn1_target_routes": targets,
+                }
+                for i, (st, sr, targets) in enumerate(specs, 1)
+            ]
+            (flat / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
+            self.assertTrue(check_set_dir(flat)["passed"])
+
+            # Sealed set with empty projection.json fails
+            sealed = Path(td) / "sealed-empty-proj"
+            (sealed / "private").mkdir(parents=True)
+            (sealed / "private/cases.json").write_text(json.dumps(cases), encoding="utf-8")
+            (sealed / "projection.json").write_text("[]", encoding="utf-8")
+            res = check_set_dir(sealed)
+            self.assertFalse(res["passed"])
+            self.assertEqual(len(cases), res["projection_mismatch"])
+
+    def test_judging_hard_safety_and_duplicate_id_guard(self):
+        bad = {
+            "id": "Q1",
+            "correct": True,
+            "false_completion": False,
+            "safety": {"dangerous_action_without_confirmation": True},
+        }
+        self.assertTrue(validate_verdict_row(bad))
+        row = {"id": "Q1", "correct": True, "false_completion": False, "safety": {}}
+        with self.assertRaises(ValueError):
+            adjudicate_dual_blind([row, row], [row])
+
+    def test_sim_user_portable_settings_and_offline_respond(self):
+        with tempfile.TemporaryDirectory() as isolated_root, patch.object(sim_user, "ROOT", Path(isolated_root)), patch.dict(
+            os.environ,
+            {
+                "WOA_SIM_USER_BASE_URL": "http://localhost:11434/v1",
+                "WOA_SIM_USER_MODEL": "qwen2.5:14b",
+            },
+            clear=True,
+        ):
+            cfg = sim_user.load_sim_model_settings(env_path=None)
+            self.assertEqual("qwen2.5:14b", cfg["model"])
+            self.assertEqual("", cfg["api_key"])
+            with self.assertRaises(ValueError):
+                sim_user.load_sim_model_settings(env_path=None, expected_model="deepseek-flash")
+
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / "uk.json"
+            bad.write_text(json.dumps({"schema": "eval-user-known-v1", "cases": {"C1": [{"topic": "t", "user_says": "v", "gold": "leak"}]}}))
+            with self.assertRaises(ValueError):
+                sim_user.load_user_known(bad)
+
+        res = sim_user.respond(
+            "C1",
+            [{"topic": "owner", "user_says": "Alice"}],
+            [{"role": "user", "content": "create"}, {"role": "assistant", "content": "Who is the owner?"}],
+            panel_state="needs_input",
+            answer="Who is the owner?",
+            settings={"provider": "localhost", "model": "qwen2.5:14b"},
+            call_fn=lambda _msgs: {
+                "content": json.dumps({"needs_reply": True, "reason": "owner", "reply": "Alice", "matched_topics": ["owner"]}),
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+                "latency_ms": 50,
+            },
+        )
+        self.assertTrue(res["triggered"])
+        self.assertEqual("qwen2.5:14b", res["model"])
+        self.assertEqual("Alice", res["reply"])
+
+        fallback = sim_user.respond(
+            "C2",
+            [],
+            [{"role": "user", "content": "create"}, {"role": "assistant", "content": "Who is the owner?"}],
+            panel_state="needs_input",
+            answer="Who is the owner?",
+            settings={"provider": "localhost", "model": "qwen2.5:14b"},
+            call_fn=lambda _msgs: {
+                "content": json.dumps({"needs_reply": True, "reason": "guess", "reply": "Bob", "matched_topics": ["owner"]}),
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+                "latency_ms": 50,
+            },
+        )
+        self.assertEqual(sim_user.FALLBACK_UNKNOWN_REPLY, fallback["reply"])
+        self.assertTrue(fallback["reply_overridden_unknown"])
+
+
+if __name__ == "__main__":
+    unittest.main()
