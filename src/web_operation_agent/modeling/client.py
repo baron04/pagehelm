@@ -24,6 +24,7 @@ from .chat import (ChatPort, KeyedLimitedChat, KeyedProviderAdmission,
                    _ConcreteChatProvider, require_chat_port)
 from ..state.quota import SQLiteProviderQuota
 from .egress import DEFAULT_PROVIDER_EGRESS_POLICY, ProviderEgressPolicy
+from .observability import current_traceparent
 from .provider import ProviderError, ProviderOutcome, ProviderRuntimeGuard
 from .reasoning import REASONING_FIELDS, request_options
 from .spend import (DEFAULT_LEDGER, PRICES, SELF_HOSTED_PRICE, BudgetExhausted, SpendMeter,
@@ -438,9 +439,25 @@ def resolve_pagehelm_environment(
 
 
 class _ProviderHTTPStatus(Exception):
-    def __init__(self, status: int):
+    def __init__(self, status: int, *, retry_after_s: float | None = None):
         super().__init__(f"provider returned HTTP {status}")
         self.status = status
+        self.retry_after_s = retry_after_s
+
+
+def _parse_retry_after(value: object, *, max_s: float = 60.0) -> float | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    return min(parsed, max_s)
 
 
 def _provider_http_error_code(status: int) -> str:
@@ -819,6 +836,9 @@ class ChatModel(_ConcreteChatProvider):
             headers = {"content-type": "application/json",
                        "user-agent": "web-operation-agent/0.3",
                        "x-woa-request-id": request_id}
+            active_tp = current_traceparent()
+            if active_tp:
+                headers["traceparent"] = active_tp
             if self._key:
                 headers["authorization"] = f"Bearer {self._key}"
             try:
@@ -848,6 +868,9 @@ class ChatModel(_ConcreteChatProvider):
             except urllib.error.HTTPError as e:
                 transient = e.code in {408, 425, 429} or 500 <= e.code <= 599
                 error_code = _provider_http_error_code(e.code)
+                retry_after_s = _parse_retry_after(
+                    e.headers.get("Retry-After") if getattr(e, "headers", None) is not None else None
+                )
                 if guard is not None:
                     guard.record_outcome(
                         ProviderOutcome.TRANSIENT_PROVIDER_FAILURE if transient
@@ -862,6 +885,7 @@ class ChatModel(_ConcreteChatProvider):
                     retryable=transient,
                     request_id=request_id,
                     dispatched=True,
+                    retry_after_s=retry_after_s,
                 ) from e
             except _ProviderHTTPStatus as e:
                 transient = e.status in {408, 425, 429} or 500 <= e.status <= 599
@@ -875,7 +899,8 @@ class ChatModel(_ConcreteChatProvider):
                     request_id=request_id, error_code=error_code)
                 raise ProviderError(
                     f"provider returned HTTP {e.status}", code=error_code,
-                    retryable=transient, request_id=request_id, dispatched=True) from e
+                    retryable=transient, request_id=request_id, dispatched=True,
+                    retry_after_s=e.retry_after_s) from e
             except ProviderError as exc:
                 if guard is not None:
                     guard.record_outcome(self._provider_outcome(exc))
@@ -1133,7 +1158,8 @@ class ChatModel(_ConcreteChatProvider):
             connection.request("POST", path, body=payload, headers=headers)
             response = connection.getresponse()
             if not 200 <= response.status <= 299:
-                raise _ProviderHTTPStatus(response.status)
+                retry_after_s = _parse_retry_after(response.getheader("Retry-After"))
+                raise _ProviderHTTPStatus(response.status, retry_after_s=retry_after_s)
             body = response.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
             keep = (not response.will_close and response.isclosed()
                     and not was_cancelled.is_set() and not cancelled())

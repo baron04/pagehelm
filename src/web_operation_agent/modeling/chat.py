@@ -207,3 +207,97 @@ class KeyedLimitedChat:
                 max_tokens=max_tokens, options=options, timeout_s=timeout_s)
         finally:
             self._admission.release(self._key)
+
+
+#: Provider error codes that justify failing over to a configured secondary endpoint.
+#: Never fail over on auth, cancellation, deadline, allowance exhaustion, or bad request.
+FAILOVER_PROVIDER_CODES = frozenset({
+    "provider_circuit_open",
+    "provider_unavailable",
+    "provider_rate_limited",
+    "provider_capacity",
+})
+
+
+class FallbackChat:
+    """ChatPort decorator that fails over across ordered providers on transient outages.
+
+    Failover is strictly bounded to non-billing / explicit transient rejections
+    (circuit open, 429, 5xx unavailable, capacity exhaustion, or pre-dispatch transport
+    failures where ``dispatched is False``). Uncertain post-dispatch timeouts,
+    cancellations, auth failures, and budget exhaustion are never masked by failover.
+    """
+
+    def __init__(self, primary, *fallbacks, on_failover=None):
+        if not fallbacks:
+            raise ValueError("FallbackChat requires at least one fallback provider")
+        providers = [require_chat_port(primary, role="primary chat provider")]
+        for idx, fb in enumerate(fallbacks, 1):
+            providers.append(require_chat_port(fb, role=f"fallback chat provider #{idx}"))
+        if on_failover is not None and not callable(on_failover):
+            raise TypeError("on_failover must be callable or None")
+        self._providers = tuple(providers)
+        self._on_failover = on_failover
+        self.model = primary.model
+        self.meter = getattr(primary, "meter", None)
+        self.options = getattr(primary, "options", None)
+        self.egress_policy = getattr(primary, "egress_policy", None)
+
+    @staticmethod
+    def _should_failover(exc: ProviderError) -> bool:
+        code = getattr(exc, "code", "")
+        if code in FAILOVER_PROVIDER_CODES:
+            return True
+        if code == "provider_transport" and getattr(exc, "dispatched", None) is False:
+            return True
+        return False
+
+    def _call(self, *, cancellable: bool, messages, tools, run_id,
+              cancelled=None, max_tokens=None, options=None, timeout_s=None):
+        last_exc: ProviderError | None = None
+        for idx, provider in enumerate(self._providers):
+            try:
+                if cancellable:
+                    return provider.complete_cancellable(
+                        messages, tools, run_id, cancelled=cancelled,
+                        max_tokens=max_tokens, options=options, timeout_s=timeout_s,
+                    )
+                return provider.complete(
+                    messages, tools, run_id,
+                    max_tokens=max_tokens, options=options, timeout_s=timeout_s,
+                )
+            except ProviderError as exc:
+                last_exc = exc
+                is_last = idx + 1 >= len(self._providers)
+                if is_last or not self._should_failover(exc):
+                    raise
+                if cancelled is not None and cancelled():
+                    raise
+                nxt = self._providers[idx + 1]
+                if self._on_failover is not None:
+                    try:
+                        self._on_failover(
+                            run_id=run_id,
+                            from_model=provider.model,
+                            to_model=nxt.model,
+                            error_code=getattr(exc, "code", "provider_error"),
+                        )
+                    except Exception:
+                        pass
+        assert last_exc is not None
+        raise last_exc
+
+    def complete(self, messages, tools, run_id, max_tokens=None, options=None,
+                 timeout_s=None):
+        return self._call(
+            cancellable=False, messages=messages, tools=tools, run_id=run_id,
+            max_tokens=max_tokens, options=options, timeout_s=timeout_s,
+        )
+
+    def complete_cancellable(self, messages, tools, run_id, *, cancelled,
+                             max_tokens=None, options=None, timeout_s=None):
+        return self._call(
+            cancellable=True, messages=messages, tools=tools, run_id=run_id,
+            cancelled=cancelled, max_tokens=max_tokens, options=options,
+            timeout_s=timeout_s,
+        )

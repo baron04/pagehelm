@@ -47,7 +47,12 @@ from types import SimpleNamespace
 
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.business.mutation import MutationJournalError, SQLiteMutationJournal
-from web_operation_agent.business.write_admission import WriteAdmission, WriteRateLimit, parse_write_actors
+from web_operation_agent.business.write_admission import (
+    SQLiteWriteRateLimit,
+    WriteAdmission,
+    WriteRateLimit,
+    parse_write_actors,
+)
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.live import (LiveConversationRunner, LiveProductCapacityError,
                                                   LiveProductServer)
@@ -367,7 +372,8 @@ class YudaoHost:
         self._sessions: dict[tuple[str, str, str], _Active] = {}
         self.ledger = config.state_dir / "model-spend.jsonl"
         self.allowance = DailyAllowance(config.daily_allowance_cny, utc_offset_minutes=8 * 60)
-        rate = (WriteRateLimit(config.write_limit_per_hour)
+        rate = (SQLiteWriteRateLimit(config.write_limit_per_hour,
+                                     path=config.state_dir / "write-rate-limit.sqlite3")
                 if config.write_limit_per_hour is not None else None)
         self.write_admission = (WriteAdmission(actors=config.write_actors, rate=rate)
                                 if rate is not None or config.write_actors is not None else None)

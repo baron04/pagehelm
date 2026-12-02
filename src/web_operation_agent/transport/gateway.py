@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from ..modeling.observability import bind_traceparent, current_traceparent
 from ..origins import origin_of, validate_page_write_guard
 from .panel_view import label_keys, panel_limits
 from .channel import SessionGrant
@@ -213,8 +214,30 @@ def _bounded_limit(raw: str) -> int:
     return min(500, max(1, value))
 
 
+def _default_gateway_metrics(registry: RemoteSessionRegistry,
+                             readiness_provider: Callable[[], Mapping] | None) -> str:
+    ready = 1
+    sessions = registry.session_count
+    if readiness_provider is not None:
+        try:
+            raw = readiness_provider()
+            ready = 1 if bool(raw.get("ready")) else 0
+            sessions = int(raw.get("session_count", sessions))
+        except Exception:
+            ready = 0
+    return (
+        "# HELP woa_gateway_ready Whether the gateway is ready to accept new turns (1 or 0).\n"
+        "# TYPE woa_gateway_ready gauge\n"
+        f"woa_gateway_ready {ready}\n"
+        "# HELP woa_active_sessions Active remote sessions registered on this gateway.\n"
+        "# TYPE woa_active_sessions gauge\n"
+        f"woa_active_sessions {sessions}\n"
+    )
+
+
 def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
-             readiness_provider: Callable[[], Mapping] | None = None):
+             readiness_provider: Callable[[], Mapping] | None = None,
+             metrics_provider: Callable[[], str] | None = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "WOAEmbeddedGateway/1"
         protocol_version = "HTTP/1.1"
@@ -258,6 +281,9 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            active_tp = current_traceparent()
+            if active_tp:
+                self.send_header("traceparent", active_tp)
             self._cors(session_id)
             try:
                 self.end_headers()
@@ -266,6 +292,21 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
                 # A page reload replaces the lease and closes its pending request. The
                 # semantic disconnect is recorded by the session; the old socket is not a
                 # gateway failure and must not produce a server traceback.
+                return
+
+        def _prometheus(self, text: str) -> None:
+            body = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            active_tp = current_traceparent()
+            if active_tp:
+                self.send_header("traceparent", active_tp)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
                 return
 
         def _static(self, source: Path, media_type: str, *, cache: str) -> None:
@@ -376,6 +417,10 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
                 return
 
         def do_POST(self):
+            with bind_traceparent(self.headers.get("traceparent")):
+                self._handle_post()
+
+        def _handle_post(self):
             match = self._route()
             if not match or match.group(2) in {"events", "timeline"}:
                 self._json(404, {"error": "unknown endpoint", "code": "not_found"})
@@ -428,9 +473,24 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
                 self._error(exc, session_id=session_id)
 
         def do_GET(self):
+            with bind_traceparent(self.headers.get("traceparent")):
+                self._handle_get()
+
+        def _handle_get(self):
             path = urlsplit(self.path).path
             if path == "/healthz":
                 self._json(200, {"ok": True, "protocol": 1, "schema_version": 1})
+                return
+            if path == "/metrics":
+                try:
+                    rendered = (
+                        metrics_provider()
+                        if metrics_provider is not None
+                        else _default_gateway_metrics(registry, readiness_provider)
+                    )
+                except Exception:
+                    rendered = _default_gateway_metrics(registry, readiness_provider)
+                self._prometheus(rendered)
                 return
             if path == "/readyz":
                 try:
@@ -506,6 +566,9 @@ def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-cache, no-store")
                 self.send_header("X-Accel-Buffering", "no")
+                active_tp = current_traceparent()
+                if active_tp:
+                    self.send_header("traceparent", active_tp)
                 self._cors(session_id)
                 self.end_headers()
                 self.wfile.write(body)
@@ -524,7 +587,8 @@ class EmbeddedGateway:
                  host: str = "127.0.0.1", port: int = 0, sse_wait_s: float = 15,
                  public_base_url: str | None = None,
                  allow_private_network_bind: bool = False,
-                 readiness_provider: Callable[[], Mapping] | None = None):
+                 readiness_provider: Callable[[], Mapping] | None = None,
+                 metrics_provider: Callable[[], str] | None = None):
         if not isinstance(allow_private_network_bind, bool):
             raise TypeError("allow_private_network_bind must be boolean")
         if (host not in {"127.0.0.1", "localhost", "::1"}
@@ -532,13 +596,16 @@ class EmbeddedGateway:
             raise ValueError("embedded gateway may bind only to loopback")
         if readiness_provider is not None and not callable(readiness_provider):
             raise TypeError("readiness_provider must be callable or None")
+        if metrics_provider is not None and not callable(metrics_provider):
+            raise TypeError("metrics_provider must be callable or None")
         self.registry = registry or RemoteSessionRegistry()
         self._public_base_url = self._validate_public_base_url(public_base_url)
         self._server = _QuietThreadingHTTPServer(
             (host, port),
             _handler(
                 self.registry, sse_wait_s=sse_wait_s,
-                readiness_provider=readiness_provider),
+                readiness_provider=readiness_provider,
+                metrics_provider=metrics_provider),
         )
         self._thread: threading.Thread | None = None
 

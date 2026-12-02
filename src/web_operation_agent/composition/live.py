@@ -474,7 +474,31 @@ class LiveProductServer:
             self.registry, host=host, port=port, sse_wait_s=sse_wait_s,
             public_base_url=public_base_url,
             allow_private_network_bind=allow_private_network_bind,
-            readiness_provider=self.readiness_snapshot)
+            readiness_provider=self.readiness_snapshot,
+            metrics_provider=self.metrics_text)
+
+    def metrics_text(self) -> str:
+        """Render content-free Prometheus text metrics for this live server."""
+        ready_snap = self.readiness_snapshot()
+        lines = [
+            "# HELP woa_gateway_ready Whether the gateway accepts new sessions and turns.",
+            "# TYPE woa_gateway_ready gauge",
+            f"woa_gateway_ready {1 if ready_snap.get('ready') else 0}",
+            "# HELP woa_active_sessions Active remote sessions on this server.",
+            "# TYPE woa_active_sessions gauge",
+            f"woa_active_sessions {int(ready_snap.get('session_count', 0))}",
+        ]
+        provider = ready_snap.get("provider")
+        if isinstance(provider, dict):
+            lines.extend([
+                "# HELP woa_provider_circuit_open Whether the provider circuit breaker is open.",
+                "# TYPE woa_provider_circuit_open gauge",
+                f"woa_provider_circuit_open {1 if provider.get('circuit_open') else 0}",
+                "# HELP woa_provider_in_flight In-flight provider requests.",
+                "# TYPE woa_provider_in_flight gauge",
+                f"woa_provider_in_flight {int(provider.get('in_flight', 0))}",
+            ])
+        return "\n".join(lines) + "\n"
 
     @property
     def base_url(self) -> str:

@@ -1,10 +1,14 @@
-"""Content-free operational telemetry with an optional OTLP/HTTP JSON exporter."""
+"""Content-free operational telemetry with Prometheus metrics, W3C traceparent, and OTLP/HTTP."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from contextlib import contextmanager
+import contextvars
 import hashlib
 import json
 import queue
 import re
+import secrets
 import threading
 import time
 import urllib.error
@@ -15,10 +19,67 @@ from .chat import require_chat_port
 
 
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+_PROM_LABEL_VALUE = re.compile(r"[^A-Za-z0-9_.:-]")
+_TRACEPARENT = re.compile(r"^(00)-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 _BROWSER_TOOLS = frozenset({"observe", "open_route", "click", "fill", "select",
                             "submit", "back", "open_source_route", "apply_facet"})
 _TOOL_END = frozenset({"action_receipt", "business_tool_result",
                        "business_tool_rejected", "business_tool_permission_denied"})
+_TURN_DURATION_BUCKETS = (0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0)
+_ALLOWED_STATUSES = frozenset({
+    "finished", "needs_input", "declined", "cancelled",
+    "refused", "indeterminate", "failed", "task_failed", "unknown",
+})
+
+_TRACEPARENT_VAR: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "woa_traceparent", default=""
+)
+
+
+def parse_traceparent(header: str | None) -> tuple[str, str, str] | None:
+    """Parse a W3C Trace Context ``traceparent`` header into ``(trace_id, span_id, flags)``."""
+    if not isinstance(header, str):
+        return None
+    match = _TRACEPARENT.fullmatch(header.strip().lower())
+    if not match:
+        return None
+    _version, trace_id, span_id, flags = match.groups()
+    if trace_id == "0" * 32 or span_id == "0" * 16:
+        return None
+    return trace_id, span_id, flags
+
+
+def format_traceparent(trace_id: str, span_id: str, flags: str = "01") -> str:
+    parsed = parse_traceparent(f"00-{trace_id}-{span_id}-{flags}")
+    if parsed is None:
+        raise ValueError("invalid W3C traceparent components")
+    t_id, s_id, fl = parsed
+    return f"00-{t_id}-{s_id}-{fl}"
+
+
+def new_traceparent(flags: str = "01") -> str:
+    return format_traceparent(secrets.token_hex(16), secrets.token_hex(8), flags)
+
+
+def current_traceparent() -> str:
+    """Return the active W3C traceparent for the current execution context, or empty string."""
+    return _TRACEPARENT_VAR.get()
+
+
+@contextmanager
+def bind_traceparent(header: str | None):
+    """Bind a validated W3C traceparent (minting one if absent/invalid) for the current scope."""
+    parsed = parse_traceparent(header)
+    if parsed is None:
+        value = new_traceparent()
+    else:
+        trace_id, _parent_span_id, flags = parsed
+        value = format_traceparent(trace_id, secrets.token_hex(8), flags)
+    token = _TRACEPARENT_VAR.set(value)
+    try:
+        yield value
+    finally:
+        _TRACEPARENT_VAR.reset(token)
 
 
 def _attribute(key: str, value: str | int | float | bool) -> dict:
@@ -43,10 +104,12 @@ class _Run:
     model_wait_ms: float = 0.0
     model_calls: int = 0
     alerts: set[str] = field(default_factory=set)
+    trace_id: str = ""
+    parent_span_id: str = ""
 
 
 class RuntimeObservability:
-    """Translate safe ledger state into OTLP without retaining business content.
+    """Translate safe ledger state into Prometheus metrics and OTLP without retaining content.
 
     Export is best effort and asynchronous. A collector outage updates the internal health
     projection but can never fail a user task or a business write.
@@ -54,7 +117,8 @@ class RuntimeObservability:
 
     def __init__(self, *, service_name: str = "web-operation-agent",
                  otlp_endpoint: str = "", alert_webhook: str = "",
-                 cost_alert_cny: float | None = None, timeout_s: float = 2.0):
+                 cost_alert_cny: float | None = None, timeout_s: float = 2.0,
+                 queue_size: int = 1024):
         if not _LABEL.fullmatch(service_name):
             raise ValueError("telemetry service_name is invalid")
         for name, value in (("otlp_endpoint", otlp_endpoint),
@@ -65,6 +129,8 @@ class RuntimeObservability:
                 isinstance(cost_alert_cny, bool) or not isinstance(cost_alert_cny, (int, float))
                 or not 0 < cost_alert_cny <= 1_000_000):
             raise ValueError("cost_alert_cny must be a positive number")
+        if isinstance(queue_size, bool) or not isinstance(queue_size, int) or not 1 <= queue_size <= 65_536:
+            raise ValueError("queue_size must be an integer from 1 to 65536")
         self.service_name = service_name
         self.otlp_endpoint = otlp_endpoint.rstrip("/")
         self.alert_webhook = alert_webhook
@@ -72,18 +138,36 @@ class RuntimeObservability:
         self.timeout_s = float(timeout_s)
         self._runs: dict[str, _Run] = {}
         self._lock = threading.RLock()
-        self._queue: queue.Queue[tuple[str, dict] | None] = queue.Queue(maxsize=256)
+        self._queue: queue.Queue[tuple[str, dict] | None] = queue.Queue(maxsize=queue_size)
         self._counters = {
             "turns": 0, "failed_turns": 0, "provider_failures": 0,
-            "provider_deadlines": 0, "indeterminate_writes": 0,
+            "provider_deadlines": 0, "provider_retries": 0,
+            "indeterminate_writes": 0,
             "stale_runs_reaped": 0, "maintenance_failures": 0,
-            "exports_failed": 0, "alerts_failed": 0,
+            "exports_failed": 0, "exports_dropped": 0, "alerts_failed": 0,
         }
+        self._turns_by_status: dict[str, int] = {}
+        self._duration_buckets: dict[float, int] = {b: 0 for b in _TURN_DURATION_BUCKETS}
+        self._duration_count = 0
+        self._duration_sum_s = 0.0
         self._provider_failure_streak = 0
         self._provider_deadline_streak = 0
         self._worker = threading.Thread(
             target=self._send_loop, name="woa-otel-export", daemon=True)
         self._worker.start()
+
+    def bind_run_trace(self, run_id: str, traceparent: str | None) -> None:
+        """Associate an inbound W3C traceparent with ``run_id`` for OTLP span linkage."""
+        if not isinstance(run_id, str) or not _LABEL.fullmatch(run_id):
+            return
+        parsed = parse_traceparent(traceparent)
+        if parsed is None:
+            return
+        trace_id, parent_span_id, _flags = parsed
+        with self._lock:
+            run = self._runs.setdefault(run_id, _Run(time.time_ns()))
+            run.trace_id = trace_id
+            run.parent_span_id = parent_span_id
 
     @staticmethod
     def _ns(event: dict) -> int:
@@ -92,21 +176,26 @@ class RuntimeObservability:
             else time.time_ns()
 
     @staticmethod
-    def _ids(run_id: str, name: str, index: int = 0) -> tuple[str, str]:
-        trace = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:32]
+    def _ids(run_id: str, name: str, index: int = 0, *,
+             trace_id: str = "") -> tuple[str, str]:
+        trace = trace_id or hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:32]
         span = hashlib.sha256(f"{run_id}\0{name}\0{index}".encode("utf-8")).hexdigest()[:16]
         return trace, span
 
     def _span(self, run_id: str, name: str, started_ns: int, ended_ns: int,
-              *, outcome: str = "ok", index: int = 0, attributes=()) -> dict:
-        trace, span = self._ids(run_id, name, index)
-        return {
+              *, outcome: str = "ok", index: int = 0, attributes=(),
+              trace_id: str = "", parent_span_id: str = "") -> dict:
+        trace, span = self._ids(run_id, name, index, trace_id=trace_id)
+        payload = {
             "traceId": trace, "spanId": span, "name": name, "kind": 1,
             "startTimeUnixNano": str(max(0, started_ns)),
             "endTimeUnixNano": str(max(started_ns, ended_ns)),
             "attributes": list(attributes),
             "status": {"code": 1 if outcome == "ok" else 2},
         }
+        if parent_span_id:
+            payload["parentSpanId"] = parent_span_id
+        return payload
 
     def record(self, event: dict) -> None:
         """Consume one already-redacted SessionLedger record."""
@@ -122,14 +211,21 @@ class RuntimeObservability:
         export: tuple[dict, dict] | None = None
         with self._lock:
             run = self._runs.setdefault(run_id, _Run(now))
-            if kind == "provider_egress":
+            if not run.trace_id:
+                parsed_ctx = parse_traceparent(current_traceparent())
+                if parsed_ctx is not None:
+                    run.trace_id, run.parent_span_id = parsed_ctx[0], parsed_ctx[1]
+            if kind == "provider_retry":
+                self._counters["provider_retries"] += 1
+            elif kind == "provider_egress":
                 run.model_started_ns = now
             elif kind in {"provider_failed", "provider_cancelled", "provider_deadline"}:
                 if run.model_started_ns is not None:
                     run.spans.append(self._span(
                         run_id, "woa.model", run.model_started_ns, now,
                         outcome=kind, index=len(run.spans),
-                        attributes=(_attribute("woa.outcome", kind),)))
+                        attributes=(_attribute("woa.outcome", kind),),
+                        trace_id=run.trace_id, parent_span_id=run.parent_span_id))
                     run.model_started_ns = None
                 if kind == "provider_failed":
                     self._counters["provider_failures"] += 1
@@ -145,7 +241,8 @@ class RuntimeObservability:
                 if run.model_started_ns is not None:
                     run.spans.append(self._span(
                         run_id, "woa.model", run.model_started_ns, now,
-                        index=len(run.spans)))
+                        index=len(run.spans),
+                        trace_id=run.trace_id, parent_span_id=run.parent_span_id))
                     run.model_started_ns = None
                 step = event.get("step")
                 tool = event.get("tool")
@@ -162,7 +259,8 @@ class RuntimeObservability:
                             "action_receipt", "business_tool_result"} else kind),
                         index=len(run.spans),
                         attributes=(_attribute("woa.tool", tool),
-                                    _attribute("woa.outcome", kind))))
+                                    _attribute("woa.outcome", kind)),
+                        trace_id=run.trace_id, parent_span_id=run.parent_span_id))
             elif kind == "answer_computed":
                 run.answer_started_ns = now
             elif kind in {"answer_verified", "answer_contract_refused"}:
@@ -170,7 +268,8 @@ class RuntimeObservability:
                     run.spans.append(self._span(
                         run_id, "woa.answer.verify", run.answer_started_ns, now,
                         outcome=("ok" if kind == "answer_verified" else kind),
-                        index=len(run.spans)))
+                        index=len(run.spans),
+                        trace_id=run.trace_id, parent_span_id=run.parent_span_id))
                     run.answer_started_ns = None
             elif ((kind == "write_outcome" and event.get("state") == "unknown")
                   or kind == "business_mutation_indeterminate"
@@ -181,17 +280,27 @@ class RuntimeObservability:
                     self._counters["indeterminate_writes"] += 1
                     alert = "indeterminate_write"
             if kind == "product_turn_finished":
-                outcome = str(event.get("status") or "unknown")[:64]
+                raw_outcome = str(event.get("status") or "unknown")[:64]
+                outcome = raw_outcome if raw_outcome in _ALLOWED_STATUSES else "unknown"
                 if run.model_started_ns is not None:
                     run.spans.append(self._span(
                         run_id, "woa.model", run.model_started_ns, now,
-                        outcome="incomplete", index=len(run.spans)))
+                        outcome="incomplete", index=len(run.spans),
+                        trace_id=run.trace_id, parent_span_id=run.parent_span_id))
                 run.spans.append(self._span(
                     run_id, "woa.turn", run.started_ns, now,
                     outcome="ok" if outcome in {"finished", "needs_input", "declined", "refused"}
                     else outcome,
                     index=len(run.spans),
-                    attributes=(_attribute("woa.status", outcome),)))
+                    attributes=(_attribute("woa.status", outcome),),
+                    trace_id=run.trace_id, parent_span_id=run.parent_span_id))
+                duration_s = max(0.0, (now - run.started_ns) / 1e9)
+                self._duration_count += 1
+                self._duration_sum_s += duration_s
+                for bucket in _TURN_DURATION_BUCKETS:
+                    if duration_s <= bucket:
+                        self._duration_buckets[bucket] += 1
+                self._turns_by_status[outcome] = self._turns_by_status.get(outcome, 0) + 1
                 self._counters["turns"] += 1
                 if outcome not in {"finished", "needs_input", "declined", "refused"}:
                     self._counters["failed_turns"] += 1
@@ -253,6 +362,7 @@ class RuntimeObservability:
             self._queue.put_nowait((kind, payload))
         except queue.Full:
             with self._lock:
+                self._counters["exports_dropped"] += 1
                 self._counters["exports_failed"] += 1
 
     def alert(self, kind: str) -> None:
@@ -327,6 +437,67 @@ class RuntimeObservability:
                 "provider_deadline_streak": self._provider_deadline_streak,
                 **self._counters,
             }
+
+    def render_prometheus(self, *, extra_gauges: Mapping[str, float | int] | None = None) -> str:
+        """Render content-free Prometheus text exposition format (0.0.4)."""
+        lines: list[str] = []
+        with self._lock:
+            counters = dict(self._counters)
+            by_status = dict(self._turns_by_status)
+            buckets = dict(self._duration_buckets)
+            dur_count = self._duration_count
+            dur_sum = self._duration_sum_s
+            active_runs = len(self._runs)
+            failure_streak = self._provider_failure_streak
+            deadline_streak = self._provider_deadline_streak
+        svc = _PROM_LABEL_VALUE.sub("_", self.service_name)
+        lines.append("# HELP woa_turns_total Completed agent turns by whitelisted status.")
+        lines.append("# TYPE woa_turns_total counter")
+        if by_status:
+            for status in sorted(by_status):
+                safe = status if status in _ALLOWED_STATUSES else "unknown"
+                lines.append(f'woa_turns_total{{service="{svc}",status="{safe}"}} {by_status[status]}')
+        else:
+            lines.append(f'woa_turns_total{{service="{svc}",status="finished"}} 0')
+
+        scalar_counters = (
+            ("woa_failed_turns_total", "Failed turns.", counters["failed_turns"]),
+            ("woa_provider_failures_total", "Provider failure outcomes.", counters["provider_failures"]),
+            ("woa_provider_deadlines_total", "Provider deadline outcomes.", counters["provider_deadlines"]),
+            ("woa_provider_retries_total", "Audited transient provider retries.", counters["provider_retries"]),
+            ("woa_indeterminate_writes_total", "Indeterminate writes requiring reconciliation.", counters["indeterminate_writes"]),
+            ("woa_stale_runs_reaped_total", "Telemetry runs reaped without terminal event.", counters["stale_runs_reaped"]),
+            ("woa_exports_failed_total", "Failed OTLP export attempts.", counters["exports_failed"]),
+            ("woa_exports_dropped_total", "OTLP payloads dropped due to full queue.", counters["exports_dropped"]),
+            ("woa_alerts_failed_total", "Failed alert webhook deliveries.", counters["alerts_failed"]),
+        )
+        for name, help_text, value in scalar_counters:
+            lines.append(f"# HELP {name} {help_text}")
+            lines.append(f"# TYPE {name} counter")
+            lines.append(f'{name}{{service="{svc}"}} {int(value)}')
+
+        lines.append("# HELP woa_turn_duration_seconds End-to-end turn duration histogram.")
+        lines.append("# TYPE woa_turn_duration_seconds histogram")
+        for b in _TURN_DURATION_BUCKETS:
+            lines.append(f'woa_turn_duration_seconds_bucket{{service="{svc}",le="{b}"}} {buckets[b]}')
+        lines.append(f'woa_turn_duration_seconds_bucket{{service="{svc}",le="+Inf"}} {dur_count}')
+        lines.append(f'woa_turn_duration_seconds_sum{{service="{svc}"}} {dur_sum:.6f}')
+        lines.append(f'woa_turn_duration_seconds_count{{service="{svc}"}} {dur_count}')
+
+        gauges: list[tuple[str, str, float | int]] = [
+            ("woa_active_runs", "Currently active telemetry runs.", active_runs),
+            ("woa_provider_failure_streak", "Consecutive provider failures.", failure_streak),
+            ("woa_provider_deadline_streak", "Consecutive provider deadlines.", deadline_streak),
+        ]
+        if extra_gauges:
+            for k, v in sorted(extra_gauges.items()):
+                if re.fullmatch(r"woa_[a-z0-9_]{1,64}", str(k)) and isinstance(v, (int, float)) and not isinstance(v, bool):
+                    gauges.append((str(k), "Runtime gauge.", v))
+        for name, help_text, value in gauges:
+            lines.append(f"# HELP {name} {help_text}")
+            lines.append(f"# TYPE {name} gauge")
+            lines.append(f'{name}{{service="{svc}"}} {value}')
+        return "\n".join(lines) + "\n"
 
     def flush(self, timeout_s: float = 5) -> bool:
         deadline = time.monotonic() + timeout_s
