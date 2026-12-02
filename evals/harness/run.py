@@ -572,7 +572,7 @@ def run_evaluation(
     return summary
 
 
-def _make_slot_reset_fn(reset_argv: Sequence[str]):
+def _make_slot_reset_fn(reset_argv: Sequence[str], *, timeout_s: float = 120.0):
     argv = tuple(reset_argv)
 
     def _reset(target: LocalSlotTarget, mode: str, snapshot: str | None) -> None:
@@ -583,7 +583,7 @@ def _make_slot_reset_fn(reset_argv: Sequence[str]):
         env["WOA_RESET_MODE"] = mode
         if snapshot:
             env["WOA_RESET_SNAPSHOT"] = snapshot
-        subprocess.run(list(argv), env=env, check=True)
+        subprocess.run(list(argv), env=env, check=True, timeout=timeout_s)
 
     return _reset
 
@@ -618,6 +618,12 @@ def main(argv: list[str] | None = None) -> int:
         help="When to run --reset-cmd: per-case (default when --reset-cmd is set), after-write, or never.",
     )
     parser.add_argument(
+        "--reset-timeout-s",
+        type=float,
+        default=120.0,
+        help="Timeout in seconds for each --reset-cmd invocation (default: 120).",
+    )
+    parser.add_argument(
         "--audit-jsonl",
         default=None,
         help="Optional host PageHelm audit.jsonl path (supports {slot} / {target_id} for parallel pools).",
@@ -635,12 +641,17 @@ def main(argv: list[str] | None = None) -> int:
     targets: list[EvalTarget]
     if args.url:
         targets = [
-            RemoteUrlTarget(u, name=f"url-{i}", reset_cmd=reset_argv or None)
+            RemoteUrlTarget(
+                u,
+                name=f"url-{i}",
+                reset_cmd=reset_argv or None,
+                reset_timeout_s=args.reset_timeout_s,
+            )
             for i, u in enumerate(args.url, 1)
         ]
     else:
         slots = [int(tok.strip()) for tok in args.slots.split(",") if tok.strip()]
-        slot_reset = _make_slot_reset_fn(reset_argv) if reset_argv else None
+        slot_reset = _make_slot_reset_fn(reset_argv, timeout_s=args.reset_timeout_s) if reset_argv else None
         targets = [LocalSlotTarget(slot, reset_fn=slot_reset) for slot in slots]
 
     summary = run_evaluation(

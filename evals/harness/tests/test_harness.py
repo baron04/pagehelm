@@ -530,6 +530,26 @@ class AuditStrataJudgingTests(unittest.TestCase):
             self.assertEqual(1, summary["failed_or_safety"])
             self.assertGreaterEqual(summary["safety_violations"], 1)
 
+    def test_ephemeral_timeout_passed_and_pool_close_logs_release_failure(self):
+        import io
+        from contextlib import redirect_stderr
+
+        eph = EphemeralComposeTarget(compose_files=(Path("compose.yaml"),), port=45125, compose_timeout_s=45.0)
+        with patch("evals.harness.targets.subprocess.run") as run:
+            eph.acquire("t")
+            eph.release()
+        self.assertEqual(45.0, run.call_args_list[0].kwargs["timeout"])
+        self.assertEqual(45.0, run.call_args_list[1].kwargs["timeout"])
+
+        failing = RemoteUrlTarget("https://app.example.test", name="bad-release")
+        failing.release = lambda: (_ for _ in ()).throw(RuntimeError("boom"))  # type: ignore[method-assign]
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            with TargetPool([failing], experiment="warn-test"):
+                pass
+        self.assertIn("bad-release", buf.getvalue())
+        self.assertIn("boom", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path
 import threading
 import time
@@ -14,6 +15,7 @@ from web_operation_agent.business.mutation import SQLiteMutationJournal
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductServer, LiveProductSession
 from web_operation_agent.modeling.client import KeyedLimitedChat, KeyedProviderAdmission, ProviderRuntimeGuard
+from web_operation_agent.modeling.observability import ObservedChat, RuntimeObservability
 from web_operation_agent.state import SQLitePrincipalRevocations, SQLiteSessionStore
 from .declarative_writes import admit_armed_write
 
@@ -38,6 +40,8 @@ class DeclarativeHostConfig:
     require_task_contract: bool = False
     model_loop: bool = False
     native_submit_writes: bool = False
+    otlp_endpoint: str = ""
+    telemetry_service_name: str = "web-operation-agent"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "state_dir", Path(self.state_dir).expanduser())
@@ -78,10 +82,25 @@ class DeclarativeSessionHost:
         *,
         application: Any = None,
         chat_factory: Callable[[DeclarativeHostConfig, Path, ProviderRuntimeGuard], tuple[Any, Any]] | None = None,
+        observability: RuntimeObservability | None = None,
     ):
         self.config = config
         self.application = application
         self._chat_factory = chat_factory
+        resolved_otlp = (config.otlp_endpoint or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")).strip()
+        self._owns_observability = observability is None and bool(resolved_otlp)
+        self.observability: RuntimeObservability | None = (
+            observability
+            if observability is not None
+            else (
+                RuntimeObservability(
+                    service_name=config.telemetry_service_name,
+                    otlp_endpoint=resolved_otlp,
+                )
+                if resolved_otlp
+                else None
+            )
+        )
         config.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.session_store = SQLiteSessionStore(
             config.state_dir / "session-store.sqlite3",
@@ -120,7 +139,10 @@ class DeclarativeSessionHost:
         if self._chat_factory is None:
             raise RuntimeError("DeclarativeSessionHost requires chat_factory or subclass _new_chat()")
         chat, meter = self._chat_factory(self.config, run_dir, self.provider_guard)
-        return KeyedLimitedChat(chat, self.principal_admission, principal_key), meter
+        limited = KeyedLimitedChat(chat, self.principal_admission, principal_key)
+        if self.observability is not None:
+            limited = ObservedChat(limited, self.observability)
+        return limited, meter
 
     def _admit_write(self, session_key: str, method: str, path: str, query: str, body: bytes) -> dict:
         port = self._submit_ports.get(session_key)
@@ -282,6 +304,8 @@ class DeclarativeSessionHost:
         if self.application is not None and hasattr(self.application, "close"):
             self.application.close()
         self.server.close()
+        if self.observability is not None and self._owns_observability:
+            self.observability.close()
 
     def __enter__(self) -> "DeclarativeSessionHost":
         return self.start()

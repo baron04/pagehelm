@@ -821,6 +821,33 @@ class DeclarativeSDKTests(unittest.TestCase):
         self.assertEqual(host.highlight_calls, [("highlight", {"index": 2})])
         self.assertEqual(host.form_submit_calls, 0)
 
+    def test_declarative_session_host_wires_optional_observability(self):
+        from web_operation_agent.declarative import DeclarativeHostConfig, DeclarativeSessionHost
+        from web_operation_agent.modeling.observability import ObservedChat, RuntimeObservability
+
+        class _DummyChat:
+            model = "dummy-model"
+
+            def complete(self, messages, tools, run_id, **kwargs):
+                return {"content": "ok"}
+
+            def complete_cancellable(self, messages, tools, run_id, *, cancelled, **kwargs):
+                return {"content": "ok"}
+
+        with tempfile.TemporaryDirectory() as td:
+            obs = RuntimeObservability(service_name="contacts-test")
+            host = DeclarativeSessionHost(
+                DeclarativeHostConfig(state_dir=Path(td), port=0),
+                chat_factory=lambda _cfg, _dir, _guard: (_DummyChat(), None),
+                observability=obs,
+            )
+            try:
+                wrapped, _ = host._new_chat(Path(td), "actor-1")
+                self.assertIsInstance(wrapped, ObservedChat)
+            finally:
+                host.close()
+                obs.close()
+
 
 if __name__ == "__main__":
     unittest.main()

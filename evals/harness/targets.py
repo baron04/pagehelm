@@ -20,6 +20,7 @@ from pathlib import Path
 import queue
 import socket
 import subprocess
+import sys
 from typing import Callable, Iterable, Protocol, Sequence, TypeVar
 import urllib.request
 import uuid
@@ -173,6 +174,7 @@ class EphemeralComposeTarget:
     env_vars: dict[str, str] = field(default_factory=dict)
     cwd: Path | None = None
     health_path: str = "/woa-agent/readyz"
+    compose_timeout_s: float = 300.0
     reset_fn: Callable[["EphemeralComposeTarget", str, str | None], None] | None = None
     _project: str = field(default="", init=False)
     _bound_port: int = field(default=0, init=False)
@@ -218,6 +220,7 @@ class EphemeralComposeTarget:
                 cwd=self.cwd,
                 env=self._compose_env(),
                 check=True,
+                timeout=self.compose_timeout_s,
             )
         except BaseException:
             subprocess.run(
@@ -225,6 +228,7 @@ class EphemeralComposeTarget:
                 cwd=self.cwd,
                 env=self._compose_env(),
                 check=False,
+                timeout=self.compose_timeout_s,
             )
             raise
         self._started = True
@@ -238,6 +242,7 @@ class EphemeralComposeTarget:
                 cwd=self.cwd,
                 env=self._compose_env(),
                 check=False,
+                timeout=self.compose_timeout_s,
             )
         finally:
             self._started = False
@@ -325,8 +330,11 @@ class TargetPool:
             target = self._acquired.pop()
             try:
                 target.release()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"warning: failed to release target {target.target_id}: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                )
 
     def __exit__(self, *_exc) -> None:
         self.close()
