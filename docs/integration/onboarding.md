@@ -1,9 +1,9 @@
 ---
 title: Declarative Application Onboarding
-description: "Integrate PageHelm into a first-party web application on core ApplicationPorts, TurnTables SQL, CompiledWrites/WritePipeline, and the reference declarative onboarding modules under testapps/contacts/declarative/."
+description: "Integrate PageHelm into a first-party web application on core ApplicationPorts, TurnTables SQL, CompiledWrites/WritePipeline, and the built-in web_operation_agent.declarative SDK."
 ---
 
-Core (`src/web_operation_agent/`) provides application-neutral composition ports (`ApplicationPorts`, `bind_application`), per-turn in-memory SQLite (`TurnTables`, `src/web_operation_agent/execution/turn_tables.py`), and verified write pipelines (`WritePipeline`, `CompiledWrites`). The single-app declarative REST/HTML helpers live in `testapps/contacts/declarative/` (kept outside the core distribution wheel until proven against a second structurally different adapter) and serve as the reference pattern for integrating a new backend without hand-writing a dozen separate port classes.
+Core (`src/web_operation_agent/`) provides application-neutral composition ports (`ApplicationPorts`, `bind_application`), per-turn in-memory SQLite (`TurnTables`, `src/web_operation_agent/execution/turn_tables.py`), verified write pipelines (`WritePipeline`, `CompiledWrites`), and the declarative REST/HTML onboarding SDK (`web_operation_agent.declarative`, shipped directly in the core wheel) so you can integrate a new backend without hand-writing a dozen separate port classes.
 
 > Coding-agent onboarding workflow: load `.agents/skills/integrate-pagehelm/SKILL.md` (`$integrate-pagehelm`) to inspect your host application read-only, scaffold a `DeclarativeAppSpec` + `DeclarativeApplicationAdapter` + `DeclarativeSessionHost`, and run non-paid contract checks before enabling mutations.
 
@@ -21,10 +21,10 @@ A declarative PageHelm adapter needs only three application-side declarations (p
 
 | Input | SDK surface | What the host supplies | Reference |
 | --- | --- | --- | --- |
-| **1. Server Identity** | `IdentityResolver` / `HttpWhoamiIdentityPort` | Resolve trusted cookies/headers to `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)` (fail-closed empty `permissions` default; real `delegated_resolver` when passing `api_token`, or `same_origin_shared_session=True`) | `testapps/contacts/declarative/declarative_identity.py` |
-| **2. Data & Route Metadata** | `entities_from_openapi(...)` or `EntitySpec`, `PageSpec`, `FormSpec` | OpenAPI 3.x document or explicit entity/page/form descriptors, allowed route regexes, and `session_handoff_query_keys` | `testapps/contacts/declarative/openapi.py` |
-| **3. UI Preset & Session Host** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` | Mount `assistant.js`, pick `"element-plus"` or `"plain-html"` preset, and configure session/quota/mutation stores | `testapps/contacts/declarative/declarative_host.py` |
-| **4. Optional Verified Writes** | `TypedWriteSpec`, `convention_updates`, `StatusToggleSpec`, `SubmitSpec` | Opt-in mutations governed end-to-end by `WritePipeline` / `CompiledWrites`, single-consume approval cards, and same-actor readback (`SubmitSpec` covers table row actions only; page forms prefill-only) | `testapps/contacts/declarative/declarative_writes.py` |
+| **1. Server Identity** | `IdentityResolver` / `HttpWhoamiIdentityPort` | Resolve trusted cookies/headers to `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)` (fail-closed empty `permissions` default; real `delegated_resolver` when passing `api_token`, or `same_origin_shared_session=True`) | `src/web_operation_agent/declarative/declarative_identity.py` |
+| **2. Data & Route Metadata** | `entities_from_openapi(...)` or `EntitySpec`, `PageSpec`, `FormSpec` | OpenAPI 3.x document or explicit entity/page/form descriptors, allowed route regexes, and `session_handoff_query_keys` | `src/web_operation_agent/declarative/openapi.py` |
+| **3. UI Preset & Session Host** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` | Mount `assistant.js`, pick `"element-plus"` or `"plain-html"` preset, and configure session/quota/mutation stores | `src/web_operation_agent/declarative/declarative_host.py` |
+| **4. Optional Verified Writes** | `TypedWriteSpec`, `convention_updates`, `StatusToggleSpec`, `SubmitSpec` | Opt-in mutations governed end-to-end by `WritePipeline` / `CompiledWrites`, single-consume approval cards, and same-actor readback (`SubmitSpec` covers table row actions only; page forms prefill-only) | `src/web_operation_agent/declarative/declarative_writes.py` |
 
 ## 2. Frontend Mounting & UI Presets
 
@@ -48,19 +48,17 @@ On load, the Runtime requests `data-woa-bootstrap`. The host resolves the curren
 Derive entities directly from an OpenAPI 3.x schema with `entities_from_openapi(...)` (which strips secret fields matching `DEFAULT_SECRET_FIELD_PATTERN` automatically and pairs `GET`/`PUT` record endpoints) or define `EntitySpec`, `PageSpec`, and `FormSpec` directly, then compose the adapter and session host:
 
 ```python
-from testapps.contacts.declarative import (
+from web_operation_agent.declarative import (
     DeclarativeAppSpec,
     DeclarativeApplicationAdapter,
+    DeclarativeHostConfig,
     DeclarativeModelGoalPort,
+    DeclarativeSessionHost,
     FRONTEND_PRESETS,
     PageSpec,
     ResolvedActor,
     build_declarative_profile,
     entities_from_openapi,
-)
-from testapps.contacts.declarative.declarative_host import (
-    DeclarativeHostConfig,
-    DeclarativeSessionHost,
 )
 
 entities = entities_from_openapi(

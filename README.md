@@ -97,7 +97,7 @@ Integration happens on the server, and the core contains no application-specific
 
 | Part | What you provide | What it enables | Reference |
 | --- | --- | --- | --- |
-| **User identity** | Server-side lookup of the current user from a cookie or token | Queries and actions as that user; refused if the user can't be identified | [`declarative.py`](testapps/contacts/declarative/declarative.py) |
+| **User identity** | Server-side lookup of the current user from a cookie or token | Queries and actions as that user; refused if the user can't be identified | [`declarative.py`](src/web_operation_agent/declarative/declarative.py) |
 | **Data & pages** | An OpenAPI document, or declarations of entities, pages and forms | Queries under the user's permissions, shown as tables in the panel | [Declarative Onboarding](docs/integration/onboarding.md) |
 | **Front end** | Same-origin deployment, `assistant.js` on your pages, and a UI preset (Element Plus or plain HTML) | Assistant panel, page actions, session and usage records | [`testapps/contacts/adapter.py`](testapps/contacts/adapter.py) |
 | **Writes (optional)** | The write operations you allow: create, field updates, status toggles, row actions | Changes run once after confirmation and are checked | [Write Safety & Privacy](docs/security/verified-writes.md) |

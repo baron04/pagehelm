@@ -45,7 +45,7 @@ skills/<kebab-case-name>/
 2. **审批与并发锁**：由 `WritePipeline` 展示审批卡片、消费单次审批并进入单飞锁（见 [写入安全与隐私边界](../security/verified-writes.md)）。
 3. **`execute_mutation(proposal, approval, context, claimed=...)`**：调用外部写接口前先回调 `claimed()` 落盘意图；若标记 `claimed` 后发生超时或连接中断，抛出 `BusinessMutationIndeterminate` 且不重试；写接口返回后通过 `ResultPostconditionVerifier` 按同一操作员身份回读核验。
 
-参考实现见 `testapps/contacts/adapter.py`（`TypedWriteSpec`）、`testapps/contacts/declarative/declarative_writes.py`、`src/web_operation_agent/business/compiled_writes.py` 与 `src/web_operation_agent/business/write_pipeline.py`（提供 `change_detail`、`create_detail`、`preserved_detail`、`side_effect_detail`、`derived_detail`、`target_rule_detail`、`body_detail` 辅助构造函数）。
+参考实现见 `testapps/contacts/adapter.py`（`TypedWriteSpec`）、`src/web_operation_agent/declarative/declarative_writes.py`、`src/web_operation_agent/business/compiled_writes.py` 与 `src/web_operation_agent/business/write_pipeline.py`（提供 `change_detail`、`create_detail`、`preserved_detail`、`side_effect_detail`、`derived_detail`、`target_rule_detail`、`body_detail` 辅助构造函数）。
 
 ## 三、编译型扁平写入与约定更新（`CompiledWrites` / `ConventionWritePort`）
 

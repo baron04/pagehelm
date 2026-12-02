@@ -14,7 +14,7 @@ from testapps.contacts.adapter import (
     MinimalContactsAdapter, contacts_profile,
 )
 from testapps.contacts.app import DEMO_SESSION_COOKIE, DemoActor, MinimalContactsApplication
-from testapps.contacts.declarative.declarative_host import DeclarativeHostConfig, DeclarativeSessionHost, admit_armed_write
+from web_operation_agent.declarative import DeclarativeHostConfig, DeclarativeSessionHost, admit_armed_write
 from testapps.contacts.demo import DemoConfig, _chat
 from web_operation_agent.execution.product import AgentTurnConfig
 from web_operation_agent.modeling.client import KeyedLimitedChat

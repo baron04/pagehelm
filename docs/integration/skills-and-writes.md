@@ -45,7 +45,7 @@ Typed write tools separate proposal construction from irreversible execution:
 2. **Approval and single-flight gate:** Handled by `WritePipeline` (see [Write Safety & Privacy](../security/verified-writes.md)).
 3. **`execute_mutation(proposal, approval, context, claimed=...)`:** Invokes `claimed()` to record journal intent immediately before the external write call; raises `BusinessMutationIndeterminate` without retrying if a timeout or disconnect occurs after `claimed`; verifies postconditions via `ResultPostconditionVerifier` under the same actor.
 
-Reference implementations live in `testapps/contacts/adapter.py` (`TypedWriteSpec`), `testapps/contacts/declarative/declarative_writes.py`, `src/web_operation_agent/business/compiled_writes.py`, and `src/web_operation_agent/business/write_pipeline.py` (which provides `change_detail`, `create_detail`, `preserved_detail`, `side_effect_detail`, `derived_detail`, `target_rule_detail`, and `body_detail`).
+Reference implementations live in `testapps/contacts/adapter.py` (`TypedWriteSpec`), `src/web_operation_agent/declarative/declarative_writes.py`, `src/web_operation_agent/business/compiled_writes.py`, and `src/web_operation_agent/business/write_pipeline.py` (which provides `change_detail`, `create_detail`, `preserved_detail`, `side_effect_detail`, `derived_detail`, `target_rule_detail`, and `body_detail`).
 
 ## 3. Compiled Flat Writes & Convention Updates (`CompiledWrites` / `ConventionWritePort`)
 

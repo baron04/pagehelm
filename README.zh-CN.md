@@ -97,7 +97,7 @@ cp .env.example .env
 
 | 接入内容 | 需要提供 | 获得的能力 | 参考 |
 | --- | --- | --- | --- |
-| **用户身份** | 在服务端根据 Cookie 或 Token 识别当前用户 | 以该用户的身份查询和操作，无法识别时拒绝 | [`declarative.py`](testapps/contacts/declarative/declarative.py) |
+| **用户身份** | 在服务端根据 Cookie 或 Token 识别当前用户 | 以该用户的身份查询和操作，无法识别时拒绝 | [`declarative.py`](src/web_operation_agent/declarative/declarative.py) |
 | **数据与页面** | OpenAPI 文档，或实体、页面、表单的声明 | 按账号权限查询数据，在面板中以表格展示 | [应用声明式接入指南](docs/zh-cn/integration/onboarding.md) |
 | **前端** | 与业务系统同源部署，页面引入 `assistant.js`，选择组件库预设（Element Plus 或普通 HTML） | 助手面板、页面操作、会话与用量记录 | [`testapps/contacts/adapter.py`](testapps/contacts/adapter.py) |
 | **写入（可选）** | 声明允许的写操作：新建、字段更新、状态切换、列表行操作 | 用户确认后执行一次并核对 | [写入安全与隐私边界](docs/zh-cn/security/verified-writes.md) |

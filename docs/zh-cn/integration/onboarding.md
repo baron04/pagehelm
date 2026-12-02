@@ -1,9 +1,9 @@
 ---
 title: 应用声明式接入指南
-description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、CompiledWrites/WritePipeline 与参考接入模块（testapps/contacts/declarative/）将 PageHelm 接入第一方 Web 应用。
+description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、CompiledWrites/WritePipeline 与内置 web_operation_agent.declarative SDK 将 PageHelm 接入第一方 Web 应用。
 ---
 
-核心包 `src/web_operation_agent/` 提供应用无关的组合端口（`ApplicationPorts`、`bind_application`）、内置每轮内存 SQLite 引擎 `TurnTables`（`src/web_operation_agent/execution/turn_tables.py`）与核验写入管道（`WritePipeline`、`CompiledWrites`）。面向 REST/HTML 应用的单端声明式适配层参考实现位于 `testapps/contacts/declarative/`（遵循核心双应用边界规则，暂不并入核心发布包），宿主可对照该模式以少量声明与回调完成接入，而无需手写十余个重复 CRUD Port 类。
+核心包 `src/web_operation_agent/` 提供应用无关的组合端口（`ApplicationPorts`、`bind_application`）、内置每轮内存 SQLite 引擎 `TurnTables`（`src/web_operation_agent/execution/turn_tables.py`）、核验写入管道（`WritePipeline`、`CompiledWrites`）以及内置声明式 REST/HTML 接入 SDK（`web_operation_agent.declarative`，直接随核心 wheel 发布），宿主只需少量声明与回调即可完成接入，无需手写十余个重复 CRUD Port 类。
 
 > 编程助手接入指引：可加载 `.agents/skills/integrate-pagehelm/SKILL.md`（`$integrate-pagehelm`），按“只读勘察 → 组装 `DeclarativeAppSpec` 与 `DeclarativeSessionHost` → 运行免付费契约回归 → 按需挂载 `WritePipeline` 写入”的顺序完成接入，并守住身份与写入安全红线。
 
@@ -21,10 +21,10 @@ description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、Compiled
 
 | 接入要素 | SDK 核心接口 | 宿主提供内容 | 仓内源码参考 |
 | --- | --- | --- | --- |
-| **1. 服务端同源身份反查** | `IdentityResolver` / `HttpWhoamiIdentityPort` | 将可信登录态（Cookie / Bearer 头）解析为 `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)`（`permissions` 默认为空集 `frozenset()` 默认拒绝；传 `api_token` 时必须配 `delegated_resolver`，或显式启用 `same_origin_shared_session=True`） | `testapps/contacts/declarative/declarative_identity.py` |
-| **2. OpenAPI 或声明式清单** | `entities_from_openapi(...)` 或 `EntitySpec` / `PageSpec` / `FormSpec` | OpenAPI 3.x 文档或实体/页面/表单清单、允许的路由正则及 `session_handoff_query_keys` 脱敏参数 | `testapps/contacts/declarative/openapi.py` |
-| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，托管会话与限流/账本库 | `testapps/contacts/declarative/declarative_host.py` |
-| **4. 可选 `WritePipeline` 写入** | `TypedWriteSpec`、`convention_updates`、`StatusToggleSpec`、`SubmitSpec` | 按需挂载受单次可见审批、派发前复读与同账号回读保护的写入能力（`SubmitSpec` 仅用于列表行内动作，页面表单一律只做预填交接） | `testapps/contacts/declarative/declarative_writes.py` |
+| **1. 服务端同源身份反查** | `IdentityResolver` / `HttpWhoamiIdentityPort` | 将可信登录态（Cookie / Bearer 头）解析为 `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)`（`permissions` 默认为空集 `frozenset()` 默认拒绝；传 `api_token` 时必须配 `delegated_resolver`，或显式启用 `same_origin_shared_session=True`） | `src/web_operation_agent/declarative/declarative_identity.py` |
+| **2. OpenAPI 或声明式清单** | `entities_from_openapi(...)` 或 `EntitySpec` / `PageSpec` / `FormSpec` | OpenAPI 3.x 文档或实体/页面/表单清单、允许的路由正则及 `session_handoff_query_keys` 脱敏参数 | `src/web_operation_agent/declarative/openapi.py` |
+| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，托管会话与限流/账本库 | `src/web_operation_agent/declarative/declarative_host.py` |
+| **4. 可选 `WritePipeline` 写入** | `TypedWriteSpec`、`convention_updates`、`StatusToggleSpec`、`SubmitSpec` | 按需挂载受单次可见审批、派发前复读与同账号回读保护的写入能力（`SubmitSpec` 仅用于列表行内动作，页面表单一律只做预填交接） | `src/web_operation_agent/declarative/declarative_writes.py` |
 
 ## 二、前端挂载与 UI 组件库 Preset
 
@@ -48,19 +48,17 @@ description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、Compiled
 既可通过 `entities_from_openapi(...)` 从 OpenAPI 3.x 文档自动生成实体清单（自动排除匹配 `DEFAULT_SECRET_FIELD_PATTERN` 的敏感字段并配对 `GET`/`PUT` 详情端点），也可以直接组合 `EntitySpec`、`PageSpec` 与 `FormSpec`：
 
 ```python
-from testapps.contacts.declarative import (
+from web_operation_agent.declarative import (
     DeclarativeAppSpec,
     DeclarativeApplicationAdapter,
+    DeclarativeHostConfig,
     DeclarativeModelGoalPort,
+    DeclarativeSessionHost,
     FRONTEND_PRESETS,
     PageSpec,
     ResolvedActor,
     build_declarative_profile,
     entities_from_openapi,
-)
-from testapps.contacts.declarative.declarative_host import (
-    DeclarativeHostConfig,
-    DeclarativeSessionHost,
 )
 
 entities = entities_from_openapi(

@@ -22,7 +22,7 @@ from web_operation_agent.business.errors import (
 )
 from web_operation_agent.business.mutation import MemoryMutationJournal
 from web_operation_agent.composition import bind_application
-from testapps.contacts.declarative import (
+from web_operation_agent.declarative import (
     DeclarativeAppSpec,
     DeclarativeApplicationAdapter,
     DeclarativeIdentityPort,
@@ -35,8 +35,8 @@ from testapps.contacts.declarative import (
     build_declarative_profile,
     entities_from_openapi,
 )
-from testapps.contacts.declarative.declarative_client import DeclarativeRestClient
-from testapps.contacts.declarative.declarative_writes import DeclarativeSubmitPort, DeclarativeTypedWriteHandler
+from web_operation_agent.declarative.declarative_client import DeclarativeRestClient
+from web_operation_agent.declarative.declarative_writes import DeclarativeSubmitPort, DeclarativeTypedWriteHandler
 from web_operation_agent.execution.events import TurnEvents
 from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
 from web_operation_agent.execution.model_loop_contracts import LoopToolResult

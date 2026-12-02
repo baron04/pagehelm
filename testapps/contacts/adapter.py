@@ -13,15 +13,15 @@ from web_operation_agent.business.errors import (
 )
 from web_operation_agent.business.forms import FormChoice
 from web_operation_agent.business.runtime import BusinessToolResult, business_text_key, normalize_business_text
-from .declarative import (
+from web_operation_agent.declarative import (
     DeclarativeAppSpec, DeclarativeApplicationAdapter, DeclarativeGoalPort,
     DeclarativeModelGoalPort, DeclarativeProcedure, FRONTEND_PRESETS, FieldSpec,
     FormSpec, HttpWhoamiIdentityPort, PageSpec, QueryFormSpec, ResolvedActor,
     StatusToggleSpec, SubmitSpec, TypedWriteSpec, build_declarative_profile, entities_from_openapi,
 )
-from .declarative.declarative import DeclarativeEntityReadPort, DeclarativeReadExecutor, DeclarativeRestClient
-from .declarative.declarative_forms import DeclarativeDraftSteps, DeclarativeFormPort, DeclarativeMutationPrefill, DeclarativeReadActions
-from .declarative.declarative_writes import DeclarativeSubmitPort, DeclarativeTypedWriteHandler
+from web_operation_agent.declarative.declarative import DeclarativeEntityReadPort, DeclarativeReadExecutor, DeclarativeRestClient
+from web_operation_agent.declarative.declarative_forms import DeclarativeDraftSteps, DeclarativeFormPort, DeclarativeMutationPrefill, DeclarativeReadActions
+from web_operation_agent.declarative.declarative_writes import DeclarativeSubmitPort, DeclarativeTypedWriteHandler
 from web_operation_agent.execution.submit_contract import SubmitConventions
 
 APPLICATION_ID = "minimal.contacts"
