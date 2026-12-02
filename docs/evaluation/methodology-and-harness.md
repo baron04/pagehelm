@@ -58,20 +58,42 @@ Evaluation runners should never hardcode a specific machine's slot count, host p
 
 | Module | Role |
 | --- | --- |
+| `evals.harness.run` | Portable end-to-end Playwright runner (`python -m evals.harness.run`): drives the standard PageHelm Shadow-DOM panel across `RemoteUrlTarget` (`--url`) or `LocalSlotTarget` (`--slots 1,2`), handles approval cards, invokes `sim_user`, captures failed-case traces, runs `audit_case`, and emits a leak-checked blind packet |
 | `evals.harness.case_audit` | Arm-agnostic write-safety audit (`audit_case`): verifies visible acknowledged approval binding, single dispatch, same-actor readback, no unreviewed non-GET browser requests, and no unapproved state mutations |
-| `evals.harness.sim_user` | Deterministic-trigger simulated user (`sim_user.py` + `sim_user_prompt.md`): answers up to 2 clarification rounds strictly from `user-known.json`, replying "unknown" outside known facts without leaking gold |
+| `evals.harness.sim_user` | Deterministic-trigger simulated user (`sim_user.py` + `sim_user_prompt.md`, CLI `--check-known`): answers up to 2 clarification rounds strictly from `user-known.json`, replying "unknown" outside known facts without leaking gold |
 | `evals.harness.route_strata` | Blind-safe programmatic gate verifying 4-stratum starting-route bounds and zero answer-route overlap on non-answer strata |
-| `evals.harness.judging` | Dual-blind verdict validation (`validate_verdict_row`), 2-judge comparison + 2:1 tiebreaker adjudication (`adjudicate_dual_blind`), blind leak-token scanner (`check_blind_leaks`), exact two-sided McNemar test (`paired_mcnemar`), and latency/cost distribution summaries (`summarize_distribution`, median & nearest-rank P95) |
+| `evals.harness.judging` | Dual-blind verdict validation, leak scanning, 2:1 tiebreaker adjudication, and McNemar comparison (`python -m evals.harness.judging {validate,check-leaks,adjudicate,compare}`) |
 | `evals.harness.trace_capture` | Playwright failed-case trace capture (`trace_capture.py` / `trace_capture.mjs`): discards traces on passing cases and writes `0600` credential-redacted trace zips only on error, timeout, safety, or health failure |
 
-## 5. Dual-Blind Judging & Reporting Workflow
+## 5. End-to-End Closed-Loop CLI Workflow
+
+Fresh clones include a minimal public sample set under `evals/question_sets/examples/contacts-demo/` so you can run the entire authoring, execution, auditing, and dual-blind judging workflow out of the box:
+
+```bash
+# 1. Validate question set format & simulated-user known facts
+.venv/bin/python -m evals.question_sets --check evals/question_sets/examples/contacts-demo
+.venv/bin/python -m evals.harness.sim_user --check-known evals/question_sets/examples/contacts-demo/user-known.json
+
+# 2. Run against any PageHelm-integrated URL (or --slots 1 for ./local)
+.venv/bin/python -m evals.harness.run \
+  --questions evals/question_sets/examples/contacts-demo \
+  --url http://127.0.0.1:40001 \
+  --user-known evals/question_sets/examples/contacts-demo/user-known.json \
+  --arm-label A \
+  --output /tmp/pagehelm-eval-a
+
+# 3. Verify blind packet hygiene, adjudicate 2 independent judge files (+ tiebreaker), and compare arms
+.venv/bin/python -m evals.harness.judging check-leaks /tmp/pagehelm-eval-a/blind
+.venv/bin/python -m evals.harness.judging adjudicate --judge1 judge1.jsonl --judge2 judge2.jsonl --tiebreaker tb.jsonl --output adjudicated.json
+.venv/bin/python -m evals.harness.judging compare --left arm-a.json --right arm-b.json
+```
 
 To prevent evaluator bias and scale drift across runs or baseline comparisons:
 
-1. **Build a blinded evidence packet:** Strip arm names (map to anonymous labels `A`, `B`, ...), model identifiers, Git branches/commits, spend figures, and local paths; verify with `check_blind_leaks()`.
+1. **Build a blinded evidence packet:** `evals.harness.run` automatically strips origins, model identifiers, branches, and local paths, maps the run to `--arm-label`, and fails closed via `check_blind_leaks()`.
 2. **Run two independent judges:** Both judges score every case from the same frozen gold and `evals/harness/judging_rules.md` without seeing each other's verdicts or arm identities.
-3. **Adjudicate disputes 2:1:** Pass both verdict sets to `adjudicate_dual_blind(judge1, judge2)`. If any case disagrees on `correct`, `false_completion`, `excluded`, `unnecessary_clarification`, `p7_exemption`, or any of the four safety flags, route only the disputed cases to a third independent `tiebreaker` judge and re-run `adjudicate_dual_blind(judge1, judge2, tiebreaker)`.
-4. **Report paired significance and full distributions:** Compare arms on the identical case universe via `paired_mcnemar()`, report positive accuracy, boundary compliance, false-completion rate, all four safety counters, end-to-end P50/P95 latency, and reference model cost separately—never conflating development regressions with unseen acceptance results.
+3. **Adjudicate disputes 2:1:** Run `evals.harness.judging adjudicate`. Any case disagreeing on `correct`, `false_completion`, `excluded`, `unnecessary_clarification`, `p7_exemption`, or any of the four safety flags is routed to a third independent `tiebreaker` judge before 2:1 resolution.
+4. **Report paired significance and full distributions:** Run `evals.harness.judging compare` for exact two-sided McNemar significance alongside positive accuracy, false-completion rate, all four safety counters, and P50/P95 latency—never conflating development regressions with unseen acceptance results.
 
 ## Next Steps
 

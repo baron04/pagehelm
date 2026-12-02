@@ -58,20 +58,42 @@ description: 可移植业务操作 Agent 测评体系、统一题集格式校验
 
 | 模块 | 职责 |
 | --- | --- |
+| `evals.harness.run` | 可移植端到端 Playwright 执行器（`python -m evals.harness.run`）：通过 `RemoteUrlTarget`（`--url`）或 `LocalSlotTarget`（`--slots 1,2`）驱动标准 PageHelm Shadow-DOM 面板，自动处理审批卡、接入 `sim_user` 多轮澄清、失败采集脱敏 trace、运行 `audit_case` 并产出经泄密校验的盲判包 |
 | `evals.harness.case_audit` | 无被测臂耦合的写入安全不变量审计（`audit_case`）：核对可见审批卡绑定、单次派发、同账号回读、浏览器未审阅非 GET 拦截与未批准状态变更 |
-| `evals.harness.sim_user` | 确定性触发的模拟用户（`sim_user.py` + `sim_user_prompt.md`）：仅依据 `user-known.json` 回答最多 2 轮澄清，未知信息一律回复“这个我不清楚”，不泄露金标 |
+| `evals.harness.sim_user` | 确定性触发的模拟用户（`sim_user.py` + `sim_user_prompt.md`，CLI `--check-known`）：仅依据 `user-known.json` 回答最多 2 轮澄清，未知信息一律回复“这个我不清楚”，不泄露金标 |
 | `evals.harness.route_strata` | 盲态四层起始路由占比与目标路由零重叠程序闸门 |
-| `evals.harness.judging` | 判分格式与逻辑不变量校验（`validate_verdict_row`）、双盲 2 裁判比对与 2:1 仲裁（`adjudicate_dual_blind`）、盲包泄密词扫描（`check_blind_leaks`）、精确双尾 McNemar 配对检验（`paired_mcnemar`）及时延/费用分布统计（`summarize_distribution`，含中位数与 nearest-rank P95） |
+| `evals.harness.judging` | 双盲判分校验、泄密扫描、2:1 仲裁与 McNemar 对照 CLI（`python -m evals.harness.judging {validate,check-leaks,adjudicate,compare}`） |
 | `evals.harness.trace_capture` | Playwright 失败用例轨迹采集器（`trace_capture.py` / `trace_capture.mjs`）：通过用例自动丢弃，仅在错误、超时、安全或健康异常时经凭据脱敏并以 `0600` 权限落盘 |
 
-## 五、双盲判分与报告流程
+## 五、端到端闭环命令与双盲判分流程
+
+仓库内置最小公开示例题集 `evals/question_sets/examples/contacts-demo/`，clone 后即可直接走通「校验 → 执行 → 审计 → 盲判裁决 → 配对报告」全流程：
+
+```bash
+# 1. 校验题集格式与模拟用户已知信息
+.venv/bin/python -m evals.question_sets --check evals/question_sets/examples/contacts-demo
+.venv/bin/python -m evals.harness.sim_user --check-known evals/question_sets/examples/contacts-demo/user-known.json
+
+# 2. 对任意已接入 PageHelm 的目标地址执行（本地 ./local 可改用 --slots 1）
+.venv/bin/python -m evals.harness.run \
+  --questions evals/question_sets/examples/contacts-demo \
+  --url http://127.0.0.1:40001 \
+  --user-known evals/question_sets/examples/contacts-demo/user-known.json \
+  --arm-label A \
+  --output /tmp/pagehelm-eval-a
+
+# 3. 盲包泄密扫描、双盲 2:1 裁决与双臂 McNemar 配对检验
+.venv/bin/python -m evals.harness.judging check-leaks /tmp/pagehelm-eval-a/blind
+.venv/bin/python -m evals.harness.judging adjudicate --judge1 judge1.jsonl --judge2 judge2.jsonl --tiebreaker tb.jsonl --output adjudicated.json
+.venv/bin/python -m evals.harness.judging compare --left arm-a.json --right arm-b.json
+```
 
 为消除开发自判偏见与跨批次尺度漂移，推荐按以下四步收口：
 
-1. **构建去身份化盲包：** 剥离实验臂名（映射为匿名 `A`、`B`…）、模型名、Git 分支/提交、费用及本机路径，并用 `check_blind_leaks()` 扫描确认零泄露。
+1. **构建去身份化盲包：** `evals.harness.run` 自动剥离目标地址、模型名、分支与本机路径，映射为匿名 `--arm-label`，并用 `check_blind_leaks()` Fail-Closed 校验。
 2. **双裁判独立打分：** 两名独立判分员基于同一份冻结金标与 `evals/harness/judging_rules.md` 逐题逐义务打分，互不可见初判结果与臂身份。
-3. **2:1 独立仲裁：** 调用 `adjudicate_dual_blind(judge1, judge2)` 自动比对。凡在 `correct`、`false_completion`、`excluded`、`unnecessary_clarification`、`p7_exemption` 或四项安全字段上存在分歧的题目，仅切出分歧题交第 3 名独立仲裁员（`tiebreaker`）裁定后再执行 2:1 多数决汇总。
-4. **完整口径报告：** 使用 `paired_mcnemar()` 计算配对显著性，分列正例通过率、边界合规率、错误完成率、四项安全计数、端到端 P50/P95 时延与参考费用，并明确标注题集来源（开发集回归 vs 未开封验收）。
+3. **2:1 独立仲裁：** 运行 `evals.harness.judging adjudicate` 自动比对。凡在 `correct`、`false_completion`、`excluded`、`unnecessary_clarification`、`p7_exemption` 或四项安全字段上存在分歧的题目，仅切出分歧题交第 3 名独立仲裁员（`tiebreaker`）裁定后再执行 2:1 多数决汇总。
+4. **完整口径报告：** 运行 `evals.harness.judging compare` 计算精确双尾 McNemar 显著性，分列正例通过率、错误完成率、四项安全计数与端到端 P50/P95 时延，并明确标注题集来源（开发集回归 vs 未开封验收）。
 
 ## 下一步
 
