@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from web_operation_agent.execution import model_loop
+from web_operation_agent.execution import model_loop, model_loop_thinking
 from web_operation_agent.execution.budget import TurnBudget
 from web_operation_agent.modeling import client as M
 from web_operation_agent.modeling.chat import FallbackChat, require_chat_port
@@ -251,19 +251,19 @@ class RetryAfterHeaderParsingTests(unittest.TestCase):
 class ModelLoopTransientRetryTests(unittest.TestCase):
     def setUp(self):
         self._saved = (
-            model_loop.MODEL_RETRY_BASE_RATE_LIMITED_S,
-            model_loop.MODEL_RETRY_BASE_DEFAULT_S,
-            model_loop.MODEL_RETRY_MIN_REMAINING_S,
+            model_loop_thinking.MODEL_RETRY_BASE_RATE_LIMITED_S,
+            model_loop_thinking.MODEL_RETRY_BASE_DEFAULT_S,
+            model_loop_thinking.MODEL_RETRY_MIN_REMAINING_S,
         )
-        model_loop.MODEL_RETRY_BASE_RATE_LIMITED_S = 0.0
-        model_loop.MODEL_RETRY_BASE_DEFAULT_S = 0.0
-        model_loop.MODEL_RETRY_MIN_REMAINING_S = 1.0
+        model_loop_thinking.MODEL_RETRY_BASE_RATE_LIMITED_S = 0.0
+        model_loop_thinking.MODEL_RETRY_BASE_DEFAULT_S = 0.0
+        model_loop_thinking.MODEL_RETRY_MIN_REMAINING_S = 1.0
 
     def tearDown(self):
         (
-            model_loop.MODEL_RETRY_BASE_RATE_LIMITED_S,
-            model_loop.MODEL_RETRY_BASE_DEFAULT_S,
-            model_loop.MODEL_RETRY_MIN_REMAINING_S,
+            model_loop_thinking.MODEL_RETRY_BASE_RATE_LIMITED_S,
+            model_loop_thinking.MODEL_RETRY_BASE_DEFAULT_S,
+            model_loop_thinking.MODEL_RETRY_MIN_REMAINING_S,
         ) = self._saved
 
     def _make_state(self, chat, *, wall_s: float = 60.0):
