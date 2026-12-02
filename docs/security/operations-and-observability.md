@@ -11,8 +11,8 @@ PageHelm does not prescribe a vendor-specific deployment tool or SSH push script
 
 - **Standard artifact:** Build the frontend runtime bundle and immutable Python wheel (`scripts/build_panel.py --install`, `scripts/build_runtime.py --skip-build`, `bash scripts/check_wheels.sh`). The wheel bundles `assistant.js` and `trace_replay.html` directly inside `web_operation_agent.web_runtime`.
 - **Same-origin reverse proxy:** Mount `/woa-agent/*` and `/woa-agent-boot/bootstrap` under the host application's own origin so the browser session stays same-origin and never forwards raw credentials across domains.
-- **Persistent state volume:** Mount a single-writer local volume for the SQLite WAL state directory (sessions, mutation journal, spend ledger, audit log). With SQLite WAL, run a single active writer per state volume (e.g., `replicas: 1` with `Recreate` rollout strategy in Kubernetes).
-- **Write & rollout switches:** Form prefill and adapter-reviewed writes (requiring visible single-use confirmation cards and same-actor readback) are enabled by default; control rollout safely via environment variables (`WOA_READ_ONLY=true`, `WOA_WRITE_ACTORS`, `WOA_WRITE_LIMIT_PER_HOUR`, `WOA_DAILY_ALLOWANCE_CNY`) injected from your secret manager. Keep user-facing source lookup disabled in production.
+- **Persistent state volume & optional ASGI / storage SPIs:** Mount a single-writer local volume for the SQLite WAL state directory (sessions, mutation journal, spend ledger, write rate-limit ledger, audit log) and run a single active writer per SQLite volume (e.g., `replicas: 1` with `Recreate` in Kubernetes). For high-concurrency SSE deployments, mount the zero-dependency pure ASGI 3.0 gateway (`web_operation_agent.transport.asgi_gateway.create_asgi_app`) under Uvicorn/Hypercorn, and extend via the runtime-checkable SPIs in `web_operation_agent.state.ports` (`SessionStorePort`, `MutationJournalPort`, `SpendCapPort`, `SessionEventBus`, `InProcessEventBus`, and pluggable `RedisWriteRateLimit` / `RedisEventBus`).
+- **Write switches & provider resilience:** Form prefill and adapter-reviewed writes (requiring visible single-use confirmation cards and same-actor readback) are enabled by default; control rollout safely via environment variables (`WOA_READ_ONLY=true`, `WOA_WRITE_ACTORS`, `WOA_WRITE_LIMIT_PER_HOUR`, `WOA_DAILY_ALLOWANCE_CNY`) injected from your secret manager, keeping user-facing source lookup disabled in production. Upstream model calls are protected by `ProviderRuntimeGuard` (concurrency semaphore, optional 60s sliding-window RPM limit, and a 3-state `Closed -> Open -> Half-Open` single-probe circuit breaker), optional `FallbackChat` failover, and audited jittered exponential backoff retries inside the turn loop for safe transient errors (honoring `Retry-After` and never retrying unknown post-dispatch timeouts).
 
 ## 2. Graceful Shutdown and Health Probes (`/healthz` & `/readyz`)
 
@@ -66,13 +66,13 @@ Use `web_operation_agent.business.operations` (`src/web_operation_agent/business
 
 ## 6. Content-Free Telemetry and Turn Diagnostics
 
-### OTLP Telemetry (`RuntimeObservability`)
+### Prometheus `/metrics`, W3C `traceparent`, and OTLP Telemetry (`RuntimeObservability`)
 
-`src/web_operation_agent/modeling/observability.py` exports structured metrics and spans via a background daemon thread (`woa-otel-export`, bounded queue size `256`) without user prompts, cookies, or business table payloads:
+`src/web_operation_agent/modeling/observability.py` provides content-free Prometheus metrics, W3C Trace Context propagation, and asynchronous OTLP/HTTP export (`woa-otel-export` daemon thread, default bounded queue size `1024`) without user prompts, cookies, or business table payloads:
 
-- Deterministic SHA-256 trace/span IDs per `run_id` with stage timings.
-- Built-in counters: `turns`, `failed_turns`, `provider_failures`, `provider_deadlines` (including consecutive failure/deadline counts), `indeterminate_writes`, `stale_runs_reaped`, `maintenance_failures`, `exports_failed`, and `alerts_failed`.
-- Configurable `otlp_endpoint`, `alert_webhook`, and `cost_alert_cny` (positive float up to `1_000_000`).
+- **Prometheus endpoint (`GET /metrics`):** Exposes standard `0.0.4` text metrics including whitelisted `woa_turns_total{status=...}`, `woa_turn_duration_seconds` histograms, `woa_provider_retries_total`, `woa_indeterminate_writes_total`, `woa_exports_dropped_total`, active sessions, and circuit breaker state.
+- **W3C `traceparent` propagation:** Both gateways parse or mint a valid W3C `traceparent` header, echo it in responses, link inbound trace/parent span IDs into OTLP spans, and forward `traceparent` on outbound `ChatModel` requests.
+- **Built-in counters & alerts:** Tracks `turns`, `failed_turns`, `provider_failures`, `provider_deadlines`, `provider_retries`, `indeterminate_writes`, `stale_runs_reaped`, `maintenance_failures`, `exports_failed`, `exports_dropped`, and `alerts_failed`; supports `otlp_endpoint`, `alert_webhook`, and `cost_alert_cny` (positive float up to `1_000_000`).
 
 ### Single-Turn Diagnostics (`TurnTrace` & `trace_replay.html`)
 

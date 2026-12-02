@@ -28,7 +28,7 @@ This reference covers PageHelm configuration rules, the HTTP/SSE transport proto
 | `WOA_MONTHLY_TOTAL_CAP_CNY` | Finite float `> 0` and `<= 1,000,000` | Process-wide monthly atomic reserve cap (unset = disabled) |
 | `WOA_MAX_SESSIONS` | Integer `1..100,000` | Default `300` active sessions per host |
 | `WOA_TURN_TIMEOUT_S` | Integer `1..3,600` | Wall-clock turn budget in seconds (default `120`, excluding approval wait) |
-| `WOA_WRITE_LIMIT_PER_HOUR` | Integer `1..10,000` | Per-actor ceiling on approved business writes (API writes and native submits) over a rolling hour, shared across that actor's sessions; checked before the approval card (unset = unlimited) |
+| `WOA_WRITE_LIMIT_PER_HOUR` | Integer `1..10,000` | Per-actor ceiling on approved business writes (API writes and native submits) over a rolling hour, shared across that actor's sessions and checked before the approval card; supports `SQLiteWriteRateLimit` (WAL-persisted across restarts) and pluggable `RedisWriteRateLimit` (unset = unlimited) |
 | `WOA_WRITE_ACTORS` | Comma-separated `tenant` or `tenant:actor` entries (up to 1,000), as the adapter's identity port reports them | Rolls business writes out to the listed tenants or people only; everyone else keeps reads and is told writes are not enabled for their account, before any approval card (unset = everyone) |
 
 ### `AGENT_PROVIDER` Defaults
@@ -57,6 +57,7 @@ After exchanging a host session at `/bootstrap`, browser traffic goes through th
 | Endpoint | Method | Auth & headers | Purpose |
 | --- | --- | --- | --- |
 | `/healthz`, `/readyz` | `GET` | None | Liveness and drain-aware readiness (`503` while draining) |
+| `/metrics` | `GET` | None | Content-free Prometheus 0.0.4 text exposition metrics (turn status, retries, latency histogram, indeterminate writes, sessions, breaker state) |
 | `/v1/runtime/assistant.js` | `GET` | Same-origin static asset | Embedded IIFE bundle with `ETag`, `304`, and `.gz` (`404 runtime_unavailable` if unbuilt) |
 | `/v1/sessions/<id>/hello` | `POST` | `Authorization: Bearer`, `Origin` | Validates `ClientHello` origin and principal digest; issues unique active `lease_id` |
 | `/v1/sessions/<id>/observations` | `POST` | Bearer, `Origin`, `X-WOA-Lease` | Uploads redacted `ObservationEnvelope` and `PageObservation` |
@@ -68,7 +69,7 @@ After exchanging a host session at `/bootstrap`, browser traffic goes through th
 | `/v1/sessions/<id>/conversation` | `POST` | Bearer, `Origin`, `X-WOA-Lease` | Accepts `{"action": "new"}` to clear conversation memory without deleting ledgers |
 | `/v1/sessions/<id>/events`, `timeline` | `GET` | Bearer, `Origin`, `X-WOA-Lease` | Unidirectional SSE stream (`Last-Event-ID`) and v2 timeline projection |
 
-All `POST` requests require `Content-Type: application/json`, a valid `Content-Length` (`<= 1 MiB`), and typed validation (`SCHEMA_VERSIONS = 1`). Payloads containing unredacted handoff parameters or credentials fail with HTTP `400` (`code: "privacy_boundary"`).
+All `POST` requests require `Content-Type: application/json`, a valid `Content-Length` (`<= 1 MiB`), and typed validation (`SCHEMA_VERSIONS = 1`). Payloads containing unredacted handoff parameters or credentials fail with HTTP `400` (`code: "privacy_boundary"`). Every endpoint (served by either the default `EmbeddedGateway` or the pure ASGI 3.0 `create_asgi_app`) accepts and echoes standard W3C `traceparent` headers for cross-service trace correlation.
 
 ## 3. Wire Protocol JSON Examples
 

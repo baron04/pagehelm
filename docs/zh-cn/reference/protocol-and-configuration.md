@@ -28,7 +28,7 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 | `WOA_MONTHLY_TOTAL_CAP_CNY` | 有限正数 `> 0` 且 `<= 1,000,000` | 全进程每月原子预留上限（未设不启用） |
 | `WOA_MAX_SESSIONS` | 整数 `1..100,000` | 单宿主默认 `300` 个活跃会话 |
 | `WOA_TURN_TIMEOUT_S` | 整数 `1..3,600` | 单回合执行墙钟上限（默认 `120` 秒，不含人工等待审批时间） |
-| `WOA_WRITE_LIMIT_PER_HOUR` | 整数 `1..10,000` | 单用户在滚动一小时内可执行的已批准业务写入（接口写入与原生表单提交合计）上限，跨该用户的所有会话共享；在展示审批卡之前检查（不设则不限） |
+| `WOA_WRITE_LIMIT_PER_HOUR` | 整数 `1..10,000` | 单用户在滚动一小时内可执行的已批准业务写入（接口写入与原生表单提交合计）上限，跨该用户的所有会话共享，在展示审批卡之前检查；支持 `SQLiteWriteRateLimit`（WAL 持久化，重启不丢失）与可插拔 `RedisWriteRateLimit`（不设则不限） |
 | `WOA_WRITE_ACTORS` | 逗号分隔的 `tenant` 或 `tenant:actor` 条目（最多 1,000 条），取值与适配器身份端口报告的标识一致 | 只向列出的租户或用户开放业务写入（灰度放行）；其他用户照常查询，需要写入时在展示审批卡之前被告知该账号未开放写入（不设则全部开放） |
 
 ### `AGENT_PROVIDER` 默认展开表
@@ -57,6 +57,7 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 | 端点 | 方法 | 鉴权与请求头 | 用途 |
 | --- | --- | --- | --- |
 | `/healthz`、`/readyz` | `GET` | 免鉴权 | 存活探针与排空感知就绪探针（排空期间 `/readyz` 返回 `503`） |
+| `/metrics` | `GET` | 免鉴权 | 零正文 Prometheus 0.0.4 文本格式运行指标（终态、重试、延迟直方图、未决写、活跃会话与熔断状态） |
 | `/v1/runtime/assistant.js` | `GET` | 同源静态资源 | 支持 `ETag`、`304` 与 `.gz` 压缩的前端 IIFE 包（未构建返回 `404 runtime_unavailable`） |
 | `/v1/sessions/<id>/hello` | `POST` | `Authorization: Bearer`、`Origin` | 校验 `ClientHello` 来源与身份摘要，签发唯一活跃租约 `lease_id` |
 | `/v1/sessions/<id>/observations` | `POST` | Bearer、`Origin`、`X-WOA-Lease` | 上报脱敏 `ObservationEnvelope` 与 `PageObservation` |
@@ -68,7 +69,7 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 | `/v1/sessions/<id>/conversation` | `POST` | Bearer、`Origin`、`X-WOA-Lease` | 接收 `{"action": "new"}`，清空对话记忆但不删账本 |
 | `/v1/sessions/<id>/events`、`timeline` | `GET` | Bearer、`Origin`、`X-WOA-Lease` | 基于 `Last-Event-ID` 的单向 SSE 推送与 v2 时间线投影 |
 
-所有 `POST` 请求须声明 `Content-Type: application/json` 与合法 `Content-Length`（`<= 1 MiB`），并通过强类型校验（`SCHEMA_VERSIONS = 1`）。载荷包含未脱敏接力参数或密钥时返回 HTTP `400`（`code: "privacy_boundary"`）。
+所有 `POST` 请求须声明 `Content-Type: application/json` 与合法 `Content-Length`（`<= 1 MiB`），并通过强类型校验（`SCHEMA_VERSIONS = 1`）。载荷包含未脱敏接力参数或密钥时返回 HTTP `400`（`code: "privacy_boundary"`）。全部端点（同时支持默认 `EmbeddedGateway` 与纯 ASGI 3.0 网关 `create_asgi_app`）均接受并回显标准 W3C `traceparent` 请求头，用于跨服务链路串联。
 
 ## 三、JSON 线协议示例
 

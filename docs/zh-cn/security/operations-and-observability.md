@@ -11,8 +11,8 @@ PageHelm 不绑定特定云厂商或单机发布脚本，由接入方直接融�
 
 - **标准不可变制品：** 通过 `scripts/build_panel.py --install`、`scripts/build_runtime.py --skip-build` 与 `bash scripts/check_wheels.sh` 构建并验证 Python wheel；`assistant.js` 与 `trace_replay.html` 已内置于 `web_operation_agent.web_runtime` 包内，无需额外前端静态分发链。
 - **同源反向代理：** 在网关或反代层将 `/woa-agent/*` 与 `/woa-agent-boot/bootstrap` 挂载到宿主应用同源路径下，保持会话同源且不跨域传递业务凭据。
-- **单写者状态卷：** 为 SQLite WAL 状态目录（会话、写事务日志、费用账本、审计日志）挂载持久化卷；在容器编排中保持单活跃写入实例（例如 Kubernetes 下 `replicas: 1` 配合 `Recreate` 发布策略），避免多实例并发写锁冲突。
-- **环境配置与灰度控制：** 表单预填与适配器经审定写操作（须经可见单次审批卡确认并同账号回读）默认启用；生产密钥与开关一律通过平台 Secret / 环境变量注入（`WOA_READ_ONLY=true` 一键只读熔断、`WOA_WRITE_ACTORS` 灰度白名单、`WOA_WRITE_LIMIT_PER_HOUR` 写频控、`WOA_DAILY_ALLOWANCE_CNY` 日预算），用户态源码检索默认关闭。
+- **单写者状态卷与可选异步/存储 SPI：** 为 SQLite WAL 状态目录（会话、写事务日志、费用账本、写频控与审计日志）挂载持久化卷；使用默认 SQLite WAL 时保持单活跃写入实例（例如 Kubernetes 下 `replicas: 1` 配合 `Recreate` 发布策略）。高并发 SSE 场景可直接通过纯 ASGI 3.0 网关（`web_operation_agent.transport.asgi_gateway.create_asgi_app`）挂载至 Uvicorn/Hypercorn，并结合 `web_operation_agent.state.ports` 下的运行期 SPI（`SessionStorePort`、`MutationJournalPort`、`SpendCapPort`、`SessionEventBus`、`InProcessEventBus` 及可插拔 `RedisWriteRateLimit` / `RedisEventBus`）演进扩展。
+- **环境配置、灰度与模型弹性容错：** 表单预填与适配器经审定写操作（须经可见单次审批卡确认并同账号回读）默认启用；生产密钥与开关一律通过平台 Secret / 环境变量注入（`WOA_READ_ONLY=true`、`WOA_WRITE_ACTORS`、`WOA_WRITE_LIMIT_PER_HOUR`、`WOA_DAILY_ALLOWANCE_CNY`），用户态源码检索默认关闭。上游模型调用由 `ProviderRuntimeGuard`（并发信号量、可选 60s 滑窗 RPM 限流与 `Closed → Open → Half-Open` 单探针三态熔断）、`FallbackChat` 多端点故障转移及执行循环内的透明抖动退避重试（仅安全瞬时码，遵循 `Retry-After`，绝不重试发网后未知超时）共同保护。
 
 ## 二、优雅停机与健康探针（`/healthz` & `/readyz`）
 
@@ -66,13 +66,13 @@ PageHelm 不绑定特定云厂商或单机发布脚本，由接入方直接融�
 
 ## 六、无内容泄露遥测与链路诊断
 
-### OTLP 遥测（`RuntimeObservability`）
+### Prometheus `/metrics`、W3C `traceparent` 与 OTLP 遥测（`RuntimeObservability`）
 
-`src/web_operation_agent/modeling/observability.py` 通过后台守护线程（`woa-otel-export`，队列深度上限 `256`）导出结构化遥测数据，不附带用户输入原文、Cookie 或业务表格正文：
+`src/web_operation_agent/modeling/observability.py` 提供零业务正文的 Prometheus 指标导出、W3C 分布式链路关联与后台 OTLP/HTTP 异步上报（守护线程 `woa-otel-export`，默认队列深度 `1024`，不附带用户输入原文、Cookie 或业务表格正文）：
 
-- 每个 `run_id` 生成稳定的 SHA-256 Trace/Span ID 与阶段耗时跨度。
-- 内置计数器：`turns`、`failed_turns`、`provider_failures`、`provider_deadlines`（含连续失败/超时计数）、`indeterminate_writes`、`stale_runs_reaped`、`maintenance_failures`、`exports_failed`、`alerts_failed`。
-- 支持配置 `otlp_endpoint`、`alert_webhook` 与 `cost_alert_cny`（正浮点数，上限 `1_000_000`）。
+- **Prometheus 端点（`GET /metrics`）**：输出标准 `0.0.4` 文本格式指标，包含按白名单状态分桶的 `woa_turns_total`、延迟直方图 `woa_turn_duration_seconds`、`woa_provider_retries_total`、`woa_indeterminate_writes_total`、`woa_exports_dropped_total`、活跃会话数与熔断状态。
+- **W3C `traceparent` 全链路透传**：网关解析或生成合法 W3C `traceparent` 并回显至响应头，自动绑定至 `RuntimeObservability`（OTLP Span 保留上游 `traceId` 与 `parentSpanId`）并随 `ChatModel` 请求向下游模型端点透传。
+- **内置计数器与告警**：记录 `turns`、`failed_turns`、`provider_failures`、`provider_deadlines`、`provider_retries`、`indeterminate_writes`、`stale_runs_reaped`、`maintenance_failures`、`exports_failed`、`exports_dropped`、`alerts_failed`，支持配置 `otlp_endpoint`、`alert_webhook` 与 `cost_alert_cny`（正浮点数，上限 `1_000_000`）。
 
 ### 单轮诊断（`TurnTrace` 与 `trace_replay.html`）
 
