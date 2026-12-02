@@ -6,7 +6,7 @@ computation and conclusions to the text a reader would see, because that whole p
 failed -- the arithmetic was right, the tool results were right, and the reader still got a
 table of five unrelated records.
 
-Contract: `.workbench/phase-6/answer-contract.md` §6.
+Contract: grounded conclusion and answer-view rendering invariants.
 """
 from __future__ import annotations
 
