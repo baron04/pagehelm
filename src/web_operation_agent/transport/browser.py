@@ -10,12 +10,15 @@ from __future__ import annotations
 import uuid
 import math
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from ..schemas import (SCHEMA_VERSIONS, ActionCommand, ActionEnvelope, ActionReceipt,
                       ObservationEnvelope, PageObservation, RECEIPT_ERRORS)
 from .protocol import RemoteProtocolError, _copy_wire, _now_ms, _remote_args_echo
 from ..execution.events import observed_interval
+
+if TYPE_CHECKING:
+    from .channel import RemoteSessionChannel
 
 
 class TransportError(Exception):

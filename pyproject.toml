@@ -49,3 +49,17 @@ web_operation_agent = [
   # The panel contract and the palette: the server reads both, so they ship with it.
   "web_runtime/*.json",
 ]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+
+[tool.ruff.lint]
+# High-signal correctness rules only; no whole-repo formatting churn.
+select = [
+  "E9",
+  "F601", "F631", "F632", "F633",
+  "F701", "F702", "F704", "F706", "F707",
+  "F821", "F822",
+  "B006", "B011", "B015", "B018", "B033",
+]

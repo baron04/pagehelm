@@ -174,6 +174,11 @@ def make_plan(paths: list[str], profile: str = 'dev', reason: str = 'explicit pa
         plan['needs_node'] = plan['needs_frontend']
         return plan
     add('changed-file syntax/links', ['@python', 'scripts/check.py', '--syntax-only', *sorted(p)])
+    changed_py = sorted(f for f in p if f.endswith('.py') and (ROOT / f).is_file())
+    if changed_py or 'scripts/check_python_static.py' in p:
+        static_targets = changed_py or ['src/web_operation_agent/schemas', 'src/web_operation_agent/state',
+                                        'src/web_operation_agent/transport', 'src/web_operation_agent/declarative']
+        add('python static checks', ['@python', 'scripts/check_python_static.py', *static_targets])
     plan['needs_python_packages'] = any(Path(f).suffix in {'.yaml', '.yml'} for f in p)
     if tooling:
         add('check selection regression', ['@python', '-m', 'unittest', 'discover', '-s', 'scripts/tests', '-q'], needs_python_packages=True)
@@ -268,7 +273,7 @@ def make_plan(paths: list[str], profile: str = 'dev', reason: str = 'explicit pa
                         '-t', top], needs_python_packages=True)
     known = lambda f: (f.startswith((CORE, '.agents/', 'frontend/', 'examples/yudao/', 'testapps/contacts/', 'evals/', 'docs/', 'scripts/', '.github/'))
                        or f in {'AGENTS.md', '.gitignore', '.gitattributes', '.editorconfig', '.env.example',
-                                'LICENSE', 'SECURITY.md', 'pyproject.toml',
+                                'LICENSE', 'SECURITY.md', 'pyproject.toml', 'pyrightconfig.json',
                                 'requirements.lock', 'sbom.json', 'THIRD_PARTY.md'}
                        or Path(f).suffix.lower() in {'.md', '.txt', '.rst'})
     if any(not known(f) for f in p) and not core:
@@ -361,7 +366,7 @@ def execute(checks: list[dict], environment: dict, *, jobs: int, parallel: bool,
 
     def command(check, share):
         argv = [sys.executable if value == '@python' else value for value in check['argv']]
-        return argv + ['--jobs', str(share)] if RUNNER in argv and share > 1 else argv
+        return argv + ['--jobs', str(share)] if argv[1:2] == [RUNNER] and share > 1 else argv
 
     def run(check, log, share=jobs):
         before = time.monotonic()

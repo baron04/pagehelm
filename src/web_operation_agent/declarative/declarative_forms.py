@@ -26,7 +26,7 @@ from web_operation_agent.execution.action_admission import (
 from web_operation_agent.execution.draft_handoff import draft_fields, field_identity, field_value, handoff_draft
 from web_operation_agent.execution.model_loop_contracts import LoopToolResult
 from web_operation_agent.state.identity import PrincipalError
-from .openapi import FormSpec, PageSpec
+from .openapi import FormSpec, PageSpec, QueryFormSpec
 
 
 def _route_matches(route: str, pattern: str) -> bool:

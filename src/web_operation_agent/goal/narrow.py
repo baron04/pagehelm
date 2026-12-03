@@ -470,5 +470,5 @@ def neighbourhood(index: ApplicationIndex, keys: tuple[str, ...],
                             conventions=tuple(c for c in index.conventions if c.named_in(request)))
 
 
-__all__ = ["KnownReference", "correct_records", "locate", "locate_names", "neighbourhood", "ranked_entities", "references",
+__all__ = ["KnownReference", "locate", "locate_names", "neighbourhood", "ranked_entities", "references",
            "summaries"]

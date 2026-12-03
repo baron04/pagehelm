@@ -103,7 +103,7 @@ def run_selected(a) -> int:
         for group in sorted(set(a.group)):
             directory = HERE / group
             if directory.parent != HERE or not directory.is_dir():
-                ap.error(f"unknown core test group: {group}")
+                raise SystemExit(f"unknown core test group: {group}")
             suite.addTests(loader.discover(str(directory), pattern=a.pattern,
                                           top_level_dir=str(HERE.parents[1])))
     else:

@@ -553,4 +553,4 @@ DECLARE_SCOPE_TOOL = {
 
 
 __all__ = ["DECLARE_GOAL_TOOL", "DECLARE_SCOPE_TOOL", "Deliverable", "Filter", "GoalSpec", "KINDS",
-           "Metric", "PageSpec", "scope_from_json"]
+           "Metric", "PageSpec"]

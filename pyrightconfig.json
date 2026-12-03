@@ -1,0 +1,16 @@
+{
+  "pythonVersion": "3.13",
+  "typeCheckingMode": "basic",
+  "include": [
+    "src/web_operation_agent/schemas",
+    "src/web_operation_agent/state",
+    "src/web_operation_agent/transport",
+    "src/web_operation_agent/declarative"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    "src/web_operation_agent/tests"
+  ],
+  "reportMissingImports": "error",
+  "reportUndefinedVariable": "error"
+}

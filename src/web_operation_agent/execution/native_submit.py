@@ -1312,7 +1312,9 @@ class NativeSubmitMixin:
             turn["last_verified_mutation_call"] = turn.get("tool_calls", 0)
             details = [f"{d.label}：{d.text}"[:200] for d in card.details() if d.kind in ("change", "body")][:12]
             if not details and baseline is not None and self._last_readback is not None:
-                details = _readback_changes(baseline, self._last_readback, zone=conventions.epoch_zone)
+                conventions = getattr(port, "contract", lambda: None)()
+                zone = getattr(conventions, "epoch_zone", None) if conventions is not None else None
+                details = _readback_changes(baseline, self._last_readback, zone=zone)
             s.mutation_outcomes.append({"position": len(s.mutation_outcomes), "effect": card.effect(),
                                         "targets": [card.target], "verified": True,
                                         **({"details": details} if details else {}),
