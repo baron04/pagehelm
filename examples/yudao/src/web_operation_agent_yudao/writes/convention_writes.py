@@ -55,9 +55,7 @@ from web_operation_agent.business.convention_writes import (
 )
 
 from .convention_catalog import (
-    COMPILED_WRITES_MODES,
     ENABLE_CAT5_MASTER_DETAIL_CREATES,
-    YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY,
     YUDAO_WRITE_ROUTE_CAPABILITY,
     _CACHE_LOCK,
     _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES,
@@ -67,10 +65,9 @@ from .convention_catalog import (
     _DEDICATED_UPDATES,
     _compile_ui_metadata,
     _format_create_req,
-    _prune_catalog_for_mode,
+    _prune_clean_flat_catalog,
     _store_cached_catalog,
     build_yudao_write_directory,
-    get_compiled_writes_mode,
     get_yudao_write_catalog,
     get_yudao_write_route_capability,
     warm_yudao_write_catalog,
@@ -208,7 +205,7 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
         if kind == "create":
             return _DEDICATED_CREATES.get(clean)
         if kind == "update":
-            if get_compiled_writes_mode() == "clean_flat" and clean in _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES:
+            if clean in _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES:
                 return _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES[clean]
             return _DEDICATED_UPDATES.get(clean)
         if kind == "status":
@@ -227,8 +224,7 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
         ui = getattr(self.goal_data, "_ui", None)
         rel = str(getattr(source, "release", "")) if source is not None else ""
         cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
-        mode = get_compiled_writes_mode()
-        cache_key = (id(docs), id(source), id(ui), rel, cat5_on, mode)
+        cache_key = (id(docs), id(source), id(ui), rel, cat5_on)
         with _CACHE_LOCK:
             cached = _COMPILED_SPECS_CACHE.get(cache_key)
             if cached is not None:
@@ -246,7 +242,7 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
                 ui_metadata_fn=_compile_ui_metadata,
                 enable_cat5_master_detail_creates=cat5_on,
             )
-            catalog = _prune_catalog_for_mode(raw_catalog, mode)
+            catalog = _prune_clean_flat_catalog(raw_catalog)
             _store_cached_catalog(cache_key, docs, source, catalog)
 
         self._creates = catalog["creates"]
@@ -1897,9 +1893,6 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
 
 
 def yudao_convention_tools(client, goal_data):
-    mode = get_compiled_writes_mode()
-    if mode == "skills_only":
-        return ()
     port = YudaoConventionWritePort(client, goal_data)
     return compiled_write_tool_definitions(
         port,
@@ -1909,12 +1902,9 @@ def yudao_convention_tools(client, goal_data):
 
 
 __all__ = [
-    "COMPILED_WRITES_MODES",
-    "YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY",
     "YUDAO_WRITE_ROUTE_CAPABILITY",
     "YudaoConventionWritePort",
     "build_yudao_write_directory",
-    "get_compiled_writes_mode",
     "get_yudao_write_catalog",
     "get_yudao_write_route_capability",
     "warm_yudao_write_catalog",

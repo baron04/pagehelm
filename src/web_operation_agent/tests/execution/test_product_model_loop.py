@@ -1710,10 +1710,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         )
         self._assert_deepseek_protocol_compliant(self, calls[2]["messages"], thinking_enabled=True)
 
-    def test_enabled_by_default_and_explicit_opt_out(self):
-        import os
-
-        env_clean = {k: v for k, v in os.environ.items() if not k.startswith("WOA_SELECTIVE_THINKING")}
+    def test_enabled_by_default_with_fixed_policy_bounds(self):
         replies_on = [
             {**reply(call("probe")), "reasoning_content": "default-thought"},
             reply(call("finish", status="done", answer="done")),
@@ -1723,26 +1720,12 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             lambda *_a: LoopToolResult("ok", kind="read", state="completed"),
             step1_reason="step1_plan",
         )
-        with patch.dict(os.environ, env_clean, clear=True):
-            fx_on.run("q")
+        fx_on.run("q")
         self.assertEqual(
             calls_on[0]["options"],
             {"_woa_reasoning_scenario": "selective_recovery", "_woa_reasoning_effort": "low"},
         )
         self.assertEqual(calls_on[0]["max_tokens"], 2048)
-
-        replies_off = [
-            reply(call("probe")),
-            reply(call("finish", status="done", answer="done")),
-        ]
-        fx_off, calls_off = self._fixture(
-            replies_off,
-            lambda *_a: LoopToolResult("fail", kind="read", state="refused", error_code="bad"),
-            step1_reason="step1_plan",
-        )
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            fx_off.run("q")
-        self.assertTrue(all(c["options"] is None for c in calls_off))
 
     def test_genuine_stagnation_and_pre_finish_review_cooldown_bypass(self):
         import os

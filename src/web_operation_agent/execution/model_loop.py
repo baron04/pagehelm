@@ -403,11 +403,7 @@ class ModelDrivenTurnExecutor(
         )
         self.profile, self.model_steps, self.verify = profile, model_steps, bool(verify)
         self.skill_knowledge, self.turn_traces = bool(skill_knowledge), bool(turn_traces)
-        raw_scenario = str(
-            _compat_kwargs.get("reasoning_scenario")
-            or os.environ.get("WOA_REASONING_SCENARIO")
-            or "routine"
-        ).strip().lower()
+        raw_scenario = str(_compat_kwargs.get("reasoning_scenario") or "routine").strip().lower()
         self.reasoning_scenario = (
             ReasoningScenario.COMPLEX_PLAN
             if raw_scenario == ReasoningScenario.COMPLEX_PLAN.value

@@ -51,8 +51,6 @@ class HostConfigurationTests(unittest.TestCase):
         for value in ("1", "yes", "invalid"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 serve.host_config(settings, {**base, "WOA_READ_ONLY": value})
-        with self.assertRaises(ValueError):
-            serve.host_config(settings, {**base, "WOA_READ_ONLY": "true", "WOA_NATIVE_WRITES": "true"})
 
     def test_local_launcher_defaults_writes_on_while_respecting_read_only_kill_switch(self):
         base_env = {
@@ -63,12 +61,10 @@ class HostConfigurationTests(unittest.TestCase):
         with patch("web_operation_agent.modeling.client.load_env", return_value=dict(base_env)):
             loaded = cfg.load_model_environment()
         self.assertEqual(loaded["WOA_READ_ONLY"], "false")
-        self.assertEqual(loaded["WOA_NATIVE_WRITES"], "true")
         with patch("web_operation_agent.modeling.client.load_env",
                    return_value={**base_env, "WOA_READ_ONLY": "true"}):
             disabled = cfg.load_model_environment()
         self.assertEqual(disabled["WOA_READ_ONLY"], "true")
-        self.assertEqual(disabled["WOA_NATIVE_WRITES"], "false")
 
     def test_local_launcher_reads_pagehelm_toml_with_minimal_api_key_env(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -85,7 +81,6 @@ class HostConfigurationTests(unittest.TestCase):
             self.assertEqual(loaded["AGENT_OPENAI_BASE_URL"], "https://api.deepseek.com")
             self.assertEqual(loaded["AGENT_OPENAI_MODEL"], "deepseek-flash")
             self.assertEqual(loaded["WOA_READ_ONLY"], "true")
-            self.assertEqual(loaded["WOA_NATIVE_WRITES"], "false")
             self.assertEqual(loaded["WOA_TURN_TIMEOUT_S"], "95")
 
     def test_local_launcher_supports_ollama_without_api_key_or_price_entry(self):

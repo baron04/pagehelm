@@ -51,7 +51,6 @@ class PageHelmConfigTests(unittest.TestCase):
                 self.assertEqual(resolved["AGENT_OPENAI_MODEL"], expected_model)
                 self.assertEqual(resolved["AGENT_OPENAI_API_KEY"], "synthetic-secret-value")
                 self.assertEqual(resolved["WOA_READ_ONLY"], "true")
-                self.assertEqual(resolved["WOA_NATIVE_WRITES"], "false")
                 self.assertEqual(resolved["write_options"], expand_write_policy(read_only=True))
 
     def test_toml_allows_model_base_url_and_limit_overrides_and_legacy_env_fallback(self):
@@ -73,7 +72,6 @@ class PageHelmConfigTests(unittest.TestCase):
             self.assertEqual(resolved["AGENT_OPENAI_MODEL"], "qwen3.8-max")
             self.assertEqual(resolved["AGENT_OPENAI_BASE_URL"], "https://dashscope.aliyuncs.com/compatible-mode/v1")
             self.assertEqual(resolved["WOA_READ_ONLY"], "false")
-            self.assertEqual(resolved["WOA_NATIVE_WRITES"], "true")
             self.assertEqual(resolved["daily_allowance_cny"], 12.5)
             self.assertEqual(resolved["daily_total_cap_cny"], 40.0)
             self.assertEqual(resolved["monthly_total_cap_cny"], 500.0)
@@ -87,13 +85,12 @@ class PageHelmConfigTests(unittest.TestCase):
                 "AGENT_OPENAI_BASE_URL=https://api.deepseek.com\n"
                 "AGENT_OPENAI_API_KEY=synthetic-legacy\n"
                 "AGENT_OPENAI_MODEL=deepseek-flash\n"
-                "WOA_NATIVE_WRITES=false\n",
+                "WOA_READ_ONLY=true\n",
                 encoding="utf-8",
             )
             resolved = resolve_pagehelm_environment(root)
             self.assertEqual(resolved["AGENT_OPENAI_MODEL"], "deepseek-flash")
             self.assertEqual(resolved["WOA_READ_ONLY"], "true")
-            self.assertEqual(resolved["WOA_NATIVE_WRITES"], "false")
 
         # pagehelm.toml provider derives official URL/model even if legacy AGENT_OPENAI_* sits in .env.
         with tempfile.TemporaryDirectory() as directory:
@@ -140,10 +137,8 @@ class PageHelmConfigTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / ".env").write_text(
-                "DEEPSEEK_API_KEY=synthetic\nWOA_READ_ONLY=true\nWOA_NATIVE_WRITES=true\n",
-                encoding="utf-8",
-            )
+            (root / ".env").write_text("DEEPSEEK_API_KEY=synthetic\nWOA_READ_ONLY=true\n", encoding="utf-8")
+            (root / "pagehelm.toml").write_text("read_only = false\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "conflicts"):
                 resolve_pagehelm_environment(root)
 
@@ -245,7 +240,6 @@ class PageHelmConfigTests(unittest.TestCase):
             self.assertEqual(resolved["AGENT_OPENAI_MODEL"], "deepseek-chat")
             self.assertEqual(resolved["AGENT_OPENAI_BASE_URL"], "https://proxy.example.com/v1")
             self.assertEqual(resolved["WOA_READ_ONLY"], "true")
-            self.assertEqual(resolved["WOA_NATIVE_WRITES"], "false")
             self.assertEqual(resolved["daily_allowance_cny"], 15.5)
             self.assertEqual(resolved["daily_total_cap_cny"], 60.0)
             self.assertEqual(resolved["monthly_total_cap_cny"], 800.0)

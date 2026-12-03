@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import replace
-import os
 from pathlib import Path
 import re
 from threading import RLock
@@ -28,33 +27,12 @@ YUDAO_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
     inline_row_status_submit=True,
     page_form_mode="prefill_handoff",
 )
-YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY = WriteRouteCapability(
-    compiled_api_writes=False,
-    inline_row_status_submit=True,
-    page_form_mode="prefill_handoff",
-)
-COMPILED_WRITES_MODES = frozenset({"full", "clean_flat", "skills_only"})
 _CLEAN_FLAT_EXCLUDED_PREFIXES = ("ai/", "im/", "mp/", "infra/", "pay/", "statistics/", "iot/")
 _ORPHAN_SUBROW_RE = re.compile(r"-(?:line|lines|detail|details)|-plan-(?:machinery|subject)$")
 _UNBOUND_FK_FIELD_RE = re.compile(r"(?:Id|Ids)$")
 
 
-def get_compiled_writes_mode() -> str:
-    """Resolve `WOA_COMPILED_WRITES_MODE` (`clean_flat` default | `full` | `skills_only`)."""
-    raw = str(os.environ.get("WOA_COMPILED_WRITES_MODE") or "").strip().lower()
-    if not raw:
-        return "clean_flat"
-    if raw not in COMPILED_WRITES_MODES:
-        raise ValueError(
-            f"WOA_COMPILED_WRITES_MODE must be one of {', '.join(sorted(COMPILED_WRITES_MODES))}"
-        )
-    return raw
-
-
 def get_yudao_write_route_capability() -> WriteRouteCapability:
-    mode = get_compiled_writes_mode()
-    if mode == "skills_only":
-        return YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY
     return YUDAO_WRITE_ROUTE_CAPABILITY
 
 
@@ -62,9 +40,9 @@ ENABLE_CAT5_MASTER_DETAIL_CREATES: bool = True
 
 _CACHE_LOCK = RLock()
 _COMPILE_SINGLEFLIGHT_LOCK = RLock()
-_COMPILED_SPECS_CACHE: OrderedDict[tuple[int, int, int, str, bool, str], dict] = OrderedDict()
-_DOCS_OBJECT_CACHE: OrderedDict[tuple[int, bool, str], tuple[object, bool, dict]] = OrderedDict()
-_WRITE_DIR_CACHE: OrderedDict[tuple[int, bool, bool, str], tuple[object, list[dict]]] = OrderedDict()
+_COMPILED_SPECS_CACHE: OrderedDict[tuple[int, int, int, str, bool], dict] = OrderedDict()
+_DOCS_OBJECT_CACHE: OrderedDict[tuple[int, bool], tuple[object, bool, dict]] = OrderedDict()
+_WRITE_DIR_CACHE: OrderedDict[tuple[int, bool, bool], tuple[object, list[dict]]] = OrderedDict()
 
 
 _DEDICATED_CREATES = {
@@ -316,145 +294,134 @@ def _has_unbound_required_fk_update(spec: ConventionUpdateSpec) -> bool:
     return False
 
 
-def _prune_catalog_for_mode(catalog: dict, mode: str) -> dict:
-    if mode == "full":
-        return catalog
-    if mode == "skills_only":
-        return {
-            **_empty_compiled_catalog(),
-            "excluded_create_reasons": dict(catalog.get("excluded_create_reasons") or {}),
-            "immutable_fields": dict(catalog.get("immutable_fields") or {}),
-            "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
-        }
-    if mode == "clean_flat":
-        aggregates_raw = catalog.get("aggregates") or {}
-        all_ents = (
-            set(catalog.get("creates") or ())
-            | set(catalog.get("updates") or ())
-            | set(aggregates_raw)
-        )
-        standalone_views = frozenset(catalog.get("standalone_view_entities") or ())
+def _prune_clean_flat_catalog(catalog: dict) -> dict:
+    """Apply static clean_flat vetting gates to the compiled write catalog."""
+    aggregates_raw = catalog.get("aggregates") or {}
+    all_ents = (
+        set(catalog.get("creates") or ())
+        | set(catalog.get("updates") or ())
+        | set(aggregates_raw)
+    )
+    standalone_views = frozenset(catalog.get("standalone_view_entities") or ())
 
-        def _is_orphan_subrow(ent: str) -> bool:
-            if _ORPHAN_SUBROW_RE.search(ent):
+    def _is_orphan_subrow(ent: str) -> bool:
+        if _ORPHAN_SUBROW_RE.search(ent):
+            return True
+        if standalone_views and ent.startswith("mes/") and ent not in standalone_views:
+            parent_slash = ent.rsplit("/", 1)[0] if "/" in ent else ""
+            parent_dash = ent.rsplit("-", 1)[0] if "-" in ent else ""
+            if parent_slash in all_ents or parent_dash in all_ents:
                 return True
-            if standalone_views and ent.startswith("mes/") and ent not in standalone_views:
-                parent_slash = ent.rsplit("/", 1)[0] if "/" in ent else ""
-                parent_dash = ent.rsplit("-", 1)[0] if "-" in ent else ""
-                if parent_slash in all_ents or parent_dash in all_ents:
-                    return True
-            return False
+        return False
 
-        vue_form_required = catalog.get("vue_form_required") or {}
-        java_create_required = catalog.get("java_create_required") or {}
-        hidden_req_fields_by_ent: dict[str, set[str]] = {}
-        clean_creates: dict[str, CompiledCreateSpec] = {}
-        for ent, spec in (catalog.get("creates") or {}).items():
-            if (
-                ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-                or _is_orphan_subrow(ent)
-                or spec.collections
-                or spec.side_effects
-                or _has_unbound_required_fk_create(spec)
-            ):
+    vue_form_required = catalog.get("vue_form_required") or {}
+    java_create_required = catalog.get("java_create_required") or {}
+    hidden_req_fields_by_ent: dict[str, set[str]] = {}
+    clean_creates: dict[str, CompiledCreateSpec] = {}
+    for ent, spec in (catalog.get("creates") or {}).items():
+        if (
+            ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+            or _is_orphan_subrow(ent)
+            or spec.collections
+            or spec.side_effects
+            or _has_unbound_required_fk_create(spec)
+        ):
+            continue
+        if ent in vue_form_required and ent in java_create_required:
+            vue_req = vue_form_required[ent]
+            java_req = java_create_required[ent]
+            default_fields, _ = _valid_create_default_fields(spec)
+            hidden = {
+                f.name for f in spec.fields
+                if f.name in java_req
+                and f.name not in default_fields
+                and f.name not in spec.server_computed_fields
+                and f.name not in vue_req
+            }
+            if hidden:
+                hidden_req_fields_by_ent[ent] = hidden
                 continue
-            if ent in vue_form_required and ent in java_create_required:
-                vue_req = vue_form_required[ent]
-                java_req = java_create_required[ent]
-                default_fields, _ = _valid_create_default_fields(spec)
-                hidden = {
-                    f.name for f in spec.fields
-                    if f.name in java_req
-                    and f.name not in default_fields
-                    and f.name not in spec.server_computed_fields
-                    and f.name not in vue_req
-                }
-                if hidden:
-                    hidden_req_fields_by_ent[ent] = hidden
-                    continue
-                updated_fields = tuple(
-                    replace(f, required=False)
-                    if (f.required and f.name not in java_req and f.name not in vue_req)
-                    else f
-                    for f in spec.fields
-                )
-                spec = replace(spec, fields=updated_fields)
-            clean_creates[ent] = spec
+            updated_fields = tuple(
+                replace(f, required=False)
+                if (f.required and f.name not in java_req and f.name not in vue_req)
+                else f
+                for f in spec.fields
+            )
+            spec = replace(spec, fields=updated_fields)
+        clean_creates[ent] = spec
 
-        update_get_props = catalog.get("update_get_props") or {}
+    update_get_props = catalog.get("update_get_props") or {}
 
-        def _has_unsafe_scalar_array_update(ent: str, spec: ConventionUpdateSpec) -> bool:
-            arr_fields = [f for f in spec.fields if f.kind in {"string_array", "id_array"}]
-            if not arr_fields:
-                return False
-            # Hard fail-closed lossless gate for clean_flat Update: every scalar array field
-            # must be returned verbatim (or via verified 1:N projection) by standard GET */get
-            # so pre-submit reread 100% preserves untouched array contents.
-            get_props = update_get_props.get(ent)
-            if not get_props:
+    def _has_unsafe_scalar_array_update(ent: str, spec: ConventionUpdateSpec) -> bool:
+        arr_fields = [f for f in spec.fields if f.kind in {"string_array", "id_array"}]
+        if not arr_fields:
+            return False
+        # Hard fail-closed lossless gate for clean_flat Update: every scalar array field
+        # must be returned verbatim (or via verified 1:N projection) by standard GET */get
+        # so pre-submit reread 100% preserves untouched array contents.
+        get_props = update_get_props.get(ent)
+        if not get_props:
+            return True
+        for f in arr_fields:
+            in_get = f.name in get_props or (
+                bool(f.readback_projection) and f.readback_projection[0] in get_props
+            )
+            if not in_get:
                 return True
-            for f in arr_fields:
-                in_get = f.name in get_props or (
-                    bool(f.readback_projection) and f.readback_projection[0] in get_props
-                )
-                if not in_get:
+        for f in arr_fields:
+            if f.kind == "id_array" and re.search(r"(?:User|Dept|Employee)Ids$", f.name):
+                if f.reference_entity not in _SAFE_BOUND_ID_ARRAY_ENTITIES:
                     return True
-            for f in arr_fields:
-                if f.kind == "id_array" and re.search(r"(?:User|Dept|Employee)Ids$", f.name):
-                    if f.reference_entity not in _SAFE_BOUND_ID_ARRAY_ENTITIES:
-                        return True
-                elif f.kind == "id_array" and f.name.endswith("Ids"):
-                    if not f.reference_entity and not f.enum_type:
-                        return True
-            return False
+            elif f.kind == "id_array" and f.name.endswith("Ids"):
+                if not f.reference_entity and not f.enum_type:
+                    return True
+        return False
 
-        clean_updates: dict[str, ConventionUpdateSpec] = {}
-        for ent, spec in (catalog.get("updates") or {}).items():
-            if (
-                ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-                or ent in _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES
-                or _is_orphan_subrow(ent)
-                or ent in aggregates_raw
-                or getattr(spec, "side_effects", ())
-                or _has_unbound_required_fk_update(spec)
-                or _has_unsafe_scalar_array_update(ent, spec)
-            ):
-                continue
-            hidden = hidden_req_fields_by_ent.get(ent)
-            if hidden and any(uf.name in hidden and uf.required for uf in spec.fields):
-                continue
-            clean_updates[ent] = spec
+    clean_updates: dict[str, ConventionUpdateSpec] = {}
+    for ent, spec in (catalog.get("updates") or {}).items():
+        if (
+            ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+            or ent in _CLEAN_FLAT_DOMAIN_DEDICATED_UPDATES
+            or _is_orphan_subrow(ent)
+            or ent in aggregates_raw
+            or getattr(spec, "side_effects", ())
+            or _has_unbound_required_fk_update(spec)
+            or _has_unsafe_scalar_array_update(ent, spec)
+        ):
+            continue
+        hidden = hidden_req_fields_by_ent.get(ent)
+        if hidden and any(uf.name in hidden and uf.required for uf in spec.fields):
+            continue
+        clean_updates[ent] = spec
 
-        clean_statuses = {
-            ent: spec
-            for ent, spec in (catalog.get("statuses") or {}).items()
-            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-            and not _is_orphan_subrow(ent)
-        }
-        clean_relations = {
-            ent: rels
-            for ent, rels in (catalog.get("relations") or {}).items()
-            if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
-            and not _is_orphan_subrow(ent)
-        }
-        return {
-            "creates": clean_creates,
-            "excluded_create_reasons": dict(catalog.get("excluded_create_reasons") or {}),
-            "updates": clean_updates,
-            "aggregates": {},
-            "statuses": clean_statuses,
-            "relations": clean_relations,
-            "immutable_fields": dict(catalog.get("immutable_fields") or {}),
-            "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
-        }
-    raise ValueError(f"unsupported compiled writes mode: {mode!r}")
+    clean_statuses = {
+        ent: spec
+        for ent, spec in (catalog.get("statuses") or {}).items()
+        if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+        and not _is_orphan_subrow(ent)
+    }
+    clean_relations = {
+        ent: rels
+        for ent, rels in (catalog.get("relations") or {}).items()
+        if not ent.startswith(_CLEAN_FLAT_EXCLUDED_PREFIXES)
+        and not _is_orphan_subrow(ent)
+    }
+    return {
+        "creates": clean_creates,
+        "excluded_create_reasons": dict(catalog.get("excluded_create_reasons") or {}),
+        "updates": clean_updates,
+        "aggregates": {},
+        "statuses": clean_statuses,
+        "relations": clean_relations,
+        "immutable_fields": dict(catalog.get("immutable_fields") or {}),
+        "nonnull_refusals": dict(catalog.get("nonnull_refusals") or {}),
+    }
 
 
-def _store_cached_catalog(cache_key: tuple[int, int, int, str, bool, str], docs: dict, source, catalog: dict) -> None:
+def _store_cached_catalog(cache_key: tuple[int, int, int, str, bool], docs: dict, source, catalog: dict) -> None:
     has_rich = source is not None
-    cat5_on = bool(cache_key[-2])
-    mode = str(cache_key[-1])
-    doc_key = (id(docs), cat5_on, mode)
+    cat5_on = bool(cache_key[-1])
+    doc_key = (id(docs), cat5_on)
     with _CACHE_LOCK:
         _COMPILED_SPECS_CACHE[cache_key] = catalog
         _COMPILED_SPECS_CACHE.move_to_end(cache_key)
@@ -474,12 +441,11 @@ def warm_yudao_write_catalog(*, docs: dict, source, ui=None) -> None:
         return
     rel = str(getattr(source, "release", "")) if source is not None else ""
     cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
-    mode = get_compiled_writes_mode()
-    cache_key = (id(docs), id(source), id(ui), rel, cat5_on, mode)
+    cache_key = (id(docs), id(source), id(ui), rel, cat5_on)
     with _CACHE_LOCK:
         if cache_key in _COMPILED_SPECS_CACHE:
             _COMPILED_SPECS_CACHE.move_to_end(cache_key)
-            has_dir = (id(docs), bool(source is not None), cat5_on, mode) in _WRITE_DIR_CACHE
+            has_dir = (id(docs), bool(source is not None), cat5_on) in _WRITE_DIR_CACHE
             if has_dir:
                 return
     with _COMPILE_SINGLEFLIGHT_LOCK:
@@ -496,7 +462,7 @@ def warm_yudao_write_catalog(*, docs: dict, source, ui=None) -> None:
                 ui_metadata_fn=_compile_ui_metadata,
                 enable_cat5_master_detail_creates=cat5_on,
             )
-            catalog = _prune_catalog_for_mode(raw_catalog, mode)
+            catalog = _prune_clean_flat_catalog(raw_catalog)
             _store_cached_catalog(cache_key, docs, source, catalog)
         build_yudao_write_directory(docs=docs, source=source, ui=ui)
 
@@ -504,8 +470,7 @@ def warm_yudao_write_catalog(*, docs: dict, source, ui=None) -> None:
 def get_yudao_write_catalog(*, docs: dict | None = None, source=None, ui=None) -> dict:
     """Return the pre-warmed (or lazily compiled) Yudao write catalog."""
     cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
-    mode = get_compiled_writes_mode()
-    doc_key = (id(docs), cat5_on, mode) if isinstance(docs, dict) else None
+    doc_key = (id(docs), cat5_on) if isinstance(docs, dict) else None
     with _CACHE_LOCK:
         if doc_key is not None:
             entry = _DOCS_OBJECT_CACHE.get(doc_key)
@@ -514,7 +479,7 @@ def get_yudao_write_catalog(*, docs: dict | None = None, source=None, ui=None) -
                 return entry[2]
         elif _COMPILED_SPECS_CACHE:
             for ck in reversed(_COMPILED_SPECS_CACHE):
-                if ck[-2] is cat5_on and ck[-1] == mode:
+                if ck[-1] is cat5_on:
                     return _COMPILED_SPECS_CACHE[ck]
     if isinstance(docs, dict) and docs.get("paths"):
         warm_yudao_write_catalog(docs=docs, source=source, ui=ui)
@@ -620,25 +585,24 @@ def _format_create_collections(spec: CompiledCreateSpec) -> tuple[list[str], lis
 def build_yudao_write_directory(*, docs: dict | None = None, source=None, ui=None) -> list[dict]:
     """Programmatically assemble all Yudao write tools and compiled entities from source/OpenAPI."""
     cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
-    mode = get_compiled_writes_mode()
     has_rich = source is not None
     with _CACHE_LOCK:
         if isinstance(docs, dict):
-            dir_key = (id(docs), has_rich, cat5_on, mode)
+            dir_key = (id(docs), has_rich, cat5_on)
             hit = _WRITE_DIR_CACHE.get(dir_key)
             if hit is not None and hit[0] is docs:
                 _WRITE_DIR_CACHE.move_to_end(dir_key)
                 return list(hit[1])
             if not has_rich:
-                rich_hit = _WRITE_DIR_CACHE.get((id(docs), True, cat5_on, mode))
+                rich_hit = _WRITE_DIR_CACHE.get((id(docs), True, cat5_on))
                 if rich_hit is not None and rich_hit[0] is docs:
                     return list(rich_hit[1])
         elif _WRITE_DIR_CACHE:
             for dkey in reversed(_WRITE_DIR_CACHE):
-                if dkey[2] is cat5_on and dkey[3] == mode:
+                if dkey[2] is cat5_on:
                     return list(_WRITE_DIR_CACHE[dkey][1])
             for dkey in reversed(_DOCS_OBJECT_CACHE):
-                if dkey[1] is cat5_on and dkey[2] == mode:
+                if dkey[1] is cat5_on:
                     docs = _DOCS_OBJECT_CACHE[dkey][0]
                     break
     entries: list[dict] = []
@@ -841,7 +805,7 @@ def build_yudao_write_directory(*, docs: dict | None = None, source=None, ui=Non
             "relations": [],
         })
     if isinstance(docs, dict) and docs.get("paths"):
-        dir_key = (id(docs), bool(source is not None), cat5_on, mode)
+        dir_key = (id(docs), bool(source is not None), cat5_on)
         with _CACHE_LOCK:
             _WRITE_DIR_CACHE[dir_key] = (docs, list(entries))
             _WRITE_DIR_CACHE.move_to_end(dir_key)

@@ -372,12 +372,14 @@ class FakeGoalData:
 
 class YudaoConventionWritesTests(unittest.TestCase):
     def setUp(self) -> None:
-        import os
         from unittest.mock import patch
 
-        env_patch = patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "full"}, clear=False)
-        env_patch.start()
-        self.addCleanup(env_patch.stop)
+        p1 = patch("web_operation_agent_yudao.writes.convention_catalog._prune_clean_flat_catalog", side_effect=lambda cat: cat)
+        p2 = patch("web_operation_agent_yudao.writes.convention_writes._prune_clean_flat_catalog", side_effect=lambda cat: cat)
+        p1.start()
+        p2.start()
+        self.addCleanup(p1.stop)
+        self.addCleanup(p2.stop)
 
     def test_compiler_filters_non_flat_and_extracts_vue_scales_and_dicts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4634,7 +4636,11 @@ class YudaoConventionWritesTests(unittest.TestCase):
     def test_clean_flat_static_cleanups_subrows_and_vue_required_mismatches(self):
         from web_operation_agent.business.compiled_writes import CompiledCreateSpec
         from web_operation_agent.business.convention_writes import ConventionFieldSpec, ConventionUpdateSpec
-        from web_operation_agent_yudao.writes.convention_writes import _prune_catalog_for_mode
+        import web_operation_agent_yudao.writes.convention_catalog as _cc
+
+        # Reload unpatched _prune_clean_flat_catalog (setUp bypasses pruning for raw compiler tests).
+        self.doCleanups()
+        _prune_clean_flat_catalog = _cc._prune_clean_flat_catalog
 
         f_req_id = ConventionFieldSpec(name="dictType", kind="string", label="字典类型", required=True)
         f_lbl = ConventionFieldSpec(name="label", kind="string", label="标签", required=True)
@@ -4671,7 +4677,7 @@ class YudaoConventionWritesTests(unittest.TestCase):
             },
             "standalone_view_entities": frozenset({"mes/dv/repair", "oa/meeting-room-booking", "system/dict-data"}),
         }
-        pruned = _prune_catalog_for_mode(raw_cat, "clean_flat")
+        pruned = _prune_clean_flat_catalog(raw_cat)
         self.assertNotIn("mes/dv/repair-line", pruned["creates"])
         self.assertNotIn("mes/dv/repair-line", pruned["updates"])
         self.assertNotIn("mes/wm/item-receipt-detail", pruned["creates"])
@@ -4684,7 +4690,7 @@ class YudaoConventionWritesTests(unittest.TestCase):
 
         # When java_create_required lacks an entity (e.g. Java VO unavailable), do not downgrade OpenAPI required.
         raw_cat_no_java = {**raw_cat, "java_create_required": {}}
-        pruned_no_java = _prune_catalog_for_mode(raw_cat_no_java, "clean_flat")
+        pruned_no_java = _prune_clean_flat_catalog(raw_cat_no_java)
         self.assertIn("system/dict-data", pruned_no_java["creates"])
         self.assertTrue(
             next(f for f in pruned_no_java["creates"]["oa/meeting-room-booking"].fields if f.name == "remark").required

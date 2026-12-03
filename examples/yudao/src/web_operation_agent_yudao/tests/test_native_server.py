@@ -1060,12 +1060,12 @@ class NativeCliTests(unittest.TestCase):
                          "--state-dir", directory, "--source-release", "synthetic",
                          "--native-read-policy", str(fence), "--native-page-policy", str(pages)]
             err1 = io.StringIO()
-            with patch.dict(native.os.environ, {"DEEPSEEK_API_KEY": "synthetic-key", "WOA_READ_ONLY": "true", "WOA_NATIVE_WRITES": "true"}, clear=True), \
+            with patch.dict(native.os.environ, {"DEEPSEEK_API_KEY": "synthetic-key", "WOA_READ_ONLY": "true"}, clear=True), \
                     patch.object(native, "YudaoHost", side_effect=AssertionError("should not construct host")), \
                     contextlib.redirect_stderr(err1), self.assertRaises(SystemExit) as ex1:
-                native.main(base_args)
+                native.main([*base_args, "--native-writes"])
             self.assertEqual(ex1.exception.code, 2)
-            self.assertIn("conflicts with WOA_NATIVE_WRITES", err1.getvalue())
+            self.assertIn("conflicts with read-only", err1.getvalue())
 
             err2 = io.StringIO()
             with patch.dict(native.os.environ, {"DEEPSEEK_API_KEY": "k1", "OPENAI_API_KEY": "k2"}, clear=True), \

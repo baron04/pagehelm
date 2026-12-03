@@ -61,7 +61,7 @@ For joins, rankings, averages (`AVG`), or secondary slicing over rows already fe
 
 ### Selective Recovery Thinking & Scoped Context
 
-- **Selective recovery thinking (`WOA_SELECTIVE_THINKING`, default `"true"`):** Routine steps keep thinking disabled for low latency and high KV-cache reuse; when a turn hits a multi-step recovery condition on a supported model, the loop activates bounded low-effort thinking (`WOA_SELECTIVE_THINKING_EFFORT=low`, `MAX_CALLS=2`, `MAX_TOKENS=2048`).
+- **Selective recovery thinking:** Routine steps keep thinking disabled for low latency and high KV-cache reuse; when a turn hits a multi-step recovery condition on a supported model, the loop activates bounded low-effort thinking (`effort="low"`, max 2 calls, 2048 tokens; silently ignored on unsupported or self-hosted models).
 - **Scoped module context:** Adapters can project concise terminology scoped to the operator's active page module so shared business nouns (such as "customer" or "order") resolve accurately without inflating the global prompt.
 
 ### Direct Structured Tables via `finish(table_ref=...)`

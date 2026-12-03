@@ -109,11 +109,12 @@ class _MockWriteClient:
 
 class Phase51G0Tests(unittest.TestCase):
     def setUp(self) -> None:
-        import os
-
-        env_patch = patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "full"}, clear=False)
-        env_patch.start()
-        self.addCleanup(env_patch.stop)
+        p1 = patch("web_operation_agent_yudao.writes.convention_catalog._prune_clean_flat_catalog", side_effect=lambda cat: cat)
+        p2 = patch("web_operation_agent_yudao.writes.convention_writes._prune_clean_flat_catalog", side_effect=lambda cat: cat)
+        p1.start()
+        p2.start()
+        self.addCleanup(p1.stop)
+        self.addCleanup(p2.stop)
 
     def test_resident_convention_skill_silently_loaded_and_select_compatible(self):
         client = _MockWriteClient()
@@ -252,7 +253,8 @@ class Phase51G0Tests(unittest.TestCase):
                     turn,
                 )
             self.assertEqual(fu.state, "completed")
-            self.assertIn("hrm/salary/employee-info", fu.feedback)
+            self.assertIn("salary/employee-info/get", fu.feedback)
+            self.assertIn("HRM 页面原生表单预填", fu.feedback)
             self.assertIn("hrm", turn.get("pinned_domains", []))
 
     def test_search_api_write_guidance_and_programmatic_domain_packs(self):

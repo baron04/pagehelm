@@ -845,23 +845,15 @@ class YudaoDataProceduresMixin:
             return None
         lines: list[str] = []
         if pack is not None:
-            from ..writes.convention_writes import get_compiled_writes_mode
-
             for holder in (turn, self._ctx().executor_turn):
                 if isinstance(holder, MutableMapping):
                     pinned = holder.setdefault("pinned_domains", [])
                     if pack.domain_id not in pinned:
                         pinned.append(pack.domain_id)
-            if get_compiled_writes_mode() == "skills_only":
-                lines.append(
-                    f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，"
-                    "命中专用操作时请调 propose_operation，未覆盖实体请直接打开目标页面原生表单预填并用 then_highlight 标出提交按钮："
-                )
-            else:
-                lines.append(
-                    f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，请直接调用常驻工具 "
-                    "create_record / update_record / toggle_record_status / assign_record_relations 或专用操作 propose_operation："
-                )
+            lines.append(
+                f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，请直接调用常驻工具 "
+                "create_record / update_record / toggle_record_status / assign_record_relations 或专用操作 propose_operation："
+            )
             lines.append(
                 format_domain_contract(
                     pack,

@@ -365,7 +365,6 @@ def resolve_pagehelm_environment(
         raise ProviderError("invalid AGENT_OPENAI_MODEL")
 
     env_read_only = _parse_optional_bool_env(str(env.get("WOA_READ_ONLY") or ""), "WOA_READ_ONLY")
-    env_native_writes = _parse_optional_bool_env(str(env.get("WOA_NATIVE_WRITES") or ""), "WOA_NATIVE_WRITES")
     if "read_only" in toml:
         read_only = bool(toml["read_only"])
         if env_read_only is not None and env_read_only != read_only:
@@ -375,16 +374,9 @@ def resolve_pagehelm_environment(
             )
     elif env_read_only is not None:
         read_only = env_read_only
-    elif env_native_writes is not None:
-        read_only = not env_native_writes
     else:
         read_only = default_read_only
 
-    if env_native_writes is not None and env_native_writes == read_only:
-        raise ValueError(
-            f"WOA_READ_ONLY={str(read_only).lower()!r} conflicts with WOA_NATIVE_WRITES="
-            f"{str(env.get('WOA_NATIVE_WRITES') or '')!r}"
-        )
     options = expand_write_policy(read_only=read_only)
 
     resolved: dict[str, object] = {
@@ -393,7 +385,6 @@ def resolve_pagehelm_environment(
         "AGENT_OPENAI_MODEL": model,
         "AGENT_MODEL_SELF_HOSTED": "true" if self_hosted else "false",
         "WOA_READ_ONLY": "true" if read_only else "false",
-        "WOA_NATIVE_WRITES": "true" if options["native_writes"] else "false",
         "write_options": options,
     }
     if provider:

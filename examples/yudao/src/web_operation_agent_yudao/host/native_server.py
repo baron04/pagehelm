@@ -104,19 +104,11 @@ class BootstrapRefused(Exception):
 
 
 def write_policy_options(environment, *, default_read_only: bool = False) -> dict:
-    """Expand `WOA_READ_ONLY` (or legacy `WOA_NATIVE_WRITES`) into explicit host switches."""
+    """Expand `WOA_READ_ONLY` into explicit host switches."""
     from web_operation_agent.modeling.client import _parse_optional_bool_env, expand_write_policy
 
     env_read_only = _parse_optional_bool_env(str(environment.get("WOA_READ_ONLY") or ""), "WOA_READ_ONLY")
-    env_native = _parse_optional_bool_env(str(environment.get("WOA_NATIVE_WRITES") or ""), "WOA_NATIVE_WRITES")
-    if env_read_only is not None and env_native is not None and env_read_only == env_native:
-        raise ValueError("WOA_READ_ONLY conflicts with WOA_NATIVE_WRITES")
-    if env_read_only is not None:
-        read_only = env_read_only
-    elif env_native is not None:
-        read_only = not env_native
-    else:
-        read_only = default_read_only
+    read_only = env_read_only if env_read_only is not None else default_read_only
     return expand_write_policy(read_only=read_only)
 
 
@@ -1315,11 +1307,10 @@ def main(argv=None) -> int:
     from web_operation_agent.modeling.client import _parse_optional_bool_env
     try:
         env_ro = _parse_optional_bool_env(str(os.environ.get("WOA_READ_ONLY") or ""), "WOA_READ_ONLY")
-        env_nw = _parse_optional_bool_env(str(os.environ.get("WOA_NATIVE_WRITES") or ""), "WOA_NATIVE_WRITES")
     except ValueError as exc:
         ap.error(str(exc))
     toml_ro = bool(raw_toml["read_only"]) if "read_only" in raw_toml else None
-    explicit_read_only = a.read_only or (env_ro is True) or (toml_ro is True) or (env_nw is False)
+    explicit_read_only = a.read_only or (env_ro is True) or (toml_ro is True)
     if a.native_writes and explicit_read_only:
         ap.error("--native-writes conflicts with read-only configuration")
     policy_env: dict[str, str] = dict(os.environ)

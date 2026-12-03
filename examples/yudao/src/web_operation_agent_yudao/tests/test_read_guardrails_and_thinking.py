@@ -420,8 +420,8 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         loop_w._ctx = lambda: ctx_w
         self.assertEqual(loop_w._selective_thinking_step_reason(s_w, "修改并保存", {}, taken=3), "")
 
-        # 2. Divergent score columns fire semantic_column_review identically regardless of WOA_SELECTIVE_THINKING;
-        #    when ST is enabled & budget remains, genuine guardrails opt into _st_pre_finish_review.
+        # 2. Divergent score columns fire semantic_column_review;
+        #    when budget remains, genuine guardrails opt into _st_pre_finish_review (and do not when exhausted).
         rows_diff = [{"id": 1, "scores": 5, "descriptionScores": 2, "no": "P001", "merchantOrderId": "M001"}]
         rows_same = [{"id": 1, "scores": 5, "descriptionScores": 5, "no": "P001", "merchantOrderId": "M001"}]
         docs = {"paths": {"/admin-api/product/comment/page": {"get": {"parameters": [], "responses": {}}}}}
@@ -433,38 +433,30 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         self.assertIn("多个评分列", txt)
         self.assertIn("多个单号/编号列", txt)
 
-        turn_off = {"read_tables_used": True, "_st_used": 0}
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            fb_off = loop_sem._finish_feedback(s_sem, turn_off, {"status": "done", "answer": "共1条，评分5，单号P001。"})
-            self.assertNotEqual(fb_off, "")
-            self.assertEqual(fb_off.code, "semantic_column_review")
-            self.assertFalse(bool(turn_off.get("_st_pre_finish_review")))
+        turn_exhausted = {"read_tables_used": True, "_st_used": 2}
+        fb_ex = loop_sem._finish_feedback(s_sem, turn_exhausted, {"status": "done", "answer": "共1条，评分5，单号P001。"})
+        self.assertNotEqual(fb_ex, "")
+        self.assertEqual(fb_ex.code, "semantic_column_review")
+        self.assertFalse(bool(turn_exhausted.get("_st_pre_finish_review")))
 
         turn_on = {"read_tables_used": True, "_st_used": 1}
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            fb_sem = loop_sem._finish_feedback(s_sem, turn_on, {"status": "done", "answer": "共1条，评分5，单号P001。"})
-            self.assertNotEqual(fb_sem, "")
-            self.assertEqual(fb_sem.code, "semantic_column_review")
-            self.assertTrue(turn_on.get("_st_pre_finish_review"))
+        fb_sem = loop_sem._finish_feedback(s_sem, turn_on, {"status": "done", "answer": "共1条，评分5，单号P001。"})
+        self.assertNotEqual(fb_sem, "")
+        self.assertEqual(fb_sem.code, "semantic_column_review")
+        self.assertTrue(turn_on.get("_st_pre_finish_review"))
 
-        # 3. Ceteris paribus: when score columns are identical, doc_nos/clocks do NOT trigger extra bounces under ST=true either
+        # 3. Ceteris paribus: when score columns are identical, doc_nos/clocks do NOT trigger extra bounces
         know_same = _make_knowledge(docs, lambda *_a, **_kw: ({"list": rows_same}, rows_same, 1, True, 1))
         loop_same, _p2, s_same, tables_same, _ctx2, _ev2 = _make_loop(
             "列出本月评价并给出对应支付单号", know=know_same, page_route="/mall/comment"
         )
         know_same.call_api("/admin-api/product/comment/page", {}, row_sink=tables_same.add)
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            self.assertEqual(
-                loop_same._finish_feedback(s_same, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共1条，评分5，单号P001。"}),
-                "",
-            )
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            turn_same_on = {"read_tables_used": True, "_st_used": 0}
-            self.assertEqual(
-                loop_same._finish_feedback(s_same, turn_same_on, {"status": "done", "answer": "共1条，单号P001。"}),
-                "",
-            )
-            self.assertFalse(bool(turn_same_on.get("_st_pre_finish_review")))
+        turn_same_on = {"read_tables_used": True, "_st_used": 0}
+        self.assertEqual(
+            loop_same._finish_feedback(s_same, turn_same_on, {"status": "done", "answer": "共1条，单号P001。"}),
+            "",
+        )
+        self.assertFalse(bool(turn_same_on.get("_st_pre_finish_review")))
 
     def test_p1_edge_cases_money_filters_sql_pagination_and_cte(self):
         # 1. P1-2: discountPrice / accountBalance / partialPayAmount not dropped by 'count'/'部分'

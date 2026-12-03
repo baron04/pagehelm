@@ -49,7 +49,7 @@ Reference implementations live in `testapps/contacts/adapter.py` (`TypedWriteSpe
 
 ## 3. Compiled Flat Writes & Convention Updates (`CompiledWrites` / `ConventionWritePort`)
 
-Writing a bespoke tool for every simple entity does not scale across large admin apps. When an adapter declares `"updates"` in `GoalPort.capabilities()`, PageHelm supports statically vetted flat writes via `CompiledWrites` (`src/web_operation_agent/business/compiled_writes.py`, default mode `WOA_COMPILED_WRITES_MODE=clean_flat`) and `ConventionWritePort` (`src/web_operation_agent/business/convention_writes.py`):
+Writing a bespoke tool for every simple entity does not scale across large admin apps. When an adapter declares `"updates"` in `GoalPort.capabilities()`, PageHelm supports statically vetted flat writes (`clean_flat`) via `CompiledWrites` (`src/web_operation_agent/business/compiled_writes.py`) and `ConventionWritePort` (`src/web_operation_agent/business/convention_writes.py`):
 
 - **Static vetting (`clean_flat`):** Automatically filters out endpoints with password/secret/upload controls, destructive companion deletes, non-symmetric nested payloads, or unverifiable readbacks—exposing only symmetric top-level scalar writes.
 - **Field contract (`ConventionFieldSpec`):** Supports `string`, `integer`, `number`, `boolean`, and `id_array` with fixed-point scaling (`unit_scale`, e.g. `100` for cents), timestamp formats (`epoch_ms`, `datetime`, `date`), and automatic exclusion of `DEFAULT_SECRET_FIELD_PATTERN` fields.

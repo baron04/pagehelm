@@ -1,7 +1,6 @@
 """Selective recovery thinking, wire-message normalization, and transient provider retries."""
 from __future__ import annotations
 
-import os
 import random
 import time
 
@@ -9,29 +8,19 @@ from ..modeling.provider import ProviderError
 from ..modeling.reasoning import ReasoningScenario, scenario_options
 from .model_loop_contracts import LoopToolResult
 
+SELECTIVE_THINKING_MAX_CALLS = 2
+SELECTIVE_THINKING_EFFORT = "low"
+SELECTIVE_THINKING_MAX_TOKENS = 2048
+
 
 def _selective_thinking_config() -> tuple[bool, int, str, int]:
-    """Read server policy bounds for selective lightweight recovery thinking (enabled by default; opt out via false/0/off/no)."""
-    raw_enabled = str(os.environ.get("WOA_SELECTIVE_THINKING") or "").strip().lower()
-    if not raw_enabled:
-        enabled = True
-    elif raw_enabled in {"0", "false", "no", "off"}:
-        enabled = False
-    else:
-        enabled = True
-    try:
-        max_calls = int(str(os.environ.get("WOA_SELECTIVE_THINKING_MAX_CALLS") or "2").strip())
-    except ValueError:
-        max_calls = 2
-    max_calls = max(0, min(4, max_calls))
-    raw_effort = str(os.environ.get("WOA_SELECTIVE_THINKING_EFFORT") or "low").strip().lower()
-    effort = raw_effort if raw_effort in {"low", "medium", "high"} else "low"
-    try:
-        max_tokens = int(str(os.environ.get("WOA_SELECTIVE_THINKING_MAX_TOKENS") or "2048").strip())
-    except ValueError:
-        max_tokens = 2048
-    max_tokens = max(256, min(2048, max_tokens))
-    return enabled, max_calls, effort, max_tokens
+    """Return fixed server policy bounds for selective lightweight recovery thinking."""
+    return (
+        True,
+        SELECTIVE_THINKING_MAX_CALLS,
+        SELECTIVE_THINKING_EFFORT,
+        SELECTIVE_THINKING_MAX_TOKENS,
+    )
 
 
 _NON_RECOVERY_ST_ERROR_CODES = frozenset({
@@ -116,12 +105,7 @@ class ModelLoopThinkingMixin:
         *, taken: int, forced_at, stalled_summary: bool,
         step_failed: bool, pre_finish_review: bool,
     ) -> tuple[bool, str, ReasoningScenario]:
-        scenario = getattr(self, "reasoning_scenario", None) or (
-            ReasoningScenario.COMPLEX_PLAN
-            if str(os.environ.get("WOA_REASONING_SCENARIO") or "").strip().lower()
-            == ReasoningScenario.COMPLEX_PLAN.value
-            else ReasoningScenario.ROUTINE
-        )
+        scenario = getattr(self, "reasoning_scenario", None) or ReasoningScenario.ROUTINE
         st_reason = ""
         effective_thinking = scenario != ReasoningScenario.ROUTINE
         if effective_thinking:

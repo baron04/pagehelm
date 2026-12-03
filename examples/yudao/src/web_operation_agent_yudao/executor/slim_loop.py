@@ -1690,22 +1690,19 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
             spec_decorator = _ordinal_spec_decorator(binding, s, operation)
         compiled_fallback_key: tuple[str, str] | None = None
         if operation in ("create_record", "update_record"):
-            from ..writes.convention_writes import get_compiled_writes_mode
-
-            if get_compiled_writes_mode() == "clean_flat":
-                prop_entity, _, _, _ = self._extract_write_operation_shape(operation, inputs if isinstance(inputs, dict) else {})
-                compiled_fallback_key = (operation, prop_entity or "__unknown__")
-                fails = turn.setdefault("_compiled_write_failures", {})
-                if fails.get(compiled_fallback_key, 0) >= 2:
-                    return LoopToolResult(
-                        f"该实体的编译写（{operation}）本轮已连续 2 次预检未通过，已暂停继续重试 compiled write（未触发熔断）。"
-                        "若缺少用户业务字段或枚举值请立即调用 finish(status='need_input', ...) 询问；"
-                        "若因结构/复合字段/字典映射受阻，请立即调用 goto 打开目标业务页面并改用原生表单 fill_fields + then_highlight 交接。",
-                        kind="write",
-                        state="refused",
-                        dispatch="not_dispatched",
-                        error_code="compiled_write_fallback_to_form",
-                    )
+            prop_entity, _, _, _ = self._extract_write_operation_shape(operation, inputs if isinstance(inputs, dict) else {})
+            compiled_fallback_key = (operation, prop_entity or "__unknown__")
+            fails = turn.setdefault("_compiled_write_failures", {})
+            if fails.get(compiled_fallback_key, 0) >= 2:
+                return LoopToolResult(
+                    f"该实体的编译写（{operation}）本轮已连续 2 次预检未通过，已暂停继续重试 compiled write（未触发熔断）。"
+                    "若缺少用户业务字段或枚举值请立即调用 finish(status='need_input', ...) 询问；"
+                    "若因结构/复合字段/字典映射受阻，请立即调用 goto 打开目标业务页面并改用原生表单 fill_fields + then_highlight 交接。",
+                    kind="write",
+                    state="refused",
+                    dispatch="not_dispatched",
+                    error_code="compiled_write_fallback_to_form",
+                )
         result = super()._propose(s, writes, operation, inputs, turn, spec_decorator=spec_decorator)
         self._record_verified_create(s, operation, orig_inputs, result, turn=turn)
         if (

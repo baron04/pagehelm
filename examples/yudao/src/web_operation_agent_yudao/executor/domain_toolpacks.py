@@ -11,7 +11,7 @@ from web_operation_agent.goal.domain_packs import (
     select_active_domains,
 )
 
-from ..writes.convention_writes import build_yudao_write_directory, get_compiled_writes_mode
+from ..writes.convention_writes import build_yudao_write_directory
 from .page_module_context import entity_module, resolve_effective_module
 
 YUDAO_ACTIVE_DOMAIN_HEADER = "当前激活业务域契约（仅覆盖本轮命中域；跨域时可调 switch_domain 追加）："
@@ -393,7 +393,6 @@ def _compact_domain_writes(
     relations = [e for e in entries if e["kind"] == "compiled_relation"]
     excluded = [e for e in entries if e["kind"] == "excluded_create"]
 
-    mode = get_compiled_writes_mode()
     prompt_cf = str(prompt or "").casefold()
     segments: list[str] = []
     if dedicated:
@@ -427,9 +426,6 @@ def _compact_domain_writes(
     def _summarize_list(tag: str, items: list[dict], *, show_req: bool = False) -> None:
         if not items:
             return
-        if mode != "clean_flat" and len(items) <= 20:
-            segments.append(f"{tag}[" + "、".join(_format_item(e, show_req=show_req) for e in items) + "]")
-            return
         prioritized: list[dict] = []
         seen_ents: set[str] = set()
         for e in items:
@@ -440,18 +436,11 @@ def _compact_domain_writes(
             if e.get("kind") == "compiled_aggregate_update" and e["entity"] not in seen_ents:
                 seen_ents.add(e["entity"])
                 prioritized.append(e)
-        if mode == "clean_flat":
-            if prioritized:
-                shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:4])
-                segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，按需调search_api查精确实体)")
-            else:
-                segments.append(f"{tag}(全域共{len(items)}项；按需调search_api查精确实体)")
-        elif prioritized:
-            shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:8])
-            segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，调search_api查全量)")
+        if prioritized:
+            shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:4])
+            segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，按需调search_api查精确实体)")
         else:
-            prefixes = sorted({"/".join(e["entity"].split("/")[:2]) for e in items})
-            segments.append(f"{tag}(全域{len(items)}项：{'、'.join(prefixes[:8])}；调search_api查精确实体)")
+            segments.append(f"{tag}(全域共{len(items)}项；按需调search_api查精确实体)")
 
     _summarize_list("create_record", creates, show_req=True)
     _summarize_list("update_record", updates, show_req=False)
@@ -491,60 +480,20 @@ def resolve_yudao_domain_fuzzy(token: str) -> DomainToolpack | None:
     return best[1] if best is not None else None
 
 
-def _effective_write_contract_text(pack: DomainToolpack, mode: str) -> str:
-    if mode == "full":
-        return pack.write_contract_text
-    if mode == "skills_only":
-        overrides = {
-            "crm": (
-                "客户/联系人/线索/跟进/回款计划用专用 propose_operation；"
-                "实际回款登记等非专用实体打开目标页面原生表单预填并用 then_highlight 标出提交按钮交接（修改既有记录前先核对精确名称与编号；若指定回款计划无权或已用，如实说明或追问，严禁擅自调 crm_receivable_plan_create 代建计划）。"
-            ),
-            "erp_wms": (
-                "ERP 单据审批/反审批用 propose_operation('erp_document_status', {document_type,no,action})；"
-                "ERP 供应商/客户/仓库/产品/计量单位/账户与采购订单/销售订单/采购入库单新建用专用 propose_operation；"
-                "其余实体（如 WMS 仓库、其它出入库单据、结算账户开关等）：无表单弹窗的行内状态开关用 request_submit(index=...)，表单/弹窗新建修改先核对精确记录再预填并用 then_highlight 交接。"
-            ),
-            "mall_promotion": (
-                "已停用支付/退款网关高危动作如实说明安全围栏；品牌/分类/优惠券启停/秒杀关闭/会员档案更新/会员标签分组/商品评价回复用专用 propose_operation；"
-                "行内上下架/启停开关用 request_submit(index=...)；其余商品新建修改打开目标页核对记录后原生表单预填交接。"
-            ),
-            "fms_pay": (
-                "常用摘要/科目增改与凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create）；"
-                "其余凭证修改或未覆盖财务实体打开目标页面原生表单预填并 then_highlight 保存按钮交接（无表单行内启停按钮用 request_submit）；"
-                "注意区分日历月与账套当前会计期（year/period）。"
-            ),
-            "hrm": (
-                "人事员工新建、档案修改与调薪/定薪统一打开对应 HRM 页面原生表单预填字段并用 then_highlight 标出保存按钮交由用户点击确认（无表单行内按钮用 request_submit）。"
-            ),
-            "oa_bpm": (
-                "OA 公告发布（oa_announcement_create）、办公用品领用（oa_supply_apply_create）、日程增改（oa_schedule_*）与流程分类（bpm_category_create）用专用 propose_operation；"
-                "无表单行内启停开关用 request_submit(index=...)；其余会议室与审批流申请走页面原生表单预填交接。"
-            ),
-            "mes_iot": (
-                "MES 主数据、设备、计划与工单的新增/修改统一打开目标页面核对精确记录后预填原生表单并用 then_highlight 标出保存按钮交接（行内无表单启停按钮用 request_submit）。"
-            ),
-            "system_infra": (
-                "system/user 新建含密码硬排除（直接建号报 cannot；仅草稿预填可填非密码项）；部门/岗位/通知公告用专用 propose_operation；"
-                "行内状态开关用 request_submit(index=...)；分配角色/菜单权限及用户/角色表单修改统一打开对应页面目标行弹窗勾选/预填并用 then_highlight 标出确定按钮交接。"
-            ),
-        }
-        return overrides.get(pack.domain_id, pack.write_contract_text)
-    if mode == "clean_flat":
-        fallback = "若实体未纳入编译写或预检遇到字段/外键/明细结构不匹配，立即改走目标页面原生表单预填并用 then_highlight 交接。"
-        if pack.domain_id == "crm":
-            return f"{pack.write_contract_text} {fallback}"
-        if pack.domain_id == "fms_pay":
-            return f"常用摘要/科目/凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create），扁平配置/开关可用 clean_flat 编译写，fms/voucher 修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。{fallback}"
-        if pack.domain_id == "hrm":
-            return (
-                "扁平人事记录（如招聘岗位/候选人）可用 create_record/update_record；"
-                f"含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。{fallback}"
-            )
-        if pack.domain_id == "system_infra":
-            return f"system/user 新建含密码硬排除（仅草稿预填可填非密码项）；部门/岗位/通知公告等用专用 propose_operation 或干净扁平编译写，dict-data 与角色/权限弹窗分配等走原生表单或弹窗勾选交接。{fallback}"
-        return f"优先使用专用 propose_operation 与干净扁平编译写（create_record/update_record/toggle_record_status/assign_record_relations）；{fallback}"
-    return pack.write_contract_text
+def _effective_write_contract_text(pack: DomainToolpack) -> str:
+    fallback = "若实体未纳入编译写或预检遇到字段/外键/明细结构不匹配，立即改走目标页面原生表单预填并用 then_highlight 交接。"
+    if pack.domain_id == "crm":
+        return f"{pack.write_contract_text} {fallback}"
+    if pack.domain_id == "fms_pay":
+        return f"常用摘要/科目/凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create），扁平配置/开关可用 clean_flat 编译写，fms/voucher 修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。{fallback}"
+    if pack.domain_id == "hrm":
+        return (
+            "扁平人事记录（如招聘岗位/候选人）可用 create_record/update_record；"
+            f"含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。{fallback}"
+        )
+    if pack.domain_id == "system_infra":
+        return f"system/user 新建含密码硬排除（仅草稿预填可填非密码项）；部门/岗位/通知公告等用专用 propose_operation 或干净扁平编译写，dict-data 与角色/权限弹窗分配等走原生表单或弹窗勾选交接。{fallback}"
+    return f"优先使用专用 propose_operation 与干净扁平编译写（create_record/update_record/toggle_record_status/assign_record_relations）；{fallback}"
 
 
 def format_domain_contract(
@@ -561,8 +510,7 @@ def format_domain_contract(
     if pack.read_contract_text:
         parts.append(pack.read_contract_text)
     if writes_enabled:
-        mode = get_compiled_writes_mode()
-        w_text = _effective_write_contract_text(pack, mode)
+        w_text = _effective_write_contract_text(pack)
         if w_text:
             parts.append(w_text)
         prog_writes = _compact_domain_writes(pack.domain_id, docs=docs, source=source, ui=ui, prompt=prompt)

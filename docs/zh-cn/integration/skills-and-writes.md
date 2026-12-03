@@ -49,7 +49,7 @@ skills/<kebab-case-name>/
 
 ## 三、编译型扁平写入与约定更新（`CompiledWrites` / `ConventionWritePort`）
 
-大型管理后台包含数十个简单编辑实体，逐一编写专用写工具维护成本过高。在 `GoalPort.capabilities()` 声明 `"updates"` 后，PageHelm 支持通过 `CompiledWrites`（`src/web_operation_agent/business/compiled_writes.py`，默认模式 `WOA_COMPILED_WRITES_MODE=clean_flat`）与 `ConventionWritePort`（`src/web_operation_agent/business/convention_writes.py`）自动派生受控扁平写操作：
+大型管理后台包含数十个简单编辑实体，逐一编写专用写工具维护成本过高。在 `GoalPort.capabilities()` 声明 `"updates"` 后，PageHelm 支持通过 `CompiledWrites`（`src/web_operation_agent/business/compiled_writes.py`）与 `ConventionWritePort`（`src/web_operation_agent/business/convention_writes.py`）自动派生经静态清洗的扁平写操作（`clean_flat`）：
 
 - **三道静态清洗（`clean_flat`）**：自动剔除含密码/敏感字段/文件上传、伴生删建副作用、复杂非对称嵌套子表或无法同账号回读验证的接口，仅放行读写对称的顶层扁平写入。
 - **字段规范（`ConventionFieldSpec`）**：面向 `string`、`integer`、`number`、`boolean`、`id_array` 标量字段，支持定点单位缩放（`unit_scale`，如人民币分 `100`）与时间戳格式（`epoch_ms`、`datetime`、`date`），自动排除 `DEFAULT_SECRET_FIELD_PATTERN` 敏感字段。

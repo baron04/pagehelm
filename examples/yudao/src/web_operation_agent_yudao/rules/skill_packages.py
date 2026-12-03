@@ -43,12 +43,7 @@ _SHARED_REFERENCES = {
 }
 
 
-def packaged_skills(*, include_convention_mutation: bool | None = None):
-    from ..writes.convention_writes import get_compiled_writes_mode
-
-    mode = get_compiled_writes_mode()
-    if include_convention_mutation is None:
-        include_convention_mutation = mode != "skills_only"
+def packaged_skills(*, include_convention_mutation: bool = True):
     root = resources.files("web_operation_agent_yudao").joinpath("skills")
     shared_root = resources.files("web_operation_agent_yudao").joinpath("skill_references")
     shared = {name: shared_root.joinpath(name).read_bytes() for name in _SHARED_REFERENCES}

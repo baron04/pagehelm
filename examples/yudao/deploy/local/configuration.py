@@ -313,25 +313,9 @@ def load_model_environment() -> dict:
         ) from exc
     keys = (
         "AGENT_OPENAI_BASE_URL", "AGENT_OPENAI_API_KEY", "AGENT_OPENAI_MODEL",
-        "AGENT_PROVIDER", "AGENT_MODEL_SELF_HOSTED", "WOA_READ_ONLY", "WOA_NATIVE_WRITES",
+        "AGENT_PROVIDER", "AGENT_MODEL_SELF_HOSTED", "WOA_READ_ONLY",
     )
     out = {key: str(resolved[key]) for key in keys if resolved.get(key)}
-    raw_dot_env = {}
-    env_file = ROOT / ".env"
-    if env_file.is_file():
-        from web_operation_agent.modeling.client import load_env
-        raw_dot_env = load_env(env_file)
-    for opt_key in (
-        "WOA_COMPILED_WRITES_MODE",
-        "WOA_REASONING_SCENARIO",
-        "WOA_SELECTIVE_THINKING",
-        "WOA_SELECTIVE_THINKING_EFFORT",
-        "WOA_SELECTIVE_THINKING_MAX_CALLS",
-        "WOA_SELECTIVE_THINKING_MAX_TOKENS",
-    ):
-        val = os.environ.get(opt_key) or raw_dot_env.get(opt_key)
-        if val:
-            out[opt_key] = str(val).strip()
     numeric = {
         "daily_allowance_cny": "WOA_DAILY_ALLOWANCE_CNY",
         "daily_total_cap_cny": "WOA_DAILY_TOTAL_CAP_CNY",

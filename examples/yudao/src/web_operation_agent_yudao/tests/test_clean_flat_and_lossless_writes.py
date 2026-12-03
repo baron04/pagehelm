@@ -17,10 +17,8 @@ from web_operation_agent_yudao.executor.slim_loop import YudaoLoopProcedures
 from web_operation_agent_yudao.goal_compat.goal import YudaoGoalData
 from web_operation_agent_yudao.rules.compiled_write_source import compile_yudao_write_catalog
 from web_operation_agent_yudao.rules.ui_source import UiSource
-from web_operation_agent_yudao.writes.convention_writes import (
-    YudaoConventionWritePort,
-    _prune_catalog_for_mode,
-)
+from web_operation_agent_yudao.writes.convention_catalog import _prune_clean_flat_catalog
+from web_operation_agent_yudao.writes.convention_writes import YudaoConventionWritePort
 from web_operation_agent_yudao.writes.native_submit import YudaoSubmitPort
 from web_operation_agent_yudao.writes.write_definitions import USER_RELATION
 from web_operation_agent_yudao.writes.write_domain_ops import domain_op_tools
@@ -603,7 +601,7 @@ class P56T14Wave1Tests(unittest.TestCase):
             ui_metadata_fn=lambda *a, **kw: ({}, {}, {}),
             enable_cat5_master_detail_creates=True,
         )
-        cf = _prune_catalog_for_mode(raw, "clean_flat")
+        cf = _prune_clean_flat_catalog(raw)
         # MES work-order enters clean_flat Create & Update with structural FK bindings
         self.assertIn("mes/pro/work-order", cf["creates"])
         self.assertIn("mes/pro/work-order", cf["updates"])
@@ -623,7 +621,7 @@ class P56T14Wave1Tests(unittest.TestCase):
         self.assertNotIn("oa/room-lossy", cf["updates"])
 
         # Empty/missing update_get_props must fail closed for scalar-array updates (P1-7)
-        cf_no_get_props = _prune_catalog_for_mode({**raw, "update_get_props": {}}, "clean_flat")
+        cf_no_get_props = _prune_clean_flat_catalog({**raw, "update_get_props": {}})
         self.assertNotIn("oa/room", cf_no_get_props["updates"])
 
     # ------------------------------------------------------------------

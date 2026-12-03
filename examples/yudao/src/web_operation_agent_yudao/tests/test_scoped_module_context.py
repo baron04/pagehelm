@@ -45,11 +45,9 @@ from web_operation_agent_yudao.goal_compat.page_goals import NativePageGoalPort
 from web_operation_agent_yudao.host.application import YudaoApplication
 from web_operation_agent_yudao.rules.skill_packages import packaged_skills
 from web_operation_agent_yudao.writes.convention_writes import (
-    YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY,
     YUDAO_WRITE_ROUTE_CAPABILITY,
     YudaoConventionWritePort,
     build_yudao_write_directory,
-    get_compiled_writes_mode,
     get_yudao_write_route_capability,
     yudao_convention_tools,
 )
@@ -380,63 +378,39 @@ class ScopedModuleContextTests(unittest.TestCase):
         docs = _sample_openapi()
         client = _StubClient()
 
-        # 1. `skills_only`: 53 curated Skill operations stay intact, 0 compiled tools, startup succeeds!
-        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "skills_only"}):
-            self.assertEqual(get_compiled_writes_mode(), "skills_only")
-            self.assertEqual(get_yudao_write_route_capability(), YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY)
-            self.assertEqual(yudao_convention_tools(client, YudaoGoalData(client, docs)), ())
-            skills = packaged_skills()
-            skill_names = {s.name for s in skills.artifacts}
-            self.assertNotIn("convention-record-mutation", skill_names)
-            self.assertEqual(len(skill_names), 24)
+        # 1. Fixed clean_flat capability: curated Skill operations + statically vetted flat compiled writes.
+        self.assertEqual(get_yudao_write_route_capability(), YUDAO_WRITE_ROUTE_CAPABILITY)
+        self.assertEqual(len(packaged_skills(include_convention_mutation=False).artifacts), 24)
+        self.assertIn("convention-record-mutation", {s.name for s in packaged_skills().artifacts})
 
-            app = YudaoApplication(
-                "http://localhost:40001",
-                None,
-                docs,
-                client=client,
-                native_tabs=True,
-                native_navigation=True,
-                page_write_guard="/woa/page-guard.js",
-                native_writes=True,
-            )
-            op_names = {d.name for d in app.ports.operations.tools.definitions}
-            self.assertEqual(len(op_names), 56)
-            self.assertNotIn("create_record", op_names)
-            self.assertEqual(resolve_write_route_capability(app.goal_port), YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY)
+        skills_only_cap = WriteRouteCapability(
+            compiled_api_writes=False,
+            inline_row_status_submit=True,
+            page_form_mode="prefill_handoff",
+        )
+        rules = structured_write_routing_rules(skills_only_cap, ops_available=True)
+        self.assertNotIn("create_record", rules)
+        self.assertIn("统一打开目标业务页面的原生表单", rules)
 
-            rules = structured_write_routing_rules(YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY, ops_available=True)
-            self.assertNotIn("create_record", rules)
-            self.assertIn("统一打开目标业务页面的原生表单", rules)
+        base = system_text(user="管理员", date="2026-11-28", tz="Asia/Shanghai")
+        applied = apply_write_route_capability(
+            base,
+            skills_only_cap,
+            native_submit=True,
+            direct_skill_operations=True,
+            ops_available=True,
+        )
+        self.assertNotIn("create_record", applied)
 
-            base = system_text(user="管理员", date="2026-11-28", tz="Asia/Shanghai")
-            applied = apply_write_route_capability(
-                base,
-                YUDAO_SKILLS_ONLY_WRITE_ROUTE_CAPABILITY,
-                native_submit=True,
-                direct_skill_operations=True,
-                ops_available=True,
-            )
-            self.assertNotIn("create_record", applied)
+        # 2. clean_flat keeps clean flat `wms/warehouse` (`code` + `name`), prunes unbound required `*Id` (`mes/dv/check-plan` `machineryTypeId`)
+        wdir = build_yudao_write_directory(docs=docs)
+        compiled_creates = {e["entity"] for e in wdir if e["kind"] == "compiled_create"}
+        self.assertIn("wms/warehouse", compiled_creates)
+        self.assertNotIn("mes/dv/check-plan", compiled_creates)
 
-            for pack in YUDAO_DOMAIN_PACKS:
-                rendered = format_domain_contract(pack, writes_enabled=True, docs=docs)
-                self.assertNotIn("create_record", rendered)
-                self.assertNotIn("assign_record_relations", rendered)
-
-        # 2. Default (unset `WOA_COMPILED_WRITES_MODE`) resolves to `clean_flat`: keeps clean flat `wms/warehouse` (`code` + `name`), prunes unbound required `*Id` (`mes/dv/check-plan` `machineryTypeId`)
-        env_no_mode = {k: v for k, v in os.environ.items() if k != "WOA_COMPILED_WRITES_MODE"}
-        with patch.dict(os.environ, env_no_mode, clear=True):
-            self.assertEqual(get_compiled_writes_mode(), "clean_flat")
-            self.assertEqual(get_yudao_write_route_capability(), YUDAO_WRITE_ROUTE_CAPABILITY)
-            wdir = build_yudao_write_directory(docs=docs)
-            compiled_creates = {e["entity"] for e in wdir if e["kind"] == "compiled_create"}
-            self.assertIn("wms/warehouse", compiled_creates)
-            self.assertNotIn("mes/dv/check-plan", compiled_creates)
-
-            # Page-module boost in `search_write_directory`
-            hits_wms = search_write_directory("新建仓库", docs=docs, page_route="/wms/receipt-order")
-            self.assertEqual(hits_wms[0]["entity"], "wms/warehouse")
+        # Page-module boost in `search_write_directory`
+        hits_wms = search_write_directory("新建仓库", docs=docs, page_route="/wms/receipt-order")
+        self.assertEqual(hits_wms[0]["entity"], "wms/warehouse")
 
     def test_p56c_002_crm_page_suppresses_product_convention_and_ranks_search_api(self):
         from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
@@ -611,10 +585,7 @@ class ScopedModuleContextTests(unittest.TestCase):
                 enum_tokens_fn=port.enum_provenance_tokens,
             )
 
-    def test_retired_skills_plus_light_mode_is_rejected(self):
-        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "skills_plus_light"}):
-            with self.assertRaises(ValueError):
-                get_compiled_writes_mode()
+    def test_light_capability_omits_create_update_rules(self):
         light_cap = WriteRouteCapability(
             compiled_api_writes=True,
             compiled_create_update_writes=False,
@@ -830,14 +801,7 @@ class ScopedModuleContextTests(unittest.TestCase):
         )
         self.assertIsNone(loop._precheck_load_skill(s_explicit, fake_writes, "erp-warehouse-maintenance", {}))
 
-        # 2. Opt 2: skills_only domain contracts have zero residual compiled-write names
-        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "skills_only"}):
-            for pack in YUDAO_DOMAIN_PACKS:
-                rendered = format_domain_contract(pack, writes_enabled=True, docs=_sample_openapi())
-                for legacy_tool in ("create_record", "update_record", "toggle_record_status", "assign_record_relations"):
-                    self.assertNotIn(legacy_tool, rendered)
-
-        # 3. Opt 3: _ordinal_wrong_row_target catches mismatched native edit form record_id
+        # 2. Opt 3: _ordinal_wrong_row_target catches mismatched native edit form record_id
         loop._ctx = lambda: SimpleNamespace(
             ordinal_binding=SimpleNamespace(
                 status="bound",
