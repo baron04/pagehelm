@@ -3,7 +3,7 @@ title: 写入安全与隐私边界
 description: 写入权限边界、WOA_READ_ONLY 熔断开关、WritePipeline 写入管道、客户端防遮挡门禁、凭据脱敏、SourceTree 白名单与 CSP 要求。
 ---
 
-PageHelm 的写入能力范围由接入方在适配器与 Skill 中显式声明：未注册写操作的实体只能读取与表单预填；已注册的写入操作默认可用，且每笔变更都必须经过 `WritePipeline`（`src/web_operation_agent/business/write_pipeline.py`）——先构建并校验结构化差异，再由操作员在可见审批卡片上确认，最后在单飞锁下复读、至多派发一次并同账号回读核验。
+PageHelm 的写入能力范围由接入方在适配器与 Skill 中显式声明：未注册写操作的实体只能读取与表单预填；已注册的写入操作默认可用，且每笔变更都必须经过 `WritePipeline`（`src/web_operation_agent/business/write_pipeline.py`）——先构建并校验结构化差异，再由操作员在可见审批卡片上确认，最后在并发互斥锁（single-flight）下复读、至多派发一次并同账号回读核验。
 
 ## 一、写入边界与只读熔断开关（`WOA_READ_ONLY`）
 
@@ -16,13 +16,13 @@ PageHelm 的写入能力范围由接入方在适配器与 Skill 中显式声明�
 
 系统提示词、Skill 文档、源码片段或历史会话记忆均不能凭空授予写权限；写入必须绑定适配器声明的类型化写操作，并经操作员当次确认。
 
-服务端还可以用 `WOA_WRITE_ACTORS` 只向列出的租户或用户开放写入（不设则全部开放），并用 `WOA_WRITE_LIMIT_PER_HOUR` 限制单个用户在滚动一小时内执行的已批准写入次数（不设则不限）。两者同时作用于接口写入与原生表单提交，次数上限由同一用户的所有会话共享，并且都在展示审批卡之前检查，不会出现先请用户批准、再拒绝执行的情况。
+服务端还可以通过 `WOA_WRITE_ACTORS` 只向指定租户或用户开放写入（不设则全部开放），并通过 `WOA_WRITE_LIMIT_PER_HOUR` 限制单个用户在滚动一小时内的已批准写入次数（不设则不限，默认由 `SQLiteWriteRateLimit` 持久化，多实例可换用 `RedisWriteRateLimit`）。两者同时作用于 API 写入与经审定的页面提交动作（`request_submit`），配额在同一用户的各会话间共享，且都在展示审批卡之前校验，避免出现“先请用户批准、再被限流拒绝”的情况。
 
-原生表单提交时，每个新值都必须来自用户的话、本轮读到的记录或结果，或字段原有内容。审批卡会标出不是用户原话的值，方便用户看清哪些值取自页面。
+当页面提交动作（`request_submit`）携带字段值时，每个新值都必须来自用户原话、本轮读取到的记录或结果，或字段原有内容。审批卡会标出非用户原话的值，便于操作员核对来源。
 
 ## 二、`WritePipeline` 写入管道
 
-`WritePipeline` 统一承接四条写入路径（Skill 类型化写工具、约定平铺更新/状态切换、类型化状态操作与原生表单提交），按六个阶段 `(a)–(f)` 顺序推进：
+`WritePipeline` 统一承接四条写入路径（Skill 类型化写工具、约定平铺更新/状态切换、类型化状态操作与经审定的页面提交动作），按六个阶段 `(a)–(f)` 顺序推进：
 
 ```text
   (a) 提案准备与结构化校验
@@ -32,13 +32,13 @@ PageHelm 的写入能力范围由接入方在适配器与 Skill 中显式声明�
         - 按需生成 MutationPrefillOffer（供用户改选“仅预填，自行提交”）
          |
          v
-  (b) 鲜活可见审批与单次消费
+  (b) 当次可见审批与单次消费
         - Shadow DOM 面板渲染“旧值 -> 新值”差异与副作用说明
         - 客户端 VisibilityGate 校验可见占比 >= 0.9、连续露出 >= 400ms、event.isTrusted === true
         - 审批决定单次消费（重复提交返回 409）；用户也可选择预填交接或拒绝
          |
          v
-  (c) 单飞并发锁与意图落盘
+  (c) 并发互斥锁与意图落盘
         - InflightWriteTracker.single_flight(proposal.content_digest, consume_on_enter=True)
         - 派发前在 SQLiteMutationJournal 记录 mutation_claimed
          |
@@ -74,7 +74,7 @@ PageHelm 在 URL 边界、DOM 快照、审计日志、回放导出与模型请�
 1. **接力参数与凭据赋值清洗（`src/web_operation_agent/privacy.py`）**：
    - 基线接力键集合 `SESSION_HANDOFF_KEYS`（`externalLoginKey`、`externaLoginKey`、`externLoginKey`、`jsessionid`）支持各适配器通过 `SessionHandoffPolicy.extending(port.session_handoff_query_keys)` 扩展。
    - `SENSITIVE_CREDENTIAL_ASSIGNMENT` 匹配 `password`、`passwd`、`pwd`、`secret`、`token`、`access_token`、`refresh_token`、`id_token`、`api_key`、`authorization` 等赋值形式，并通过递归 URL 解码检查（`url_decode_depth=3`）识别多重编码绕过。
-2. **模型出站非内容审计（`src/web_operation_agent/modeling/egress.py`）**：
+2. **模型出站零正文审计（`src/web_operation_agent/modeling/egress.py`）**：
    - `AuditedChat` 包装底层模型客户端（兼容 `complete` 与 `complete_cancellable`），每次发送前执行 `ProviderEgressPolicy.inspect(messages, tools)` 并在审计账本中写入不含业务正文的 `provider_egress` 事件。
 3. **Trace 回放写出复检（`src/web_operation_agent/state/traceview.py`）**：
    - 导出回放 HTML 前再次以 `url_decode_depth=3` 扫描全部投影字段；若检出残留凭据模式，拒绝写出原文，仅保留事件结果状态。
@@ -91,7 +91,7 @@ PageHelm 在 URL 边界、DOM 快照、审计日志、回放导出与模型请�
 
 来自页面 DOM 文本、业务记录备注、Skill Markdown 或模型输出的内容均视为不可信输入：
 
-- 不可信文本不能签发 `approval_id`、绕过 `WOA_READ_ONLY` 开关、放宽 `SourceTree` 白名单或跳过单飞锁。
+- 不可信文本不能签发 `approval_id`、绕过 `WOA_READ_ONLY` 开关、放宽 `SourceTree` 白名单或跳过并发互斥锁。
 - 审批卡片展示的结构化差异由服务端 `validate_details` 校验，不依赖前端自由拼接文本。
 - 传输协议遇到未知字段或越界载荷时直接抛出类型化 `RemoteProtocolError`，不依赖匹配异常文本做兜底恢复。
 

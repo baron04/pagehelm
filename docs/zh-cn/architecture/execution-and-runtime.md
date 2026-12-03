@@ -11,7 +11,7 @@ description: 单轮预算 TurnBudget、并发读取有序提交、Decimal 汇总
 用户输入目标
    |
    v
-TurnHarness（会话绑定、动作围栏、审批监视器、链路追踪）
+TurnHarness（会话绑定、动作边界校验、审批监视器、链路追踪）
    |
    +--> TurnBudget(steps, seconds)  <-- 单一共享步数计数与单调时钟
    |       - 每次模型请求（含重试）消耗 1 步
@@ -22,7 +22,7 @@ ModelDrivenTurnExecutor 主循环
    |---> 并发纯读 Worker ---------> 主线程按序提交 (t1, ev_*)
    |---> 受控浏览器动作 ----------> PageSettleWatch（80ms 静默 / 最长 2s）
    |---> finish(table_ref=...) ---> Shadow DOM 面板渲染 <DataTable>
-   |---> finish(status="need_input", options=[...]) ---> 可点选消歧选项
+   |---> finish(status="need_input", options=[...]) ---> 可点选澄清选项
 ```
 
 `TurnBudget`（`src/web_operation_agent/execution/budget.py`）对整轮交互施加单一原子步数与挂钟时间上限（不计人工等待审批的时间）：
@@ -57,7 +57,7 @@ ModelDrivenTurnExecutor 主循环
 - **隔离与生命周期**：使用 `sqlite3.connect(":memory:", cached_statements=0)` 且设置 `SQLITE_LIMIT_ATTACHED = 0`，本轮结束后调用 `TurnTables.close()` 立即释放。
 - **容量与超时上限**：详见 [配置与通信协议](../reference/protocol-and-configuration.md)（单轮最多 36 张表、单表 5000 行 / 128 列，预览上限 200 行 / 14000 字符，单条 SQL 超时 1.5 秒）。
 - **只读白名单**：仅允许单条 `SELECT` 或 `WITH` 语句（其他语句返回 `sql_refused`）；保留字符串字面量的前提下剥离注释，仅白名单放行纯函数（`abs`、`avg`、`coalesce`、`count`、`date`、`datetime`、`dense_rank`、`group_concat`、`json_extract`、`lag`、`lead`、`rank`、`round`、`row_number`、`strftime`、`sum` 等）。
-- **脱敏入表与时间辅助列**：建表时自动跳过敏感命名列并用 `SessionHandoffPolicy` 清洗内容，同时自动为 13 位 epoch 毫秒时间戳列旁附本地可读时间列，避免模型在 SQL 日期筛选中漏除 1000 或遗漏时区。
+- **脱敏入表与时间辅助列**：建表时自动跳过敏感命名列并用 `SessionHandoffPolicy` 清洗内容，同时自动为 13 位 epoch 毫秒时间戳列附带本地可读时间列，避免模型在 SQL 日期筛选中漏除 1000 或遗漏时区。
 
 ### 按需恢复思考与页面作用域上下文
 

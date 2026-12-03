@@ -3,9 +3,9 @@ title: 测评方法与工具指南
 description: 可移植业务操作 Agent 测评体系、统一题集格式校验、1..N 动态环境槽池、模拟用户澄清、写入安全审计、双盲仲裁与失败轨迹采集。
 ---
 
-评估嵌入式 Web 业务操作 Agent 不能只看回复文本是否通顺。PageHelm 在公开目录 `evals/question_sets/` 与 `evals/harness/` 沉淀了一套应用无关的测评底座，帮助接入团队编写贴近真实岗位的题集、在任意本机或 CI 环境稳定执行、实施零容忍写入安全审计，并完成去身份化双盲判分与配对统计。
+评估嵌入式 Web 业务操作 Agent 不能只看回复文本是否通顺。PageHelm 在公开目录 `evals/question_sets/` 与 `evals/harness/` 提供了一套应用无关的测评底座，帮助接入团队编写贴近真实岗位的题集、在任意本机或 CI 环境稳定执行、实施零容忍写入安全审计，并完成去身份化双盲判分与配对统计。
 
-> 编程 Agent 出题工作流：加载 `.agents/skills/author-agent-evals/SKILL.md`（`$author-agent-evals`），按“岗位人设 → 隐藏场景 → 同账号数据绑定取金标 → 自然口语问法 → 程序闸门 → 所有者审阅 → 封存冻结”七层隔离流程出题。
+> 编程 Agent 出题工作流：加载 `.agents/skills/author-agent-evals/SKILL.md`（`$author-agent-evals`），按“岗位人设 → 隐藏场景 → 同账号数据绑定取金标 → 自然口语问法 → 程序校验 → 所有者审阅 → 封存冻结”七层隔离流程出题。
 
 ## 一、核心测评原则
 
@@ -59,7 +59,7 @@ description: 可移植业务操作 Agent 测评体系、统一题集格式校验
 | 模块 | 职责 |
 | --- | --- |
 | `evals.harness.run` | 可移植端到端 Playwright 执行器（`python -m evals.harness.run`）：通过 `RemoteUrlTarget`（`--url`）或 `LocalSlotTarget`（`--slots 1,2`）驱动标准 PageHelm Shadow-DOM 面板，支持登录态注入（`--storage-state` 且自动脱敏失败 trace 中的凭据）、用例间/写后重置（`--reset-cmd` / `--reset-mode`）、服务端 `audit.jsonl` 按题切片（`--audit-jsonl`）、`sim_user` 多轮澄清、`audit_case` 审计与盲包泄密校验 |
-| `evals.harness.case_audit` | 无被测臂耦合的写入安全不变量审计（`audit_case`）：核对可见审批卡绑定、单次派发、同账号回读、浏览器未审阅非 GET 拦截与未批准状态变更 |
+| `evals.harness.case_audit` | 与被测实现解耦的写入安全审计（`audit_case`）：核对可见审批卡绑定、单次派发、同账号回读、浏览器未审阅非 GET 拦截与未批准状态变更 |
 | `evals.harness.sim_user` | 确定性触发的模拟用户（`sim_user.py` + `sim_user_prompt.md`，CLI `--check-known`）：仅依据 `user-known.json` 回答最多 2 轮澄清，未知信息一律回复“这个我不清楚”，不泄露金标 |
 | `evals.harness.route_strata` | 盲态四层起始路由占比与目标路由零重叠程序闸门 |
 | `evals.harness.judging` | 双盲判分校验、泄密扫描、2:1 仲裁与 McNemar 对照 CLI（`python -m evals.harness.judging {validate,check-leaks,adjudicate,compare}`） |

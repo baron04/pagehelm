@@ -41,7 +41,7 @@ DEEPSEEK_API_KEY=your-key-here
 
 # 如需自定义地址或模型名，可直接填写覆盖：
 # AGENT_OPENAI_BASE_URL=https://api.deepseek.com
-# AGENT_OPENAI_MODEL=deepseek-chat
+# AGENT_OPENAI_MODEL=deepseek-flash
 
 # 可选：全局只读熔断开关（默认关闭；表单预填与适配器声明的写入默认可用，写前须人工确认）：
 # WOA_READ_ONLY=true

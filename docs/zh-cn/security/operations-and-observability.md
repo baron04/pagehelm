@@ -3,20 +3,21 @@ title: 部署、运维与排障
 description: 打包与运行时部署契约、优雅停机与探针、SQLite WAL 一致性备份与恢复、INDETERMINATE 人工对账、三层预算控制、OTLP 遥测与排障。
 ---
 
-本页覆盖 PageHelm 的生产打包契约与日常运维：交付形态与反代要求（由接入方按自身 CI/CD 或云平台部署）、健康探针与停机排空、SQLite 一致性备份与隔离恢复、未知状态写入（`INDETERMINATE`）对账、三层费用上限、无内容泄露遥测及常见故障处理。
+本页覆盖 PageHelm 的生产打包契约与日常运维：交付形态与反代要求（由接入方按自身 CI/CD 或云平台部署）、健康探针与停机排空、SQLite 一致性备份与隔离恢复、未知状态写入（`INDETERMINATE`）对账、三层费用上限、零正文遥测及常见故障处理。
 
 ## 一、打包交付与部署契约
 
 PageHelm 不绑定特定云厂商或单机发布脚本，由接入方直接融入企业现有的 CI/CD、容器编排（Kubernetes / ECS / Cloud Run / Docker）或 Python 服务发布体系：
 
-- **标准不可变制品：** 通过 `scripts/build_panel.py --install`、`scripts/build_runtime.py --skip-build` 与 `bash scripts/check_wheels.sh` 构建并验证 Python wheel；`assistant.js` 与 `trace_replay.html` 已内置于 `web_operation_agent.web_runtime` 包内，无需额外前端静态分发链。
-- **同源反向代理：** 在网关或反代层将 `/woa-agent/*` 与 `/woa-agent-boot/bootstrap` 挂载到宿主应用同源路径下，保持会话同源且不跨域传递业务凭据。
-- **单写者状态卷与可选异步/存储 SPI：** 为 SQLite WAL 状态目录（会话、写事务日志、费用账本、写频控与审计日志）挂载持久化卷；使用默认 SQLite WAL 时保持单活跃写入实例（例如 Kubernetes 下 `replicas: 1` 配合 `Recreate` 发布策略）。高并发 SSE 场景可直接通过 `LiveProductServer.create_asgi_app()` 或 `web_operation_agent.transport.asgi_gateway.create_asgi_app` 挂载纯 ASGI 3.0 网关至 Uvicorn/Hypercorn——`RemoteSessionChannel` 会自动唤醒绑定的 `SessionEventBus`，使 `/events` 与 `/timeline?wait=1` 均实现零阻塞线程等待——并结合 `web_operation_agent.state.ports` 下的运行期 SPI（`SessionStorePort`、`MutationJournalPort`、`SpendCapPort`、`SessionEventBus`、`InProcessEventBus`、原子 Lua `RedisWriteRateLimit` 及单连接多路复用 `RedisEventBus`）演进扩展。
-- **环境配置、灰度与模型弹性容错：** 表单预填与适配器经审定写操作（须经可见单次审批卡确认并同账号回读）默认启用；生产密钥与开关一律通过平台 Secret / 环境变量注入（`WOA_READ_ONLY=true`、`WOA_WRITE_ACTORS`、`WOA_WRITE_LIMIT_PER_HOUR`、`WOA_DAILY_ALLOWANCE_CNY`），用户态源码检索默认关闭。上游模型调用由 `ProviderRuntimeGuard`（并发信号量、可选 60s 滑窗 RPM 限流与 `Closed → Open → Half-Open` 单探针三态熔断）、`FallbackChat` 多端点故障转移及执行循环内的透明抖动退避重试（仅安全瞬时码，遵循 `Retry-After`，绝不重试发网后未知超时）共同保护。
+- **标准不可变制品**：通过 `scripts/build_panel.py --install`、`scripts/build_runtime.py --skip-build` 与 `bash scripts/check_wheels.sh` 构建并验证 Python wheel；`assistant.js` 与 `trace_replay.html` 内置于 `web_operation_agent.web_runtime` 包中，无需额外前端静态分发链。
+- **同源反向代理**：在网关或反代层将 `/woa-agent/*` 与 `/woa-agent-boot/bootstrap` 挂载到宿主应用同源路径下，保持会话同源且不跨域传递业务凭据。
+- **持久化状态卷（单节点默认）**：为 SQLite WAL 状态目录（会话、写事务日志、费用账本、`SQLiteWriteRateLimit` 与审计日志）挂载本地持久化卷，并保持单活跃写入实例（如 Kubernetes 下 `replicas: 1` 配合 `Recreate` 策略）。
+- **高并发 ASGI 与可插拔存储 SPI**：通过 `LiveProductServer.create_asgi_app()` 或 `web_operation_agent.transport.asgi_gateway.create_asgi_app` 在 Uvicorn/Hypercorn 下运行零额外依赖的 ASGI 3.0 网关；`RemoteSessionChannel` 会唤醒绑定的 `SessionEventBus`，使 `/events` 与 `/timeline?wait=1` 无阻塞等待。多实例部署可通过 `web_operation_agent.state.ports` 下的运行期 SPI（`SessionStorePort`、`MutationJournalPort`、`SpendCapPort`、`SessionEventBus`、`InProcessEventBus`、原子 Lua `RedisWriteRateLimit` 与多路复用 `RedisEventBus`）扩展。
+- **写入开关与模型容错**：通过平台 Secret 注入写入控制变量（`WOA_READ_ONLY`、`WOA_WRITE_ACTORS`、`WOA_WRITE_LIMIT_PER_HOUR`、`WOA_DAILY_ALLOWANCE_CNY`），生产环境保持用户态源码检索关闭。上游模型调用由 `ProviderRuntimeGuard`（并发信号量、可选 60 秒滑窗 RPM 限流与 `Closed → Open → Half-Open` 单探针三态熔断）、可选 `FallbackChat` 多端点故障切换，以及执行循环内的抖动退避重试（仅安全瞬时错误，遵循 `Retry-After`，绝不重试派发后未知超时）共同保护。
 
 ## 二、优雅停机与健康探针（`/healthz` & `/readyz`）
 
-网关进程在 `gateway.py` 内置免鉴权探针，可直接接入容器编排或反向代理：
+HTTP（`gateway.py`）与 ASGI（`asgi_gateway.py`）网关均内置免鉴权探针，可直接接入容器编排或反向代理：
 
 | 端点 | 正常返回 | 收到 `SIGTERM` 进入排空后的表现 |
 | --- | --- | --- |
@@ -40,7 +41,7 @@ PageHelm 不绑定特定云厂商或单机发布脚本，由接入方直接融�
 
 ## 四、`INDETERMINATE` 未知写入的人工对账
 
-单飞写入在 `SQLiteMutationJournal` 记下 `mutation_claimed`（状态为 `dispatching` 或 `indeterminate`）后，若外部请求超时或连接中断，系统**不自动重试**——因为单次只读查询无法证明前一次后台事务是否仍在提交或已回滚。
+写入操作在 `SQLiteMutationJournal` 记下 `mutation_claimed`（状态为 `dispatching` 或 `indeterminate`）后，若外部请求超时或连接中断，系统**不自动重试**——因为单次只读查询无法证明前一次后台事务是否仍在提交或已回滚。
 
 通过 `web_operation_agent.business.operations`（`src/web_operation_agent/business/operations.py`）CLI 或在线接口完成对账：
 
@@ -64,7 +65,7 @@ PageHelm 不绑定特定云厂商或单机发布脚本，由接入方直接融�
 | 操作员日限额 | `DailyAllowance` | 按日 + 按操作员主体 | 派发前校验；进程重启后从当日持久化账本重建累计值 |
 | 账本预留底线 | `SQLiteSpendCap` + `SpendMeter` | 部署/运行级总账（默认 `turn_reserve_cny = 0.02`） | 调用模型前原子预留最低额度，结束后按实际 Token 记账 |
 
-## 六、无内容泄露遥测与链路诊断
+## 六、零正文遥测与链路诊断
 
 ### Prometheus `/metrics`、W3C `traceparent` 与 OTLP 遥测（`RuntimeObservability`）
 

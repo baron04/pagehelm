@@ -3,7 +3,7 @@ title: 应用声明式接入指南
 description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、CompiledWrites/WritePipeline 与内置 web_operation_agent.declarative SDK 将 PageHelm 接入第一方 Web 应用。
 ---
 
-核心包 `src/web_operation_agent/` 提供应用无关的组合端口（`ApplicationPorts`、`bind_application`）、内置每轮内存 SQLite 引擎 `TurnTables`（`src/web_operation_agent/execution/turn_tables.py`）、核验写入管道（`WritePipeline`、`CompiledWrites`）以及内置声明式 REST/HTML 接入 SDK（`web_operation_agent.declarative`，直接随核心 wheel 发布），宿主只需少量声明与回调即可完成接入，无需手写十余个重复 CRUD Port 类。
+核心包 `src/web_operation_agent/` 提供应用无关的组合端口（`ApplicationPorts`、`bind_application`）、内置每轮内存 SQLite 引擎 `TurnTables`（`src/web_operation_agent/execution/turn_tables.py`）、核验写入管道（`WritePipeline`、`CompiledWrites`）以及内置声明式 REST/HTML 接入 SDK（`web_operation_agent.declarative`，随核心 wheel 发布），宿主只需少量声明与回调即可完成接入，无需手写大量重复的 CRUD 端口类。
 
 > 编程助手接入指引：可加载 `.agents/skills/integrate-pagehelm/SKILL.md`（`$integrate-pagehelm`），按“只读勘察 → 组装 `DeclarativeAppSpec` 与 `DeclarativeSessionHost` → 运行免付费契约回归 → 按需挂载 `WritePipeline` 写入”的顺序完成接入，并守住身份与写入安全红线。
 
@@ -22,9 +22,9 @@ description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、Compiled
 | 接入要素 | SDK 核心接口 | 宿主提供内容 | 仓内源码参考 |
 | --- | --- | --- | --- |
 | **1. 服务端同源身份反查** | `IdentityResolver` / `HttpWhoamiIdentityPort` | 将可信登录态（Cookie / Bearer 头）解析为 `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)`（`permissions` 默认为空集 `frozenset()` 默认拒绝；传 `api_token` 时必须配 `delegated_resolver`，或显式启用 `same_origin_shared_session=True`） | `src/web_operation_agent/declarative/declarative_identity.py` |
-| **2. OpenAPI 或声明式清单** | `entities_from_openapi(...)` 或 `EntitySpec` / `PageSpec` / `FormSpec` / `PaginationSpec` | OpenAPI 3.x 文档（支持如 `data.list` 两层嵌套信封与 `x-woa-*` 扩展字段）或显式实体/页面/表单/分页清单（`page`/`offset`/`cursor`、查询下推、硬上限显式截断、同账号多场景合并）、允许路由正则及 `session_handoff_query_keys` 脱敏参数 | `src/web_operation_agent/declarative/openapi.py` |
-| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` / `LiveProductServer.create_asgi_app()` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，托管会话与限流/账本库或挂载纯 ASGI 3.0 网关 | `src/web_operation_agent/declarative/declarative_host.py` |
-| **4. 可选 `WritePipeline` 写入** | `TypedWriteSpec`、`convention_updates`（`DefaultConventionFieldEncoder`）、`StatusToggleSpec`、`SubmitSpec` | 按需挂载受单次可见审批、枚举/外键/本人绑定/单位缩放/日期编码、派发前复读与同账号回读保护的写入能力（`SubmitSpec` 仅用于列表行内动作，页面表单一律只做预填交接） | `src/web_operation_agent/declarative/declarative_writes.py` |
+| **2. OpenAPI 或声明式清单** | `entities_from_openapi(...)` 或 `EntitySpec` / `PageSpec` / `FormSpec` / `PaginationSpec` | OpenAPI 3.x 文档（支持 `data.list` 等嵌套信封与 `x-woa-*` 扩展）或显式实体、页面、表单与分页清单、允许路由正则及 `session_handoff_query_keys` 脱敏参数 | `src/web_operation_agent/declarative/openapi.py` |
+| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` / `LiveProductServer.create_asgi_app()` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，托管会话与限流/账本库或挂载 ASGI 3.0 网关 | `src/web_operation_agent/declarative/declarative_host.py` |
+| **4. 可选 `WritePipeline` 写入** | `TypedWriteSpec`、`convention_updates`（`DefaultConventionFieldEncoder`）、`StatusToggleSpec`、`SubmitSpec` | 按需挂载受 `WritePipeline` / `CompiledWrites` 保护的写操作，内置审批卡、字段编码与同账号回读核验 | `src/web_operation_agent/declarative/declarative_writes.py` |
 
 ## 二、前端挂载与 UI 组件库 Preset
 
@@ -92,13 +92,13 @@ goal_port = DeclarativeModelGoalPort(adapter)
 profile = build_declarative_profile(adapter, goal_port, enable_sql=True, time_zone="Asia/Shanghai")
 ```
 
-开启 `enable_sql=True` 后，`build_declarative_profile(...)` 会自动将单轮拉取到的列表行写入核心内置内存 SQLite 引擎 `TurnTables`（`src/web_operation_agent/execution/turn_tables.py`），自动注册 `sql`、`tables` 与 `date_range` 工具，并支持模型通过 `finish(table_ref="q1")` 直出脱敏 `<DataTable>` 交互表格。仓内精简重构后的对照实现见 `testapps/contacts/adapter.py` 与 `testapps/contacts/server.py`。
+开启 `enable_sql=True` 后，`build_declarative_profile(...)` 会自动将单轮拉取到的列表行写入核心内置内存 SQLite 引擎 `TurnTables`（`src/web_operation_agent/execution/turn_tables.py`），自动注册 `sql`、`tables` 与 `date_range` 工具，并支持模型通过 `finish(table_ref="q1")` 直出脱敏 `<DataTable>` 交互表格。仓内对照实现见 `testapps/contacts/adapter.py` 与 `testapps/contacts/server.py`。
 
-## 四、领域口径手册与多候选消歧（可选）
+## 四、领域口径手册与多候选澄清（可选）
 
 如果后台存在跨模块同名术语或检索返回多条同账号同名记录：
 
-- 通过 `switch_domain` 与激活业务域契约按需注入跨模块术语消歧与读写口径。
+- 通过 `switch_domain` 与激活业务域契约按需注入跨模块术语区分与读写口径。
 - 仅在白名单目录上挂载 `SourceTree` / `SourceCompiler` 规则索引（严格排除密钥、上传目录、数据库和用户内容）。
 - 同名查找命中 2–4 条同账号记录时，让模型调用 `finish(status="need_input", options=[...])` 生成可点选胶囊，由人工选定后再继续。
 

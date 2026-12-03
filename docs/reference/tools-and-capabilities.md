@@ -45,7 +45,7 @@ Internal actions (`handoff_form`, `reveal`, `form_model`, `form_submit`) are dis
 | `check_capability` | `{}` | Inspects installed write capabilities before reporting a capability gap on mutation requests |
 | `load_skill` | `skill_id` | Loads a packaged `SKILL.md` procedure on demand; grants no tools or permissions |
 | `enter_skill_app` / `open_skill_route` | `skill_id`, `bindings?` | Opens a server-verified read-only module or detail route declared by a Skill |
-| `request_submit` | `index` | Invokes `WritePipeline.run_submit_pipeline`: reads the form, checks provenance, displays approval card, clicks once after approval, and reads back |
+| `request_submit` | `index` | Invokes `WritePipeline.run_submit_pipeline`: reads the form/row action, checks provenance, displays approval card, clicks once after approval, and reads back (page forms downgrade to prefill handover by default when `allow_form_submit=False`) |
 
 ### Optional `SourceTree` Retrieval Tools
 

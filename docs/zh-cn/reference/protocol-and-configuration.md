@@ -24,9 +24,10 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 | `WOA_DAILY_ALLOWANCE_CNY` | 有限正数 `> 0` 且 `<= 1,000,000` | 单用户每日 CNY 上限（线上默认 `5.0`，`./local` 默认 `20.0`） |
 | `WOA_DAILY_TOTAL_CAP_CNY` | 有限正数 `> 0` 且 `<= 1,000,000` | 全进程每日原子预留上限（未设不启用） |
 | `WOA_MONTHLY_TOTAL_CAP_CNY` | 有限正数 `> 0` 且 `<= 1,000,000` | 全进程每月原子预留上限（未设不启用） |
+| `WOA_SPEND_LEDGER` | 文件路径 | 覆盖 `SpendMeter` 默认使用的费用账本文件路径 |
 | `WOA_MAX_SESSIONS` | 整数 `1..100,000` | 单宿主默认 `300` 个活跃会话 |
 | `WOA_TURN_TIMEOUT_S` | 整数 `1..3,600` | 单回合执行墙钟上限（默认 `120` 秒，不含人工等待审批时间） |
-| `WOA_WRITE_LIMIT_PER_HOUR` | 整数 `1..10,000` | 单用户在滚动一小时内可执行的已批准业务写入（接口写入与原生表单提交合计）上限，跨该用户的所有会话共享，在展示审批卡之前检查；支持 `SQLiteWriteRateLimit`（WAL 持久化，重启不丢失）与可插拔 `RedisWriteRateLimit`（不设则不限） |
+| `WOA_WRITE_LIMIT_PER_HOUR` | 整数 `1..10,000` | 单用户在滚动一小时内可执行的已批准业务写入（API 写入与经审定的页面提交合计）上限，跨该用户的所有会话共享，在展示审批卡之前检查；支持 `SQLiteWriteRateLimit`（WAL 持久化，重启不丢失）与可插拔 `RedisWriteRateLimit`（不设则不限） |
 | `WOA_WRITE_ACTORS` | 逗号分隔的 `tenant` 或 `tenant:actor` 条目（最多 1,000 条），取值与适配器身份端口报告的标识一致 | 只向列出的租户或用户开放业务写入（灰度放行）；其他用户照常查询，需要写入时在展示审批卡之前被告知该账号未开放写入（不设则全部开放） |
 
 ### `AGENT_PROVIDER` 默认展开表
@@ -184,7 +185,7 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 | 边界项 | 硬上限 | 来源模块 |
 | --- | --- | --- |
 | 单次输入字符数 | `2000` 字符 | `panel_contract.json` / 网关校验 |
-| 单次 POST 请求体（`MAX_BODY_BYTES`） | `1 MiB`（`1,048,576` 字节） | `transport/gateway.py` |
+| 单次 POST 请求体（`MAX_BODY_BYTES`） | `1 MiB`（`1,048,576` 字节） | `transport/gateway.py`、`transport/asgi_gateway.py` |
 | 单帧事件上限（`_MAX_EVENT_BYTES`） | `256 KiB` | `transport/protocol.py` |
 | 单页 DOM 观测控件数 | `200`（`max_elements`） | `browser_contract.json` |
 | 单轮临时 `TurnTables` SQLite | `36` 张表、`5000` 行/表、`128` 列、`1.5s` 查询超时 | `execution/turn_tables.py` |

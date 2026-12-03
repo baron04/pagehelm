@@ -24,9 +24,10 @@ This reference covers PageHelm configuration rules, the HTTP/SSE transport proto
 | `WOA_DAILY_ALLOWANCE_CNY` | Finite float `> 0` and `<= 1,000,000` | Per-actor daily CNY cap (`5.0` hosted, `20.0` local) |
 | `WOA_DAILY_TOTAL_CAP_CNY` | Finite float `> 0` and `<= 1,000,000` | Process-wide daily atomic reserve cap (unset = disabled) |
 | `WOA_MONTHLY_TOTAL_CAP_CNY` | Finite float `> 0` and `<= 1,000,000` | Process-wide monthly atomic reserve cap (unset = disabled) |
+| `WOA_SPEND_LEDGER` | File path | Overrides the default spend ledger file path used by `SpendMeter` |
 | `WOA_MAX_SESSIONS` | Integer `1..100,000` | Default `300` active sessions per host |
 | `WOA_TURN_TIMEOUT_S` | Integer `1..3,600` | Wall-clock turn budget in seconds (default `120`, excluding approval wait) |
-| `WOA_WRITE_LIMIT_PER_HOUR` | Integer `1..10,000` | Per-actor ceiling on approved business writes (API writes and native submits) over a rolling hour, shared across that actor's sessions and checked before the approval card; supports `SQLiteWriteRateLimit` (WAL-persisted across restarts) and pluggable `RedisWriteRateLimit` (unset = unlimited) |
+| `WOA_WRITE_LIMIT_PER_HOUR` | Integer `1..10,000` | Per-actor ceiling on approved business writes (API writes and reviewed UI submits) over a rolling hour, shared across that actor's sessions and checked before the approval card; supports `SQLiteWriteRateLimit` (WAL-persisted across restarts) and pluggable `RedisWriteRateLimit` (unset = unlimited) |
 | `WOA_WRITE_ACTORS` | Comma-separated `tenant` or `tenant:actor` entries (up to 1,000), as the adapter's identity port reports them | Rolls business writes out to the listed tenants or people only; everyone else keeps reads and is told writes are not enabled for their account, before any approval card (unset = everyone) |
 
 ### `AGENT_PROVIDER` Defaults
@@ -184,7 +185,7 @@ Frontend interaction and geometry constants live in `frontend/src/presentation.j
 | Boundary | Hard limit | Source module |
 | --- | --- | --- |
 | User message length | `2000` chars | `panel_contract.json` / gateway validation |
-| POST request body (`MAX_BODY_BYTES`) | `1 MiB` (`1,048,576` bytes) | `transport/gateway.py` |
+| POST request body (`MAX_BODY_BYTES`) | `1 MiB` (`1,048,576` bytes) | `transport/gateway.py`, `transport/asgi_gateway.py` |
 | Event frame size (`_MAX_EVENT_BYTES`) | `256 KiB` | `transport/protocol.py` |
 | DOM observation elements | `200` (`max_elements`) | `browser_contract.json` |
 | Per-turn `TurnTables` SQLite | `36` tables, `5000` rows/table, `128` cols, `1.5s` query timeout | `execution/turn_tables.py` |

@@ -20,19 +20,21 @@ PageHelm 由三层组成：**第一方浏览器 Runtime**（`assistant.js`）、
              v
 +-----------------------------------------------------------------------+
 | 应用无关服务端核心（src/web_operation_agent/）
-|  - 传输网关与通道租约状态机（Transport Gateway & Lease）
+|  - HTTP / ASGI 传输网关（asgi_gateway.py）、/metrics、W3C traceparent
+|    与通道租约状态机
 |  - ModelDrivenTurnExecutor + TurnHarness + TurnBudget
-|  - AuditedChat 出站审计与 SessionHandoffPolicy 参数脱敏
-|  - TurnTables 单轮只读 SQL 引擎、WritePipeline 与 CompiledWrites 写管道    |
-|  - SQLiteSessionStore、SQLiteMutationJournal、SQLiteSpendCap           |
+|  - AuditedChat 出站审查、FallbackChat 故障切换与接力参数脱敏
+|  - TurnTables 单轮只读 SQL 引擎、WritePipeline 与 CompiledWrites 写入管线
+|  - SQLiteSessionStore、SQLiteMutationJournal、SQLiteSpendCap、
+|    SQLiteWriteRateLimit 与可插拔存储/事件总线 SPI（state/ports.py）
 +-----------------------------------------------------------------------+
              ^ ApplicationPorts SPI（Identity / Routes / Reads / Writes / Forms）
              v
 +-----------------------------------------------------------------------+
 | 业务适配器与领域 Skill（Adapters / Skill Packs）
-|  - Identity / Entity / Page / Form 端口（内置声明式 SDK：              |
-|    web_operation_agent.declarative）                                  |
-|  - 可选 CompiledWrites、ConventionWritePort / SubmitPort              |
+|  - Identity / Entity / Page / Form 端口（内置声明式 SDK：
+|    web_operation_agent.declarative）
+|  - 可选 CompiledWrites、ConventionWritePort / SubmitPort
 |  - 可选 SourceTree 白名单检索与 domain_playbooks / SKILL.md
 +-----------------------------------------------------------------------+
 ```
@@ -58,7 +60,7 @@ PageHelm 由三层组成：**第一方浏览器 Runtime**（`assistant.js`）、
        |--- 人工点击确认 ------------>|                              |                          |                        |
        |                              |-- POST /approvals (一次性) ->|                          |                        |
        |                              |                              |-- pre_dispatch_reread ------------------------->|
-       |                              |                              |-- 单飞锁下唯一派发 ----------------------------->|
+       |                              |                              |-- 并发互斥锁下唯一派发 --------------------------->|
        |                              |                              |-- 同主体回读核验 ------------------------------->|
        |<-- 展示核验结果 / <DataTable> <-- SSE finish ---------------|                          |                        |
 ```
@@ -76,7 +78,8 @@ PageHelm 由三层组成：**第一方浏览器 Runtime**（`assistant.js`）、
 | 面板状态、文案与进度键名 | 是（`panel_contract.json`） | 仅渲染 | 通过 v2 `/timeline` 与 `/events` 下发 |
 | 审批防遮挡与防脚本点击门禁 | 下发策略（`presentation.json`） | 客户端执行校验 | 覆盖率 `>= 0.9`、停留 `>= 400ms`、`event.isTrusted` |
 | 凭据与接力参数脱敏 | 入库与出站前脱敏 | 上报网关前脱敏 | `SessionHandoffPolicy` + 递归 URL 解码检测 |
-| 持久化账本与费用上限 | 是（SQLite） | 否 | `SQLiteMutationJournal` + `SQLiteSpendCap` |
+| 持久化存储、限流与费用上限 | 是（SQLite / SPI） | 否 | 默认 SQLite WAL（`SQLiteSessionStore`、`SQLiteMutationJournal`、`SQLiteSpendCap`、`SQLiteWriteRateLimit`），支持 `state/ports.py` 可插拔 SPI 与 Redis 适配 |
+| 可观测性、指标与链路追踪 | 是 | 否 | Prometheus `/metrics`、W3C `traceparent` 透传及无内容 OTLP/JSON 遥测 |
 
 ## 四、标签页隔离与多轮上下文边界
 
@@ -94,7 +97,7 @@ PageHelm 由三层组成：**第一方浏览器 Runtime**（`assistant.js`）、
 `ConversationState`（`src/web_operation_agent/state/conversation.py`）限制上下文保留范围：
 
 - **默认上限**：`max_turns = 4`、总序列化 JSON 上限 `32 KiB`、业务数据片段上限 `16 KiB`（可配置极值分别为 `20` 轮、`256 KiB`、`128 KiB`，且业务片段上限不超过总上限）。
-- **历史轮次不授予事实与权限**：保留轮次只用于消解“它”“上一条”等指代；新请求仍须在当前登录人身份下重新读取最新事实或页面观测。
+- **历史轮次不授予事实与权限**：保留轮次只用于理解“它”“上一条”等指代；新请求仍须在当前登录人身份下重新读取最新事实或页面观测。
 - **新建对话**：向 `POST /v1/sessions/<id>/conversation` 提交 `{"action": "new"}` 会清空历史轮次、`pending_clarification` 与 `page_operation_granted`，但保留已落盘的 `SessionLedger` 审计账本与费用记录。
 
 ## 五、核心中立性静态检查
@@ -113,7 +116,7 @@ PageHelm 由三层组成：**第一方浏览器 Runtime**（`assistant.js`）、
 | 跨域外网站点或人机验证码（CAPTCHA） | 拒绝执行或交回人工，不尝试绕过 |
 | 服务端分页返回被截断（`truncated=True`） | 禁止将局部切片报告为全集总数，须继续读取或明确声明局部范围 |
 | 写入目标存在多条同名候选或必填项缺失 | 通过 `finish(status="need_input", options=[...])` 提供候选选项，不猜值写入 |
-| 单飞派发（`mutation_claimed`）后网络超时或断连 | 记录为 `INDETERMINATE`，不自动重试 |
+| 写入派发（`mutation_claimed`）后网络超时或断连 | 记录为 `INDETERMINATE`，不自动重试 |
 | 适配器未在 `capabilities()` 声明的能力 | 向用户说明不支持，不向核心伪造能力声明 |
 
 ## 下一步

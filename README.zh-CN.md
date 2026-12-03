@@ -29,17 +29,17 @@ https://github.com/user-attachments/assets/e8ea45a7-0a71-40b8-bf3d-3381f071d2fd
 | 助手面板与快捷入口 | 数据查询与表格展示 |
 | :---: | :---: |
 | ![嵌入式助手面板](docs/assets/overview.png) | ![业务数据查询与表格展示](docs/assets/datatable.png) |
-| 提供查数据、找功能和页面操作的入口。 | 无需离开当前页面，即可按账号权限查询数据 |
+| 提供查数据、找功能和页面操作的入口。 | 无需离开当前页面，即可按账号权限查询数据。 |
 | **表单预填与提交引导** | **修改前确认卡片** |
 | ![弹窗预填与按钮引导](docs/assets/form-prefill.png) | ![写入差异确认卡片](docs/assets/write-approval.png) |
-| 打开目标页面的弹窗并填好已知字段，列出还缺的必填项，用连线标出「确定」按钮，由用户点击。 | 修改数据前展示目标记录、字段的新旧值 |
+| 打开目标页面的弹窗并填好已知字段，列出还缺的必填项，用连线标出「确定」按钮，由用户点击。 | 修改数据前展示目标记录以及各字段的新旧值。 |
 
 ---
 
 ## 主要功能
 
 - **数据查询**：按当前账号的权限调用后台接口查询数据，支持条件筛选、排序、汇总计算和多表关联。结果直接显示在助手面板中，全程不用离开当前页面。
-- **页面操作**：支持自动路由跳转、切换tab、定位记录、点击按钮等操作。
+- **页面操作**：支持自动路由跳转、切换标签页、定位记录、点击按钮等操作。
 - **表单预填**：打开新建或编辑表单后自动填入已知字段，可一键撤销；缺少必填项时会先追问，密码和文件上传留给用户自己填写。助手只填写、不提交：它会标出保存按钮，由用户点击保存，之后再读回数据核对保存结果。
 - **数据修改**：对于接入方声明的写操作，可以新建记录、修改字段、切换状态，或执行列表中的行操作。执行前，面板会先给出修改前后的对比，用户确认后才执行，且只执行一次；完成后读回数据核对结果。
 
@@ -110,4 +110,4 @@ cp .env.example .env
 - **架构与测评**：[架构总览](docs/zh-cn/architecture/overview.md) · [执行引擎与浏览器运行时](docs/zh-cn/architecture/execution-and-runtime.md) · [测评方法与工具指南](docs/zh-cn/evaluation/methodology-and-harness.md)
 - **安全与运维**：[写入安全与隐私边界](docs/zh-cn/security/verified-writes.md) · [部署、运维与排障](docs/zh-cn/security/operations-and-observability.md)
 - **参考手册**：[配置与通信协议](docs/zh-cn/reference/protocol-and-configuration.md) · [内置工具、能力与自检](docs/zh-cn/reference/tools-and-capabilities.md)
-- **使用须知与许可**：项目处于 Alpha 阶段，请先在隔离、可重置的测试环境中验证，再按需开启写入。[SECURITY](SECURITY.md) · [LICENSE](LICENSE) · [THIRD_PARTY](THIRD_PARTY.md)
+- **使用须知与许可**：项目处于 Alpha 阶段。上线生产环境前，请先在隔离、可重置的测试环境中完成验证。[SECURITY](SECURITY.md) · [LICENSE](LICENSE) · [THIRD_PARTY](THIRD_PARTY.md)

@@ -16,13 +16,13 @@ Page form prefill is always enabled (undoable, skips passwords and uploads, neve
 
 Prompts, Skill files, source excerpts, and prior session turns grant no write permission on their own. Every write binds to an adapter-declared typed operation and requires fresh human confirmation.
 
-A host can also roll writes out to listed tenants or people with `WOA_WRITE_ACTORS` (unset = everyone) and cap how many approved writes one actor dispatches per rolling hour with `WOA_WRITE_LIMIT_PER_HOUR` (unset = unlimited). Both apply to API writes and native submits alike, the cap is shared by the actor's sessions, and both are checked before the approval card, so nobody is asked to approve a write that would then be refused.
+A host can also roll writes out to listed tenants or actors with `WOA_WRITE_ACTORS` (unset = everyone) and cap how many approved writes one actor dispatches per rolling hour with `WOA_WRITE_LIMIT_PER_HOUR` (unset = unlimited, persisted via `SQLiteWriteRateLimit` or `RedisWriteRateLimit`). Both apply to API writes and reviewed UI submit actions (`request_submit`) alike, the cap is shared across the actor's sessions, and both are checked before the approval card is shown so an actor is never asked to approve a write that would be refused.
 
-On a native form submit, every new value must come from the person's words, a record or result read this turn, or the field's loaded text. The approval card labels each value that did not come from the person's own words, so they can see which values were taken from the page.
+When a UI submit (`request_submit`) carries field values, every new value must come from the user's words, a record or result read this turn, or the field's loaded text. The approval card labels any value not taken directly from the user's words so the operator can verify its source.
 
 ## 2. `WritePipeline` Stages
 
-`WritePipeline` unifies all four write routes (typed Skill writes, convention flat updates/toggles, typed status operations, and native form submission) across six stages `(a)–(f)`:
+`WritePipeline` unifies all four write routes (typed Skill writes, convention flat updates/toggles, typed status operations, and reviewed UI submit actions) across six stages `(a)–(f)`:
 
 ```text
   (a) Proposal preparation & validation

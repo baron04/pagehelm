@@ -25,7 +25,7 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 | `apply_facet` | `ref`、`active` | 开关页面声明的筛选标签或分组控件（需开启 `allow_page_facets`） |
 | `enter_application` | `ref` | 跟随主应用跳转链接并剥离会话接力参数 |
 | `prefill_form` | `{}` | 应用服务端签发的瞬时表单草稿，不代为提交 |
-| `finish` | `done`、`why` 或 `outcome`、`answer`（及 `table_ref`、`status="need_input"`、`options`） | 携带证据、`<DataTable>` 表引用或消歧选项结束本轮 |
+| `finish` | `done`、`why` 或 `outcome`、`answer`（及 `table_ref`、`status="need_input"`、`options`） | 携带证据、`<DataTable>` 表引用或澄清选项结束本轮 |
 
 内部动作 `handoff_form`、`reveal`、`form_model`、`form_submit` 仅由服务端安全流水线直接下发，不对模型开放自由调用。
 
@@ -45,7 +45,7 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 | `check_capability` | `{}` | 涉及数据修改但当前无可用写工具时，检查主体已装写入能力后再说明限制 |
 | `load_skill` | `skill_id` | 按需加载 `SKILL.md` 领域规程；本身不授予工具或权限 |
 | `enter_skill_app` / `open_skill_route` | `skill_id`、`bindings?` | 按核验后的 Skill 只读路由进入模块或详情页 |
-| `request_submit` | `index` | 触发 `WritePipeline.run_submit_pipeline`：读取整表、校验值来源、展示审批卡，批准后点击一次并回读 |
+| `request_submit` | `index` | 触发 `WritePipeline.run_submit_pipeline`：读取表单或行内动作、校验值来源、展示审批卡，批准后点击一次并回读（页面表单默认 `allow_form_submit=False`，自动降级为预填交接） |
 
 ### 按需启用的 `SourceTree` 源码检索工具
 

@@ -41,7 +41,7 @@ DEEPSEEK_API_KEY=your-key-here
 
 # Optional: override host (base_url) or model name explicitly:
 # AGENT_OPENAI_BASE_URL=https://api.deepseek.com
-# AGENT_OPENAI_MODEL=deepseek-chat
+# AGENT_OPENAI_MODEL=deepseek-flash
 
 # Optional: global read-only kill-switch (form prefill and adapter-registered writes are enabled by default):
 # WOA_READ_ONLY=true

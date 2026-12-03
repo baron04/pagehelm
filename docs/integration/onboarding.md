@@ -3,7 +3,7 @@ title: Declarative Application Onboarding
 description: "Integrate PageHelm into a first-party web application on core ApplicationPorts, TurnTables SQL, CompiledWrites/WritePipeline, and the built-in web_operation_agent.declarative SDK."
 ---
 
-Core (`src/web_operation_agent/`) provides application-neutral composition ports (`ApplicationPorts`, `bind_application`), per-turn in-memory SQLite (`TurnTables`, `src/web_operation_agent/execution/turn_tables.py`), verified write pipelines (`WritePipeline`, `CompiledWrites`), and the declarative REST/HTML onboarding SDK (`web_operation_agent.declarative`, shipped directly in the core wheel) so you can integrate a new backend without hand-writing a dozen separate port classes.
+Core (`src/web_operation_agent/`) provides application-neutral composition ports (`ApplicationPorts`, `bind_application`), per-turn in-memory SQLite (`TurnTables`, `src/web_operation_agent/execution/turn_tables.py`), verified write pipelines (`WritePipeline`, `CompiledWrites`), and the declarative REST/HTML onboarding SDK (`web_operation_agent.declarative`, shipped in the core wheel) so you can integrate a backend without hand-writing boilerplate port classes.
 
 > Coding-agent onboarding workflow: load `.agents/skills/integrate-pagehelm/SKILL.md` (`$integrate-pagehelm`) to inspect your host application read-only, scaffold a `DeclarativeAppSpec` + `DeclarativeApplicationAdapter` + `DeclarativeSessionHost`, and run non-paid contract checks before enabling mutations.
 
@@ -15,16 +15,16 @@ Confirm three host prerequisites before writing integration code:
 - **Server-side session resolution:** Provide a server callback (`IdentityResolver`) mapping trusted request cookies or headers to `ResolvedActor` without trusting browser-supplied user IDs, query params, or DOM text.
 - **Same-origin Runtime script:** Include the versioned `assistant.js` ES module plus a pinned `PageController` (reusing `FRONTEND_PRESETS["element-plus"]` or `"plain-html"`).
 
-## 1. Three Host Inputs
+## 1. Core Inputs and Optional Writes
 
-A declarative PageHelm adapter needs only three application-side declarations (plus optional write specs):
+A declarative PageHelm adapter needs three host declarations (plus optional write specs):
 
 | Input | SDK surface | What the host supplies | Reference |
 | --- | --- | --- | --- |
-| **1. Server Identity** | `IdentityResolver` / `HttpWhoamiIdentityPort` | Resolve trusted cookies/headers to `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)` (fail-closed empty `permissions` default; real `delegated_resolver` when passing `api_token`, or `same_origin_shared_session=True`) | `src/web_operation_agent/declarative/declarative_identity.py` |
-| **2. Data & Route Metadata** | `entities_from_openapi(...)` or `EntitySpec`, `PageSpec`, `FormSpec`, `PaginationSpec` | OpenAPI 3.x document (including nested envelopes such as `data.list` and `x-woa-*` extensions) or explicit entity/page/form/pagination descriptors (`page`/`offset`/`cursor`, query pushdown, hard truncation caps, same-actor multi-scene merge), allowed route regexes, and `session_handoff_query_keys` | `src/web_operation_agent/declarative/openapi.py` |
-| **3. UI Preset & Session Host** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` / `LiveProductServer.create_asgi_app()` | Mount `assistant.js`, pick `"element-plus"` or `"plain-html"` preset, and configure session/quota/mutation stores or mount the pure ASGI 3.0 gateway | `src/web_operation_agent/declarative/declarative_host.py` |
-| **4. Optional Verified Writes** | `TypedWriteSpec`, `convention_updates` (`DefaultConventionFieldEncoder`), `StatusToggleSpec`, `SubmitSpec` | Opt-in mutations governed end-to-end by `WritePipeline` / `CompiledWrites`, single-consume approval cards, enum/reference/self-actor/unit-scale/date field encoding, and same-actor readback (`SubmitSpec` covers table row actions only; page forms prefill-only) | `src/web_operation_agent/declarative/declarative_writes.py` |
+| **1. Server Identity** | `IdentityResolver` / `HttpWhoamiIdentityPort` | Map trusted cookies or headers to `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)` (fail-closed empty `permissions` default; pass a real `delegated_resolver` with `api_token`, or set `same_origin_shared_session=True`) | `src/web_operation_agent/declarative/declarative_identity.py` |
+| **2. Data & Route Metadata** | `entities_from_openapi(...)` or `EntitySpec`, `PageSpec`, `FormSpec`, `PaginationSpec` | OpenAPI 3.x spec (including nested envelopes like `data.list` and `x-woa-*` extensions) or explicit entity, page, form, and pagination descriptors, allowed route regexes, and `session_handoff_query_keys` | `src/web_operation_agent/declarative/openapi.py` |
+| **3. UI Preset & Session Host** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` / `LiveProductServer.create_asgi_app()` | Mount `assistant.js`, pick `"element-plus"` or `"plain-html"`, and configure session/quota/mutation stores or mount the ASGI 3.0 gateway | `src/web_operation_agent/declarative/declarative_host.py` |
+| **4. Optional Verified Writes** | `TypedWriteSpec`, `convention_updates` (`DefaultConventionFieldEncoder`), `StatusToggleSpec`, `SubmitSpec` | Opt-in mutations governed by `WritePipeline` / `CompiledWrites` with approval cards, field encoding, and same-actor readback | `src/web_operation_agent/declarative/declarative_writes.py` |
 
 ## 2. Frontend Mounting & UI Presets
 
@@ -92,7 +92,7 @@ goal_port = DeclarativeModelGoalPort(adapter)
 profile = build_declarative_profile(adapter, goal_port, enable_sql=True, time_zone="Asia/Shanghai")
 ```
 
-With `enable_sql=True`, `build_declarative_profile(...)` automatically loads collected records into core's per-turn in-memory SQLite engine (`TurnTables`, `src/web_operation_agent/execution/turn_tables.py`), registers `sql`, `tables`, and `date_range`, and enables `finish(table_ref="q1")` to export redacted interactive `<DataTable>` blocks. Reference the refactored Contacts integration in `testapps/contacts/adapter.py` and `testapps/contacts/server.py`.
+With `enable_sql=True`, `build_declarative_profile(...)` automatically loads collected records into core's per-turn in-memory SQLite engine (`TurnTables`, `src/web_operation_agent/execution/turn_tables.py`), registers `sql`, `tables`, and `date_range`, and enables `finish(table_ref="q1")` to export redacted interactive `<DataTable>` blocks. See the reference Contacts integration in `testapps/contacts/adapter.py` and `testapps/contacts/server.py`.
 
 ## 4. Optional Domain Playbooks & Disambiguation
 

@@ -20,19 +20,21 @@ PageHelm is divided into three layers: the **first-party browser Runtime** (`ass
              v
 +-----------------------------------------------------------------------+
 | Application-Neutral Server Core (src/web_operation_agent/)
-|  - Transport gateway & session lease state machine
+|  - HTTP / ASGI gateway (asgi_gateway.py), /metrics, W3C traceparent
+|    & session lease state machine
 |  - ModelDrivenTurnExecutor + TurnHarness + TurnBudget
-|  - AuditedChat egress audit & SessionHandoffPolicy redaction
-|  - TurnTables per-turn SQLite engine, WritePipeline & CompiledWrites      |
-|  - SQLiteSessionStore, SQLiteMutationJournal, SQLiteSpendCap           |
+|  - AuditedChat egress audit, FallbackChat failover & handoff redaction
+|  - TurnTables per-turn SQLite engine, WritePipeline & CompiledWrites
+|  - SQLiteSessionStore, SQLiteMutationJournal, SQLiteSpendCap,
+|    SQLiteWriteRateLimit + pluggable storage/event-bus SPIs (state/ports.py)
 +-----------------------------------------------------------------------+
              ^ ApplicationPorts SPI (Identity / Routes / Reads / Writes / Forms)
              v
 +-----------------------------------------------------------------------+
 | Application Adapter & Domain Skills
-|  - Identity / Entity / Page / Form ports (declarative SDK:            |
-|    web_operation_agent.declarative)                                   |
-|  - Optional CompiledWrites, ConventionWritePort / SubmitPort          |
+|  - Identity / Entity / Page / Form ports (declarative SDK:
+|    web_operation_agent.declarative)
+|  - Optional CompiledWrites, ConventionWritePort / SubmitPort
 |  - Optional allowlisted SourceTree, domain_playbooks, and SKILL.md
 +-----------------------------------------------------------------------+
 ```
@@ -76,7 +78,8 @@ Every tool receipt and settled page observation feeds back into the same server 
 | Panel states, copy, and progress keys | Yes (`panel_contract.json`) | Render only | Projected over v2 `/timeline` and `/events` |
 | Approval visibility & trusted-click gate | Policy (`presentation.json`) | Enforced in client | Coverage `>= 0.9`, dwell `>= 400ms`, `event.isTrusted` |
 | Credential & handoff query redaction | Before storage & egress | Before gateway upload | `SessionHandoffPolicy` + recursive URL-decode checks |
-| Persistent journals and spend caps | Yes (SQLite) | No | `SQLiteMutationJournal` + `SQLiteSpendCap` |
+| Persistent stores, rate limits, and spend caps | Yes (SQLite / SPIs) | No | SQLite WAL defaults (`SQLiteSessionStore`, `SQLiteMutationJournal`, `SQLiteSpendCap`, `SQLiteWriteRateLimit`) + pluggable `state/ports.py` SPIs and Redis adapters |
+| Observability, metrics, and tracing | Yes | No | Prometheus `/metrics`, W3C `traceparent` propagation, and content-free OTLP/JSON telemetry |
 
 ## 4. Tab Isolation and Conversation Boundaries
 

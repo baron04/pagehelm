@@ -42,19 +42,19 @@ skills/<kebab-case-name>/
 每个类型化写工具都拆分为**准备提案**与**执行变更**两步：
 
 1. **`prepare_mutation(args, context)`**：校验当前登录主体并读取目标实体最新状态；检查新值是否来自用户原话或已提供候选、未误覆盖需追加的内容；返回 `BusinessMutationProposal`（包含结构化差异、目标标识与 `content_digest`）。
-2. **审批与并发锁**：由 `WritePipeline` 展示审批卡片、消费单次审批并进入单飞锁（见 [写入安全与隐私边界](../security/verified-writes.md)）。
+2. **审批与并发锁**：由 `WritePipeline` 展示审批卡片、消费单次审批并进入并发互斥锁（见 [写入安全与隐私边界](../security/verified-writes.md)）。
 3. **`execute_mutation(proposal, approval, context, claimed=...)`**：调用外部写接口前先回调 `claimed()` 落盘意图；若标记 `claimed` 后发生超时或连接中断，抛出 `BusinessMutationIndeterminate` 且不重试；写接口返回后通过 `ResultPostconditionVerifier` 按同一操作员身份回读核验。
 
 参考实现见 `testapps/contacts/adapter.py`（`TypedWriteSpec`）、`src/web_operation_agent/declarative/declarative_writes.py`、`src/web_operation_agent/business/compiled_writes.py` 与 `src/web_operation_agent/business/write_pipeline.py`（提供 `change_detail`、`create_detail`、`preserved_detail`、`side_effect_detail`、`derived_detail`、`target_rule_detail`、`body_detail` 辅助构造函数）。
 
 ## 三、编译型扁平写入与约定更新（`CompiledWrites` / `ConventionWritePort`）
 
-大型管理后台包含数十个简单编辑实体，逐一编写专用写工具维护成本过高。在 `GoalPort.capabilities()` 声明 `"updates"` 后，PageHelm 支持通过 `CompiledWrites`（`src/web_operation_agent/business/compiled_writes.py`）与 `ConventionWritePort`（`src/web_operation_agent/business/convention_writes.py`）自动派生经静态清洗的扁平写操作（`clean_flat`）：
+大型管理后台包含数十个简单编辑实体，逐一编写专用写工具维护成本过高。在 `GoalPort.capabilities()` 声明 `"updates"` 后，PageHelm 支持通过 `CompiledWrites`（`src/web_operation_agent/business/compiled_writes.py`）与 `ConventionWritePort`（`src/web_operation_agent/business/convention_writes.py`）自动派生经静态筛选的扁平写操作（`clean_flat`）：
 
-- **三道静态清洗（`clean_flat`）**：自动剔除含密码/敏感字段/文件上传、伴生删建副作用、复杂非对称嵌套子表或无法同账号回读验证的接口，仅放行读写对称的顶层扁平写入。
+- **静态筛选（`clean_flat`）**：自动剔除含密码/敏感字段/文件上传、伴生删建副作用、复杂非对称嵌套子表或无法同账号回读验证的接口，仅放行读写对称的顶层扁平写入。
 - **字段规范（`ConventionFieldSpec`）**：面向 `string`、`integer`、`number`、`boolean`、`id_array` 标量字段，支持定点单位缩放（`unit_scale`，如人民币分 `100`）与时间戳格式（`epoch_ms`、`datetime`、`date`），自动排除 `DEFAULT_SECRET_FIELD_PATTERN` 敏感字段。
 - **外键溯源约束**：仅声明 `reference_entity` 的外键允许根据本轮同账号已读记录把显示名绑定为 ID；同名多候选时触发 `need_input` 追问，不擅自猜测。
-- **统一安全链路**：自动派生的 `update_record`、扁平新建与两态 `toggle_record_status` 均走 `WritePipeline`（`verify_actor` -> `resolve_target` -> `read_record` -> 审批卡 -> `recheck_bindings` -> 单飞派发 -> 同主体回读）。
+- **统一安全链路**：自动派生的 `update_record`、扁平新建与两态 `toggle_record_status` 均走 `WritePipeline`（`verify_actor` -> `resolve_target` -> `read_record` -> 审批卡 -> `recheck_bindings` -> 互斥派发 -> 同主体回读）。
 
 ## 四、页面表单预填交接与行内状态提交（`SubmitPort`）
 
