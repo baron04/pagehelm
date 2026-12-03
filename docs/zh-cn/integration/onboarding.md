@@ -22,9 +22,9 @@ description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、Compiled
 | 接入要素 | SDK 核心接口 | 宿主提供内容 | 仓内源码参考 |
 | --- | --- | --- | --- |
 | **1. 服务端同源身份反查** | `IdentityResolver` / `HttpWhoamiIdentityPort` | 将可信登录态（Cookie / Bearer 头）解析为 `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)`（`permissions` 默认为空集 `frozenset()` 默认拒绝；传 `api_token` 时必须配 `delegated_resolver`，或显式启用 `same_origin_shared_session=True`） | `src/web_operation_agent/declarative/declarative_identity.py` |
-| **2. OpenAPI 或声明式清单** | `entities_from_openapi(...)` 或 `EntitySpec` / `PageSpec` / `FormSpec` | OpenAPI 3.x 文档或实体/页面/表单清单、允许的路由正则及 `session_handoff_query_keys` 脱敏参数 | `src/web_operation_agent/declarative/openapi.py` |
-| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，托管会话与限流/账本库 | `src/web_operation_agent/declarative/declarative_host.py` |
-| **4. 可选 `WritePipeline` 写入** | `TypedWriteSpec`、`convention_updates`、`StatusToggleSpec`、`SubmitSpec` | 按需挂载受单次可见审批、派发前复读与同账号回读保护的写入能力（`SubmitSpec` 仅用于列表行内动作，页面表单一律只做预填交接） | `src/web_operation_agent/declarative/declarative_writes.py` |
+| **2. OpenAPI 或声明式清单** | `entities_from_openapi(...)` 或 `EntitySpec` / `PageSpec` / `FormSpec` / `PaginationSpec` | OpenAPI 3.x 文档（支持如 `data.list` 两层嵌套信封与 `x-woa-*` 扩展字段）或显式实体/页面/表单/分页清单（`page`/`offset`/`cursor`、查询下推、硬上限显式截断、同账号多场景合并）、允许路由正则及 `session_handoff_query_keys` 脱敏参数 | `src/web_operation_agent/declarative/openapi.py` |
+| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` / `LiveProductServer.create_asgi_app()` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，托管会话与限流/账本库或挂载纯 ASGI 3.0 网关 | `src/web_operation_agent/declarative/declarative_host.py` |
+| **4. 可选 `WritePipeline` 写入** | `TypedWriteSpec`、`convention_updates`（`DefaultConventionFieldEncoder`）、`StatusToggleSpec`、`SubmitSpec` | 按需挂载受单次可见审批、枚举/外键/本人绑定/单位缩放/日期编码、派发前复读与同账号回读保护的写入能力（`SubmitSpec` 仅用于列表行内动作，页面表单一律只做预填交接） | `src/web_operation_agent/declarative/declarative_writes.py` |
 
 ## 二、前端挂载与 UI 组件库 Preset
 
@@ -106,7 +106,7 @@ profile = build_declarative_profile(adapter, goal_port, enable_sql=True, time_zo
 
 接入方按需声明写入能力；需要临时关闭所有后台写入时，可在服务端设置 `WOA_READ_ONLY=true`。所有写操作均由 `WritePipeline` 统一保护（完整安全门禁见 [写入安全与隐私边界](../security/verified-writes.md) 与 [Skill 与类型化写入](./skills-and-writes.md)）：
 
-1. **对称平铺约定更新（`convention_updates=True` + `StatusToggleSpec`）**：针对声明 `convention_update=True` 的实体，自动派生 `update_record` 与两态可逆 `toggle_record_status`，自动过滤敏感字段。
+1. **对称平铺约定更新（`convention_updates=True` + `StatusToggleSpec`）**：针对声明 `convention_update=True` 的实体，自动派生 `update_record` 与两态可逆 `toggle_record_status`，由核心 `DefaultConventionFieldEncoder` 统一处理枚举映射、外键解析、`allow_self_actor` 本人绑定、`Decimal` 精确 `unit_scale` 缩放与 `date_kind` 日期编码，自动过滤敏感字段。
 2. **类型化写操作（`TypedWriteSpec` + `SKILL.md` / `agents/woa.toml`）**：声明 `normalizer`、`precondition_check`、`dispatch_fn` 与同账号 `readback_fn`；派发超时或回读不一致时立即抛出 `BusinessMutationIndeterminate`，绝不自动重试。
 3. **页面表单只预填不提交与行内动作提交（`FormSpec` + `SubmitSpec`）**：页面表单一律只做不写库的字段预填并标亮提交按钮（`DeclarativeMutationPrefill`、`fill_fields(then_highlight=...)` + `undoFormFill` 撤销），交给用户手动核对点击，不自动提交也不弹表单提交审批卡（若对页面表单调用 `request_submit` 会自动降级为预填交接）；仅列表行内状态动作（带 `row_id`）通过 `SubmitSpec` + `SubmitConventions` 走单次 `request_submit` 审批。
 
