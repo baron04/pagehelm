@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
+from web_operation_agent.business.convention_field_encoder import DefaultConventionFieldEncoder
 from web_operation_agent.business.convention_writes import ConventionFieldSpec, ConventionUpdateSpec, TwoStateStatusSpec, convention_tool_definitions
 from web_operation_agent.business.effects import EffectProjection, RequestedEffect, canonical
 from web_operation_agent.business.errors import BusinessMutationIndeterminate, BusinessToolError, BusinessToolIdentityError, BusinessToolPermissionError, BusinessToolReferenceError, BusinessToolRequestError
@@ -195,6 +196,15 @@ class DeclarativeConventionWritePort:
             for e in self._entities.values()
             for f in e.fields if f.normalizer is not None
         }
+        self._field_choices = {
+            (e.name, f.name): tuple((c.value, c.label) for c in f.choices)
+            for e in self._entities.values()
+            for f in e.fields if f.choices
+        }
+        self._encoder = DefaultConventionFieldEncoder(
+            reference_resolver=self._resolve_reference_value,
+            current_actor_resolver=self._resolve_current_actor,
+        )
         self._update_specs = {
             e.name: ConventionUpdateSpec(
                 entity=e.name, label=e.singular_label or e.label, id_field=e.id_field,
@@ -205,6 +215,9 @@ class DeclarativeConventionWritePort:
                         kind=("string" if f.kind in {"text", "choice", "date", "datetime"} else "number" if f.kind == "monetary" else f.kind),
                         label=f.label, required=f.required, max_length=f.max_length, min_length=f.min_length,
                         minimum=f.minimum, maximum=f.maximum, unit_scale=f.unit_scale,
+                        enum_type=f.enum_type, reference_entity=f.reference_entity,
+                        display_unit=f.display_unit, date_kind=f.date_kind,
+                        allow_self_actor=f.allow_self_actor,
                     )
                     for f in e.fields if f.updateable and not f.is_secret and not DEFAULT_SECRET_FIELD_PATTERN.search(f.name)
                 ),
@@ -263,39 +276,45 @@ class DeclarativeConventionWritePort:
             return espec.record_reader(self.executor, record_id)
         return self.executor.client.get_record(espec.detail_endpoint_template.format(id=record_id), detail_key=espec.detail_key) if espec.detail_endpoint_template else None
 
+    def _resolve_reference_value(self, ref_entity: str, raw_value: Any) -> tuple[Any, str, dict | None]:
+        ref_spec = self._all_entities.get(ref_entity)
+        if ref_spec is None:
+            raise BusinessToolReferenceError(f"unknown reference entity {ref_entity!r}", entity=ref_entity)
+        rows = self.executor.fetch_rows(ref_entity)
+        id_k, name_k = ref_spec.id_field, ref_spec.name_field
+        wanted = str(raw_value).strip()
+        exact = [
+            r for r in rows
+            if str(r.get(id_k, "")) == wanted or str(r.get(name_k, "")).casefold() == wanted.casefold()
+        ]
+        if len(exact) != 1:
+            choices = tuple(f"{r.get(name_k, '')}（ID={r.get(id_k, '')}）" for r in rows)[:6]
+            raise BusinessToolReferenceError(
+                f"{ref_entity} reference {raw_value!r} is missing or ambiguous",
+                entity=ref_entity,
+                choices=choices,
+            )
+        row = exact[0]
+        ref_id = row[id_k]
+        ref_label = str(row.get(name_k, ref_id))
+        return ref_id, ref_label, {"entity": ref_entity, "record_id": str(ref_id), "label": ref_label}
+
+    def _resolve_current_actor(self) -> tuple[Any, str]:
+        delegated = getattr(self.identity, "_delegated_resolver", None)
+        if callable(delegated):
+            actor = delegated()
+            return getattr(actor, "actor_id", ""), getattr(actor, "display_name", "") or getattr(actor, "actor_id", "")
+        return "", ""
+
     def encode_field(self, spec: ConventionUpdateSpec, field: ConventionFieldSpec, raw_value, current_record: dict):
-        old_raw = current_record.get(field.name)
-        old_val = "" if old_raw is None else str(old_raw)
-        if field.kind == "string":
-            if not isinstance(raw_value, str) or not raw_value.strip():
-                raise BusinessToolRequestError(f"{field.name} must be a non-empty string")
-            val: Any = raw_value.strip()
-            if field.min_length is not None and len(val) < field.min_length:
-                raise BusinessToolRequestError(f"{field.name} is shorter than min length {field.min_length}")
-            if field.max_length is not None and len(val) > field.max_length:
-                raise BusinessToolRequestError(f"{field.name} exceeds max length {field.max_length}")
-        elif field.kind == "integer":
-            if isinstance(raw_value, bool) or not isinstance(raw_value, int):
-                raise BusinessToolRequestError(f"{field.name} must be an integer")
-            val = raw_value
-            if (field.minimum is not None and val < field.minimum) or (field.maximum is not None and val > field.maximum):
-                raise BusinessToolRequestError(f"{field.name} is outside allowed bounds")
-        elif field.kind == "number":
-            if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)) or not math.isfinite(float(raw_value)):
-                raise BusinessToolRequestError(f"{field.name} must be a finite number")
-            val = raw_value
-            if (field.minimum is not None and val < field.minimum) or (field.maximum is not None and val > field.maximum):
-                raise BusinessToolRequestError(f"{field.name} is outside allowed bounds")
-        elif field.kind == "boolean":
-            if not isinstance(raw_value, bool):
-                raise BusinessToolRequestError(f"{field.name} must be a boolean")
-            val = raw_value
-        else:
-            val = raw_value
-        custom = self._field_normalizers.get((spec.entity, field.name))
-        if custom is not None:
-            val = custom(val)
-        return val, old_val, str(val), None
+        return self._encoder.encode(
+            spec,
+            field,
+            raw_value,
+            current_record,
+            static_choices=self._field_choices.get((spec.entity, field.name), ()),
+            custom_normalizer=self._field_normalizers.get((spec.entity, field.name)),
+        )
 
     def recheck_bindings(self, bindings: list[dict], *, actor_id: str) -> None:
         return None

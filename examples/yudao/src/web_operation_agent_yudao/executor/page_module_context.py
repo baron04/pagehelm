@@ -583,6 +583,17 @@ _CLARIFY_DISMISS_RE = re.compile(
 )
 
 
+class HubWriteAmbiguity(tuple):
+    """Typed cross-module write ambiguity result (2-tuple compatible: ``(message, choices)``)."""
+
+    def __new__(cls, message: str, choices: tuple[str, ...], *, error_code: str):
+        obj = super().__new__(cls, (message, choices))
+        obj.message = message
+        obj.choices = choices
+        obj.error_code = error_code
+        return obj
+
+
 def check_hub_cross_module_write_ambiguity(
     *,
     entity: str,
@@ -595,7 +606,7 @@ def check_hub_cross_module_write_ambiguity(
     turn_targets: dict[str, set[str]] | None = None,
     sibling_record_checker=None,
     labels: dict[str, str] | None = None,
-) -> tuple[str, tuple[str, ...]] | None:
+) -> HubWriteAmbiguity | None:
     """Check whether a write proposal initiated from `/index` has unresolved cross-module ambiguity."""
     clean_ent = str(entity or "").strip().strip("/")
     if not clean_ent or clean_ent == "system/dept":
@@ -622,10 +633,11 @@ def check_hub_cross_module_write_ambiguity(
         if cued_siblings:
             sib_str = " / ".join(cued_siblings)
             mod_lbl = MODULE_LABELS.get(cued_mod, cued_mod)
-            return (
+            return HubWriteAmbiguity(
                 f"用户原话中的业务特征指向【{mod_lbl}】（{sib_str}），而非当前提案的 {clean_ent}；"
                 f"请改用 {sib_str} 对应的写入操作办理，无需向用户重复追问。",
                 (),
+                error_code="wrong_module_for_cue",
             )
 
     clean_target = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", str(target_name or "").strip()).strip()
@@ -648,10 +660,11 @@ def check_hub_cross_module_write_ambiguity(
             noun_ent, noun_word = resolve_unique_label_noun_entity(combined_prompt, matched_exact, labels)
             if noun_ent and noun_ent != clean_ent:
                 ent_lbl = labels.get(noun_ent, noun_ent)
-                return (
+                return HubWriteAmbiguity(
                     f"用户原话使用「{noun_word}」，同名记录中仅「{ent_lbl}（{noun_ent}）」名称直接匹配，"
                     f"而非当前提案的 {clean_ent}；请改为操作 {noun_ent}。",
                     (),
+                    error_code="wrong_module_for_cue",
                 )
             if noun_ent == clean_ent:
                 return None
@@ -671,10 +684,11 @@ def check_hub_cross_module_write_ambiguity(
                 for term, default_ent in _CONVENTION_HUB_DEFAULTS
             )
             if not convention_matched and sibling_exact_entities:
-                return (
+                return HubWriteAmbiguity(
                     "用户已明确表示不清楚目标模块，且多个模块存在同名记录；不得擅自择一写入，"
                     "请直接调用 finish(status='cannot', ...) 如实说明无法确认目标模块并终止写入。",
                     (),
+                    error_code="unresolved_module_ambiguity",
                 )
         if (
             len(earlier_requests) >= 2
@@ -707,10 +721,11 @@ def check_hub_cross_module_write_ambiguity(
         if not any(noun in current_request for noun in shared_nouns):
             return None
         choices = tuple(label for _pe, label in peers[:4])
-        return (
+        return HubWriteAmbiguity(
             f"当前在应用首页（/index），用户未指明所属业务模块，且「{shared_nouns[0]}」在多个模块均可新建；"
             "请调用 finish(status='need_input', answer=..., options=[...]) 提供以下模块选项让用户点选后再执行写入：",
             choices,
+            error_code="cross_module_ambiguous",
         )
 
     # Update / status on `/index`: only ask if another sibling module ALSO has an exact-name record!
@@ -726,10 +741,11 @@ def check_hub_cross_module_write_ambiguity(
         matched_choices.append(
             f"{MODULE_LABELS.get(sib_mod, sib_mod)} · {clean_target}（{sib}）"
         )
-    return (
+    return HubWriteAmbiguity(
         f"当前在应用首页（/index），名称「{clean_target}」在多个业务模块均存在同名记录且提示词未指明模块；"
         "请勿静默代选，调用 finish(status='need_input', answer=..., options=[...]) 提供以下候选让用户点选：",
         tuple(matched_choices[:4]),
+        error_code="cross_module_ambiguous",
     )
 
 

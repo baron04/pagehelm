@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, Mapping
 import urllib.error
 import urllib.request
@@ -73,6 +74,9 @@ class DeclarativeAppSpec:
     default_read_scope: str = ""
     default_write_scope: str = ""
     health_path: str = "/healthz"
+    writing_get_denylist: frozenset[str] = frozenset()
+    writing_get_read_allowlist: frozenset[str] = frozenset()
+    relation_names: Mapping[str, Mapping[str, tuple[str, str, str]]] = MappingProxyType({})
 
 
 class _DelegatedToolsAdapter:

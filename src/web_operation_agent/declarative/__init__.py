@@ -7,6 +7,7 @@ from .declarative import (
     IdentityResolver,
     ResolvedActor,
 )
+from .declarative_client import CollectionReadResult, PaginationSpec
 from .declarative_host import DeclarativeHostConfig, DeclarativeSessionHost
 from .declarative_loop import (
     DeclarativeGoalPort,
@@ -27,6 +28,7 @@ from .openapi import (
 )
 
 __all__ = [
+    "CollectionReadResult",
     "DeclarativeAppSpec",
     "DeclarativeApplicationAdapter",
     "DeclarativeGoalPort",
@@ -43,6 +45,7 @@ __all__ = [
     "HttpWhoamiIdentityPort",
     "IdentityResolver",
     "PageSpec",
+    "PaginationSpec",
     "QueryFormSpec",
     "ResolvedActor",
     "StatusToggleSpec",

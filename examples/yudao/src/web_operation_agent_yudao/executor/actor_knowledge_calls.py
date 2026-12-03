@@ -354,7 +354,8 @@ class ActorKnowledgeCallsMixin:
                 prepared["text"] = f"没有这个只读接口：{path}。相近的接口：\n{near}"
                 return prepared
             if path in self.writing_gets:
-                if not allow_user_writing_gets or path not in USER_READ_WRITING_GET_ALLOWLIST:
+                allowlist = getattr(self, "_writing_get_read_allowlist", USER_READ_WRITING_GET_ALLOWLIST)
+                if not allow_user_writing_gets or path not in allowlist:
                     prepared["text"] = "这个接口读取时会写入数据，助手不允许调用。"
                     return prepared
                 prepared["writing_get_allowed"] = path
@@ -1234,7 +1235,8 @@ class ActorKnowledgeCallsMixin:
 
     def _relation_names(self, path, rows, column_names):
         """Names for identities a read returns bare, from the reviewed lookup read under the same actor."""
-        wanted = _RELATION_NAMES.get(path, {})
+        rel_map = getattr(self, "_relation_name_map", None)
+        wanted = (_RELATION_NAMES if rel_map is None else rel_map).get(path, {})
         named, lines = {}, []
         for key, (lookup, name_key, title) in wanted.items():
             identities = {str(row[key]) for row in rows or () if isinstance(row, dict)

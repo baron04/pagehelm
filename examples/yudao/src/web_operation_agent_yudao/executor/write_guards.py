@@ -877,7 +877,7 @@ class SlimWriteGuardsMixin:
             return None
         amb_msg, amb_choices = amb
         if not amb_choices:
-            err_code = "unresolved_module_ambiguity" if "无法确认目标模块" in amb_msg else "wrong_module_for_cue"
+            err_code = amb.error_code
             return LoopToolResult(
                 amb_msg,
                 kind="write",

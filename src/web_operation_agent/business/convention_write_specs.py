@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from ..execution.submit_contract import scalar_text
 from .effects import canonical
 from .errors import BusinessToolRequestError
 from .write_pipeline import DEFAULT_SECRET_FIELD_PATTERN, side_effect_detail
+
+if TYPE_CHECKING:
+    from ..schemas.approval_details import ApprovalDetail
 
 _SECRET_FIELD = DEFAULT_SECRET_FIELD_PATTERN
 _FIELD_KINDS = frozenset({"string", "integer", "number", "boolean", "id_array", "string_array"})
@@ -541,6 +544,8 @@ class ConventionFieldSpec:
     readback_projection: tuple[str, str] = ()
     #: Optional server-computed display columns derived from this field (e.g. keeperName from keeperUserId).
     derived_display_fields: tuple[str, ...] = ()
+    #: True when a user reference field may bind self-referential cues to the current actor id.
+    allow_self_actor: bool = False
 
     def __post_init__(self) -> None:
         if not self.name or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", self.name):

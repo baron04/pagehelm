@@ -162,8 +162,15 @@ class ActorKnowledge(ActorKnowledgeCallsMixin):
 
     def __init__(self, client, api_docs, writing_gets=frozenset(), time_zone: str = "Asia/Shanghai",
                  codes=None, money_review=None, filter_semantics=None, columns=None, query_choices=None,
-                 derived_columns=None, ui=None):
+                 derived_columns=None, ui=None,
+                 writing_get_read_allowlist=None, relation_names=None):
         self.client, self._docs, self.writing_gets = client, api_docs, frozenset(writing_gets)
+        self._writing_get_read_allowlist = (
+            USER_READ_WRITING_GET_ALLOWLIST
+            if writing_get_read_allowlist is None
+            else frozenset(writing_get_read_allowlist)
+        )
+        self._relation_name_map = None if relation_names is None else relation_names
         #: `codes(list_path)`: the names of a list's coded values by field, when the
         #: application names them ({"bizType": {"50": "销售出库"}}).
         self._codes = codes

@@ -46,7 +46,7 @@ from web_operation_agent.business.page_entries import (
 from web_operation_agent.business.runtime import BusinessToolResult
 from web_operation_agent.execution.events import observed_interval
 from web_operation_agent.state.identity import OperationContext
-from .declarative_client import DeclarativeRestClient
+from .declarative_client import CollectionReadResult, DeclarativeRestClient
 from .declarative_writes import DeclarativeTypedWriteHandler, TypedWriteSpec
 from .openapi import EntitySpec, PageSpec
 
@@ -146,12 +146,26 @@ class DeclarativeEntityReadPort:
             return {">": actual > expected, ">=": actual >= expected, "<": actual < expected, "<=": actual <= expected}[op]
         raise BusinessToolError("the declarative adapter cannot apply this filter")
 
+    def _rows_result(self, spec: EntitySpec, *, params: Mapping[str, Any] | None = None) -> CollectionReadResult:
+        if hasattr(self._executor, "fetch_rows_result"):
+            return self._executor.fetch_rows_result(spec.name, params=params)
+        rows = self._rows(spec)
+        return CollectionReadResult(rows=rows, truncated=False, fetched_rows=len(rows), total_rows=len(rows))
+
     def query(self, request: EntityQuery, *, context=None) -> EntityQueryPage:
         spec = self._by_name.get(request.entity.reference)
         if spec is None:
             raise BusinessToolError("the requested entity is no longer available")
         id_field = spec.id_field
-        source = sorted(self._rows(spec), key=lambda row: str(row[id_field]))
+        pushdown: dict[str, Any] = {}
+        filter_map = dict(spec.filter_params) if spec.filter_params else {}
+        if filter_map:
+            for cond in request.filters:
+                param = filter_map.get(cond.field.reference)
+                if param and cond.operator in {"=", "contains"} and cond.value is not None:
+                    pushdown[param] = cond.value
+        read_result = self._rows_result(spec, params=pushdown or None)
+        source = sorted(read_result.rows, key=lambda row: str(row[id_field]))
         matched = [row for row in source if all(self._matches(row, cond) for cond in request.filters)]
         page = matched[request.offset : request.offset + request.limit]
         ref_prefix = spec.subject_reference or spec.name
@@ -163,11 +177,17 @@ class DeclarativeEntityReadPort:
             for row in page
         )
         scope = self._executor._scope(context) if hasattr(self._executor, "_scope") else "current actor workspace"
+        consistency = (
+            f"truncated ({read_result.truncated_reason}): fetched {read_result.fetched_rows} rows; "
+            "do not treat as a complete total"
+            if read_result.truncated
+            else "one complete actor-visible REST list filtered and paged in the adapter"
+        )
         return EntityQueryPage(
             records=records, matched_count=len(matched), source_total=len(source),
             source=f"delegated REST API ({spec.label})"[:200],
             scope=f"{scope}; {len(request.filters)} AND filters; stable identity ascending"[:200],
-            consistency="one complete actor-visible REST list filtered and paged in the adapter",
+            consistency=consistency,
         )
 
 
@@ -251,14 +271,28 @@ class DeclarativeReadExecutor:
         return f"workspace {principal.workspace_id}: records the current actor may read" if principal is not None else "records the delegated actor may read"
 
     @observed_interval("application")
-    def fetch_rows(self, entity_name: str) -> list[dict]:
+    def fetch_rows_result(
+        self, entity_name: str, *, params: Mapping[str, Any] | None = None
+    ) -> CollectionReadResult:
         spec = self._by_name.get(entity_name)
         if spec is None:
             raise BusinessToolError("unknown entity")
         if spec.row_fetcher is not None:
-            return spec.row_fetcher(self)
+            rows = spec.row_fetcher(self)
+            return CollectionReadResult(rows=rows, truncated=False, fetched_rows=len(rows), total_rows=len(rows))
         req_keys = tuple(f.name for f in spec.fields if f.in_entity and f.required)
-        return self.client.get_collection(spec.list_endpoint, collection_key=spec.collection_key, id_field=spec.id_field, required_keys=req_keys)
+        return self.client.get_collection_result(
+            spec.list_endpoint,
+            collection_key=spec.collection_key,
+            id_field=spec.id_field,
+            required_keys=req_keys,
+            params=params,
+            pagination=spec.pagination,
+        )
+
+    @observed_interval("application")
+    def fetch_rows(self, entity_name: str) -> list[dict]:
+        return self.fetch_rows_result(entity_name).rows
 
     def get(self, path: str, **params) -> dict:
         return self.client.get_json(path, **params)

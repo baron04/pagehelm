@@ -67,6 +67,11 @@ class FieldSpec:
     summary_label: str = ""
     summary_kind: str = ""
     normalizer: Callable[[Any], Any] | None = None
+    enum_type: str = ""
+    reference_entity: str = ""
+    display_unit: str = ""
+    date_kind: str = ""
+    allow_self_actor: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -143,6 +148,9 @@ class EntitySpec:
     row_fetcher: Callable[..., list[dict]] | None = None
     record_reader: Callable[..., dict | None] | None = None
     update_dispatcher: Callable[..., None] | None = None
+    pagination: Any = None
+    filter_params: tuple[tuple[str, str], ...] = ()
+    sort_param: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -301,6 +309,9 @@ def _field_from_openapi(name: str, raw_prop: Mapping[str, Any], *, required: boo
     else:
         kind, controls = "text", ("textbox",)
     secret = bool(DEFAULT_SECRET_FIELD_PATTERN.search(name) or DEFAULT_SECRET_FIELD_PATTERN.search(title))
+    date_kind = str(raw_prop.get("x-woa-date-kind") or ("date" if oa_format == "date" else "datetime" if oa_format == "date-time" else ""))
+    unit_scale_raw = raw_prop.get("x-woa-unit-scale", 1)
+    unit_scale = unit_scale_raw if isinstance(unit_scale_raw, int) and not isinstance(unit_scale_raw, bool) and unit_scale_raw >= 1 else 1
     return FieldSpec(
         name=name, label=title, kind=kind, form_kind=("email" if oa_format == "email" else ""),
         required=required,
@@ -309,6 +320,12 @@ def _field_from_openapi(name: str, raw_prop: Mapping[str, Any], *, required: boo
         minimum=raw_prop.get("minimum") if isinstance(raw_prop.get("minimum"), (int, float)) else None,
         maximum=raw_prop.get("maximum") if isinstance(raw_prop.get("maximum"), (int, float)) else None,
         choices=choices, controls=controls, updateable=(name != id_field and not secret),
+        enum_type=str(raw_prop.get("x-woa-enum-type") or ""),
+        reference_entity=str(raw_prop.get("x-woa-reference-entity") or ""),
+        unit_scale=unit_scale,
+        display_unit=str(raw_prop.get("x-woa-display-unit") or ""),
+        date_kind=date_kind,
+        allow_self_actor=bool(raw_prop.get("x-woa-allow-self-actor", False)),
     )
 
 
@@ -343,6 +360,19 @@ def entities_from_openapi(
                     collection_key = str(prop_name)
                     item_schema = _resolve_ref(document, resolved_prop.get("items"))
                     break
+            if not item_schema:
+                for prop_name, prop_schema in (resp_schema.get("properties") or {}).items():
+                    resolved_prop = _resolve_ref(document, prop_schema)
+                    if resolved_prop.get("type") != "object":
+                        continue
+                    for nested_name, nested_schema in (resolved_prop.get("properties") or {}).items():
+                        resolved_nested = _resolve_ref(document, nested_schema)
+                        if resolved_nested.get("type") == "array":
+                            collection_key = f"{prop_name}.{nested_name}"
+                            item_schema = _resolve_ref(document, resolved_nested.get("items"))
+                            break
+                    if item_schema:
+                        break
         if item_schema.get("type") != "object" or not isinstance(item_schema.get("properties"), Mapping):
             continue
 
