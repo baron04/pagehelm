@@ -15,7 +15,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Protocol
 
+from ..state.ports import InProcessEventBus
 from ..state.store import SQLiteSessionStore
+from ..transport.asgi_gateway import create_asgi_app as _create_asgi_app
 from ..transport.gateway import EmbeddedGateway
 from ..state.identity import PrincipalContext
 from ..origins import validate_page_write_guard
@@ -445,7 +447,8 @@ class LiveProductServer:
                  session_limits: RemoteSessionLimits | None = None,
                  durable_store: SQLiteSessionStore | None = None,
                  principal_validator: Callable[[PrincipalContext], None] | None = None,
-                 provider_status: Callable[[], dict] | None = None):
+                 provider_status: Callable[[], dict] | None = None,
+                 event_bus=None):
         if (isinstance(max_sessions, bool) or not isinstance(max_sessions, int)
                 or not 1 <= max_sessions <= 10_000):
             raise ValueError("max_sessions must be an integer from 1 to 10000")
@@ -463,9 +466,12 @@ class LiveProductServer:
         if provider_status is not None and not callable(provider_status):
             raise TypeError("provider_status must be callable or None")
         self._provider_status = provider_status
+        self._sse_wait_s = sse_wait_s
+        self.event_bus = InProcessEventBus() if event_bus is None else event_bus
         self.registry = RemoteSessionRegistry(
             limits=session_limits, durable_store=durable_store,
-            principal_validator=principal_validator)
+            principal_validator=principal_validator,
+            event_bus=self.event_bus)
         self._sessions: dict[str, LiveProductSession] = {}
         self._lock = threading.RLock()
         self._closed = False
@@ -476,6 +482,21 @@ class LiveProductServer:
             allow_private_network_bind=allow_private_network_bind,
             readiness_provider=self.readiness_snapshot,
             metrics_provider=self.metrics_text)
+
+    def create_asgi_app(self, *, sse_wait_s: float | None = None, async_event_waiter=None):
+        """Return a pure ASGI 3.0 application wired to this server's registry, probes, and event bus."""
+        waiter = async_event_waiter
+        if waiter is None:
+            bus_wait = getattr(self.event_bus, "wait_for_event", None)
+            if callable(bus_wait):
+                waiter = bus_wait
+        return _create_asgi_app(
+            self.registry,
+            sse_wait_s=self._sse_wait_s if sse_wait_s is None else sse_wait_s,
+            readiness_provider=self.readiness_snapshot,
+            metrics_provider=self.metrics_text,
+            async_event_waiter=waiter,
+        )
 
     def metrics_text(self) -> str:
         """Render content-free Prometheus text metrics for this live server."""

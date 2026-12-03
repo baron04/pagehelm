@@ -5,7 +5,7 @@ import sqlite3
 
 from ..state.store import DurableStateError
 from ..state.identity import OperationContext, PrincipalContext, PrincipalError, PrincipalRevokedError
-from ..schemas import SCHEMA_VERSIONS, TaskEvent, canonical_json
+from ..schemas import SCHEMA_VERSIONS, ActionEnvelope, ObservationEnvelope, TaskEvent, canonical_json
 from .protocol import (RemoteProtocolError, RemoteSessionClosed, _MAX_EVENT_BYTES,
                        _copy_json, _copy_wire)
 
@@ -238,13 +238,25 @@ class ChannelState:
                 self._closed = True
                 self._heartbeat_stop.set()
                 self._condition.notify_all()
+                self._notify_event_bus("")
                 raise RemoteSessionClosed("durable event commit failed") from exc
         self._events.append(event)
         self._event_times[event.sequence] = self._now_ms()
         if kind in TURN_PAGE_EVENTS:
             self._event_leases[event.sequence] = self._active_lease_id
         self._condition.notify_all()
+        self._notify_event_bus(event.event_id)
         return _copy_wire(event)
+
+    def _notify_event_bus(self, event_id: str) -> None:
+        bus = getattr(self, "_event_bus", None)
+        if bus is None:
+            return
+        try:
+            bus.notify(self.session_id, event_id)
+        except Exception:
+            # Event bus wakeup is a best-effort acceleration; callers fall back to timeout polling.
+            pass
 
     def _terminate(self, reason: str) -> None:
         if self._closed:
@@ -260,6 +272,7 @@ class ChannelState:
         if self._durable_store is not None:
             self._durable_store.release(self._owner)
         self._condition.notify_all()
+        self._notify_event_bus("")
 
     def _capacity_exhausted(self, resource: str) -> None:
         self._terminate(f"{resource}_capacity_exhausted")

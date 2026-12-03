@@ -251,6 +251,100 @@ class ASGIGatewayTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_channel_auto_notifies_event_bus_and_nonblocking_timeline_wait(self):
+        bus = InProcessEventBus()
+        registry = RemoteSessionRegistry(event_bus=bus)
+        grant, channel = registry.create(allowed_origins=["https://app.example"], session_id="sess-auto-1")
+        # create_asgi_app auto-binds registry.event_bus.wait_for_event
+        app = create_asgi_app(registry, sse_wait_s=2.0)
+
+        async def run():
+            hello_payload = json.dumps({
+                "schema_version": 1,
+                "session_id": grant.session_id,
+                "client_id": "tab-auto",
+                "runtime_instance_id": "rt-auto",
+                "runtime": "woa-embedded-runtime",
+                "capabilities": ["observe"],
+                "page_origin": "https://app.example",
+            }).encode()
+            st_h, _, body_h = await _call_asgi(
+                app, "POST", f"/v1/sessions/{grant.session_id}/hello",
+                headers={
+                    "Authorization": f"Bearer {grant.client_token}",
+                    "Origin": "https://app.example",
+                    "Content-Type": "application/json",
+                },
+                body=hello_payload,
+            )
+            self.assertEqual(st_h, 200)
+            lease_id = json.loads(body_h)["lease_id"]
+            st_t0, _, body_t0 = await _call_asgi(
+                app, "GET", f"/v1/sessions/{grant.session_id}/timeline",
+                headers={
+                    "Authorization": f"Bearer {grant.client_token}",
+                    "Origin": "https://app.example",
+                    "X-WOA-Lease": lease_id,
+                },
+            )
+            self.assertEqual(st_t0, 200)
+            cursor = json.loads(body_t0)["cursor"]
+
+            # Wait on /timeline?after=...&wait=1 and publish WITHOUT manual bus.notify()
+            tl_task = asyncio.create_task(_call_asgi(
+                app, "GET", f"/v1/sessions/{grant.session_id}/timeline",
+                headers={
+                    "Authorization": f"Bearer {grant.client_token}",
+                    "Origin": "https://app.example",
+                    "X-WOA-Lease": lease_id,
+                },
+                query_string=f"after={cursor}&wait=1".encode("ascii"),
+            ))
+            await asyncio.sleep(0.02)
+            channel.publish("progress", {"state": "step", "message": "auto-woke"})
+            st_tl, _, body_tl = await tl_task
+            self.assertEqual(st_tl, 200)
+            self.assertIn("auto-woke", body_tl.decode("utf-8"))
+
+            # Retiring the session clears tracked cursor in event_bus
+            self.assertTrue(registry.retire(grant.session_id, "done"))
+            woke_after_retire = await bus.wait_for_event(grant.session_id, "", 0.02)
+            self.assertFalse(woke_after_retire)
+
+        asyncio.run(run())
+
+    def test_failing_event_bus_notify_never_breaks_channel_publish(self):
+        class _BrokenBus:
+            def notify(self, _sid: str, _eid: str = "") -> None:
+                raise RuntimeError("transient bus outage")
+
+        registry = RemoteSessionRegistry(event_bus=_BrokenBus())
+        _grant, channel = registry.create(allowed_origins=["https://app.example"], session_id="sess-broken-bus")
+        ev = channel.publish("progress", {"label": "still-succeeds"})
+        self.assertEqual(ev.payload["label"], "still-succeeds")
+
+    def test_live_product_server_create_asgi_app(self):
+        from web_operation_agent.composition.live import LiveProductServer
+
+        server = LiveProductServer(sse_wait_s=0.5)
+        try:
+            app = server.create_asgi_app()
+
+            async def run():
+                st_h, _, body_h = await _call_asgi(app, "GET", "/healthz")
+                self.assertEqual(st_h, 200)
+                self.assertTrue(json.loads(body_h)["ok"])
+                st_r, _, body_r = await _call_asgi(app, "GET", "/readyz")
+                self.assertEqual(st_r, 200)
+                self.assertTrue(json.loads(body_r)["ready"])
+                st_m, _, body_m = await _call_asgi(app, "GET", "/metrics")
+                self.assertEqual(st_m, 200)
+                self.assertIn("woa_gateway_ready 1", body_m.decode("utf-8"))
+
+            asyncio.run(run())
+        finally:
+            server.close()
+
 
 if __name__ == "__main__":
     unittest.main()

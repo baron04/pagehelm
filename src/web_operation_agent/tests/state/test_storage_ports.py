@@ -60,13 +60,17 @@ class _FakeRedisZSet:
 class _FakeAsyncRedisPubSub:
     def __init__(self):
         self._queues: dict[str, list[asyncio.Queue]] = {}
+        self.pubsub_creations = 0
+        self.published: list[tuple[str, str]] = []
 
     async def publish(self, channel: str, message: str):
+        self.published.append((channel, message))
         for q in list(self._queues.get(channel, ())):
             await q.put({"type": "message", "channel": channel, "data": message})
 
     def pubsub(self):
         outer = self
+        outer.pubsub_creations += 1
 
         class _Sub:
             def __init__(self):
@@ -180,11 +184,118 @@ class StoragePortContractTests(unittest.TestCase):
         bus_b = RedisEventBus(fake_redis)
 
         async def run():
-            waiter = asyncio.create_task(bus_a.wait_for_event("sess-dist-1", "", 1.0))
-            await asyncio.sleep(0.02)
-            await bus_b.publish("sess-dist-1", "e42")
-            woke = await waiter
-            self.assertTrue(woke)
+            try:
+                waiter = asyncio.create_task(bus_a.wait_for_event("sess-dist-1", "", 1.0))
+                await asyncio.sleep(0.02)
+                await bus_b.publish("sess-dist-1", "e42")
+                woke = await waiter
+                self.assertTrue(woke)
+            finally:
+                await bus_a.aclose()
+                await bus_b.aclose()
+
+        asyncio.run(run())
+
+    def test_redis_write_rate_limit_atomic_lua_eval_and_concurrency(self):
+        class _FakeLuaRedis:
+            def __init__(self):
+                self._lock = threading.Lock()
+                self.sets: dict[str, dict[str, float]] = {}
+                self.eval_calls = 0
+
+            def eval(self, script: str, numkeys: int, key: str, *args):
+                del numkeys
+                with self._lock:
+                    self.eval_calls += 1
+                    bucket = self.sets.setdefault(key, {})
+                    cutoff = float(args[0])
+                    for m in [k for k, v in bucket.items() if v <= cutoff]:
+                        del bucket[m]
+                    if "ZADD" in script and "ZCARD" in script and len(args) == 5:
+                        now, max_writes, member = float(args[1]), int(args[2]), str(args[3])
+                        if len(bucket) >= max_writes:
+                            return 0
+                        bucket[member] = now
+                        return 1
+                    if "ZADD" in script:
+                        now, member = float(args[1]), str(args[2])
+                        bucket[member] = now
+                        return len(bucket)
+                    max_writes = int(args[1])
+                    return 0 if len(bucket) >= max_writes else 1
+
+        fake = _FakeLuaRedis()
+        limiter = RedisWriteRateLimit(fake, 5, window_s=60, clock=lambda: 1_700_000_000.0)
+        actor = SimpleNamespace(principal=SimpleNamespace(tenant_id="t1", workspace_id="w1", actor_id="alice"))
+        admitted = []
+        denied = []
+        barrier = threading.Barrier(12)
+
+        def worker():
+            barrier.wait()
+            try:
+                limiter.admit_and_record(actor)
+                admitted.append(1)
+            except WriteRateLimited:
+                denied.append(1)
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(len(admitted), 5)
+        self.assertEqual(len(denied), 7)
+        self.assertEqual(fake.eval_calls, 12)
+
+    def test_redis_event_bus_multiplexed_pubsub_and_cross_thread_notify(self):
+        fake_redis = _FakeAsyncRedisPubSub()
+        bus = RedisEventBus(fake_redis)
+
+        async def run():
+            try:
+                w1 = asyncio.create_task(bus.wait_for_event("s-m1", "", 1.0))
+                w2 = asyncio.create_task(bus.wait_for_event("s-m2", "", 1.0))
+                await asyncio.sleep(0.03)
+                # Multiple concurrent sessions must multiplex onto ONE pubsub connection
+                self.assertEqual(fake_redis.pubsub_creations, 1)
+
+                # Notify from synchronous worker thread (no running asyncio loop)
+                def worker():
+                    bus.notify("s-m1", "e00000001")
+                    bus.notify("s-m2", "e00000002")
+
+                t = threading.Thread(target=worker, daemon=True)
+                t.start()
+                t.join(2)
+                self.assertTrue(await w1)
+                self.assertTrue(await w2)
+                await asyncio.sleep(0.02)
+                published_channels = {ch for ch, _ in fake_redis.published}
+                self.assertIn("woa:sse:s-m1", published_channels)
+                self.assertIn("woa:sse:s-m2", published_channels)
+            finally:
+                await bus.aclose()
+
+        asyncio.run(run())
+
+    def test_redis_event_bus_concurrent_waiters_same_session_preserve_refcount(self):
+        fake_redis = _FakeAsyncRedisPubSub()
+        bus = RedisEventBus(fake_redis)
+
+        async def run():
+            try:
+                # Two concurrent waiters on the SAME session_id (e.g. /events + /timeline?wait=1)
+                w_short = asyncio.create_task(bus.wait_for_event("s-same", "", 0.03))
+                w_long = asyncio.create_task(bus.wait_for_event("s-same", "", 1.0))
+                self.assertFalse(await w_short)  # first waiter times out and leaves
+                # Second waiter must STILL stay subscribed and wake on publish
+                await asyncio.sleep(0.02)
+                await fake_redis.publish("woa:sse:s-same", "e00000009")
+                self.assertTrue(await w_long)
+                self.assertEqual(fake_redis.pubsub_creations, 1)
+            finally:
+                await bus.aclose()
 
         asyncio.run(run())
 

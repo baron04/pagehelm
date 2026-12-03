@@ -149,7 +149,12 @@ def create_asgi_app(
         raise TypeError("readiness_provider must be callable or None")
     if metrics_provider is not None and not callable(metrics_provider):
         raise TypeError("metrics_provider must be callable or None")
-    if async_event_waiter is not None and not callable(async_event_waiter):
+    if async_event_waiter is None:
+        bus = getattr(registry, "event_bus", None)
+        bus_wait = getattr(bus, "wait_for_event", None)
+        if callable(bus_wait):
+            async_event_waiter = bus_wait
+    elif not callable(async_event_waiter):
         raise TypeError("async_event_waiter must be callable or None")
 
     def _authenticate(session_id: str, headers: Mapping[str, str], *, require_lease: bool = True):
@@ -362,14 +367,36 @@ def create_asgi_app(
                     if endpoint == "timeline":
                         raw_qs = (scope.get("query_string") or b"").decode("latin-1")
                         query = parse_qs(raw_qs)
-                        payload = await asyncio.to_thread(
-                            channel.panel_timeline,
-                            lease_id=lease_id,
-                            after=query.get("after", [""])[0][:64],
-                            before=query.get("before", [""])[0][:64],
-                            limit=_bounded_limit(query.get("limit", [""])[0]),
-                            wait_s=sse_wait_s if query.get("wait") else 0,
-                        )
+                        after = query.get("after", [""])[0][:64]
+                        before = query.get("before", [""])[0][:64]
+                        limit = _bounded_limit(query.get("limit", [""])[0])
+                        want_wait = bool(query.get("wait"))
+                        if async_event_waiter is not None and want_wait and after and sse_wait_s > 0:
+                            payload = channel.panel_timeline(
+                                lease_id=lease_id,
+                                after=after,
+                                before=before,
+                                limit=limit,
+                                wait_s=0,
+                            )
+                            if not payload.get("entries") and payload.get("panel_state") != "ended":
+                                await async_event_waiter(session_id, after, sse_wait_s)
+                                payload = channel.panel_timeline(
+                                    lease_id=lease_id,
+                                    after=after,
+                                    before=before,
+                                    limit=limit,
+                                    wait_s=0,
+                                )
+                        else:
+                            payload = await asyncio.to_thread(
+                                channel.panel_timeline,
+                                lease_id=lease_id,
+                                after=after,
+                                before=before,
+                                limit=limit,
+                                wait_s=sse_wait_s if want_wait else 0,
+                            )
                         await _send_json(send, 200, payload, session_id=session_id, origin=origin)
                         return
                     cursor = headers.get("last-event-id", "")

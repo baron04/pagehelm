@@ -23,11 +23,15 @@ class RemoteSessionRegistry:
 
     def __init__(self, *, limits: RemoteSessionLimits | None = None,
                  durable_store: SQLiteSessionStore | None = None,
-                 principal_validator: Callable[[PrincipalContext], None] | None = None):
+                 principal_validator: Callable[[PrincipalContext], None] | None = None,
+                 event_bus=None):
         self.durable_store = durable_store
         if principal_validator is not None and not callable(principal_validator):
             raise TypeError("principal_validator must be callable or None")
+        if event_bus is not None and not callable(getattr(event_bus, "notify", None)):
+            raise TypeError("event_bus must implement notify(session_id, event_id) or be None")
         self.principal_validator = principal_validator
+        self.event_bus = event_bus
         self.limits = limits or RemoteSessionLimits()
         if not isinstance(self.limits, RemoteSessionLimits):
             raise TypeError("limits must be RemoteSessionLimits or None")
@@ -54,7 +58,8 @@ class RemoteSessionRegistry:
         channel = RemoteSessionChannel(
             sid, origins, principal, self.limits,
             durable_store=self.durable_store,
-            principal_validator=self.principal_validator if principal is not None else None)
+            principal_validator=self.principal_validator if principal is not None else None,
+            event_bus=self.event_bus)
         with self._lock:
             if sid in self._channels:
                 raise ValueError(f"session {sid!r} already exists")
@@ -117,6 +122,12 @@ class RemoteSessionRegistry:
         if channel is None:
             return False
         channel.close(reason)
+        forget = getattr(self.event_bus, "forget", None)
+        if callable(forget):
+            try:
+                forget(session_id)
+            except Exception:
+                pass
         return True
 
     def retire_all(self, reason: str = "registry_closed") -> int:

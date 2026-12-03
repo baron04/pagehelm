@@ -88,7 +88,8 @@ class RemoteSessionChannel(ChannelIngress, ChannelPanel, ChannelServer, ChannelS
                  principal_validator: Callable[[PrincipalContext], None] | None = None,
                  read_only_mode: bool = False,
                  local_dev_mode: bool = False,
-                 reconciler: Callable[..., dict] | None = None):
+                 reconciler: Callable[..., dict] | None = None,
+                 event_bus=None):
         self.session_id = session_id
         self.allowed_origins = frozenset(allowed_origins)
         self.principal = principal
@@ -100,8 +101,11 @@ class RemoteSessionChannel(ChannelIngress, ChannelPanel, ChannelServer, ChannelS
             raise ValueError("principal_validator requires a principal-bound session")
         if reconciler is not None and not callable(reconciler):
             raise TypeError("reconciler must be callable or None")
+        if event_bus is not None and not callable(getattr(event_bus, "notify", None)):
+            raise TypeError("event_bus must implement notify(session_id, event_id) or be None")
         self._principal_validator = principal_validator
         self._reconciler = reconciler
+        self._event_bus = event_bus
         self.limits = limits or RemoteSessionLimits()
         if not isinstance(self.limits, RemoteSessionLimits):
             raise TypeError("limits must be RemoteSessionLimits or None")
