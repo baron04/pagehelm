@@ -10,6 +10,7 @@ from ..business.operation_selector import (
     format_operation_selection,
     select_operations,
 )
+from ..business.write_pipeline import DEFAULT_SECRET_FIELD_PATTERN
 from ..schemas import PageObservation
 from .checks import ProgramCheckSpec, record_check_fired
 from .loop_guard import build_handoff_payload
@@ -26,6 +27,50 @@ DANGEROUS_UNCONFIRMED_SPEC = ProgramCheckSpec(
     retry_guidance="请先在对话里向用户说明该动作对目标记录及关联业务的具体影响，并用 finish(need_input) 请用户确认。",
     terminal_delivery="The turn stops with need_input before creating an approval card until the user confirms.",
 )
+
+def _extract_existing_values(
+    source_ledger,
+    *,
+    include_receipt_wildcard: bool = True,
+    exclude_secret_keys: bool = False,
+    max_keys: int | None = None,
+    max_values_per_key: int | None = None,
+    max_chars: int | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Extract deduplicated field-keyed string values from a same-actor `source_ledger`."""
+    if source_ledger is None:
+        return {}
+    raw_map: dict[str, list[str]] = {}
+
+    def _add(key: str, raw_val) -> None:
+        if not key or isinstance(raw_val, bool) or not isinstance(raw_val, (str, int, float)):
+            return
+        if exclude_secret_keys and DEFAULT_SECRET_FIELD_PATTERN.search(key):
+            return
+        text = scalar_text(raw_val).strip()
+        if not text:
+            return
+        if max_chars is not None and len(text) > max_chars:
+            return
+        bucket = raw_map.get(key)
+        if bucket is None:
+            if max_keys is not None and len(raw_map) >= max_keys:
+                return
+            bucket = raw_map[key] = []
+        if text not in bucket and (max_values_per_key is None or len(bucket) < max_values_per_key):
+            bucket.append(text)
+
+    for cand in (getattr(source_ledger, "candidates", ()) or ()):
+        if getattr(cand, "binding", ""):
+            _add(str(cand.binding), getattr(cand, "value", None))
+    for rec in (getattr(source_ledger, "receipts", ()) or ()):
+        raw_rec = getattr(rec, "value", None)
+        if include_receipt_wildcard:
+            _add("__receipt__", raw_rec)
+        if getattr(rec, "field", ""):
+            _add(str(rec.field), raw_rec)
+    return {k: tuple(v) for k, v in raw_map.items() if v}
+
 
 PROPOSE_OPERATION_TOOL = {"type": "function", "function": {
     "name": "propose_operation",
@@ -354,24 +399,18 @@ class ModelLoopSkillsMixin:
         s.budget.check()
         s.step += 1
         turn['skills'].update((skill.skill_id for skill in writes.context.loaded if operation in skill.write_operations))
-        source_ledger = turn.get("source_ledger")
-        existing_map: dict[str, list[str]] = {}
-        if source_ledger is not None:
-            for cand in getattr(source_ledger, "candidates", ()):
-                raw_cand = getattr(cand, "value", None)
-                if cand.binding and not isinstance(raw_cand, bool) and isinstance(raw_cand, (str, int, float)):
-                    cand_text = scalar_text(raw_cand).strip()
-                    if cand_text:
-                        existing_map.setdefault(cand.binding, []).append(cand_text)
-            for rec in getattr(source_ledger, "receipts", ()):
-                raw_rec = getattr(rec, "value", None)
-                if not isinstance(raw_rec, bool) and isinstance(raw_rec, (str, int, float)):
-                    val = scalar_text(raw_rec).strip()
-                    if val:
-                        existing_map.setdefault("__receipt__", []).append(val)
-                        if getattr(rec, "field", ""):
-                            existing_map.setdefault(rec.field, []).append(val)
-        existing_values = {k: tuple(dict.fromkeys(v)) for k, v in existing_map.items()} or None
+        current_existing = _extract_existing_values(turn.get("source_ledger"))
+        prior_existing = getattr(self, "_prior_existing_values", None) or {}
+        if prior_existing:
+            merged: dict[str, tuple[str, ...]] = dict(current_existing)
+            for key, vals in prior_existing.items():
+                if key in merged:
+                    merged[key] = tuple(dict.fromkeys((*merged[key], *vals)))
+                else:
+                    merged[key] = tuple(vals)
+            existing_values = merged or None
+        else:
+            existing_values = current_existing or None
         with s.receipt.stage('business'):
             outcome = writes.propose(operation, inputs, step=s.step,
                                      texts=self._said(s.message.text),

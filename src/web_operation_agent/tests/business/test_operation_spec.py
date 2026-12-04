@@ -341,6 +341,122 @@ class OperationSpecTests(unittest.TestCase):
         note2 = fx._discovered_entity_write_note(s, turn["writes"], res.discovered_entities, turn)
         self.assertEqual(note2, "")
 
+    def test_extract_existing_values_filters_secrets_and_enforces_bounds(self):
+        from web_operation_agent.execution.model_loop_skills import _extract_existing_values
+        from web_operation_agent.execution.value_source import SourceLedger, Receipt
+
+        ledger = SourceLedger()
+        ledger.add_candidates([
+            ("title", "华南节能改造通知（配套）"),
+            ("password", "super-secret-123"),
+            ("accessToken", "tok_live_abc"),
+            ("long_note", "x" * 600),
+            ("remark", "v1"),
+            ("remark", "v2"),
+            ("remark", "v3"),
+            ("extra_field", "dropped-by-max-keys"),
+        ])
+        ledger.receipt(Receipt("summary", "receipt-val"))
+        extracted = _extract_existing_values(
+            ledger,
+            include_receipt_wildcard=False,
+            exclude_secret_keys=True,
+            max_keys=3,
+            max_values_per_key=2,
+            max_chars=500,
+        )
+        self.assertIn("title", extracted)
+        self.assertEqual(extracted["title"], ("华南节能改造通知（配套）",))
+        self.assertNotIn("password", extracted)
+        self.assertNotIn("accessToken", extracted)
+        self.assertNotIn("long_note", extracted)
+        self.assertNotIn("__receipt__", extracted)
+        self.assertEqual(extracted["remark"], ("v1", "v2"))
+        self.assertEqual(len(extracted), 3)
+        self.assertNotIn("summary", extracted)
+
+    def test_propose_merges_prior_turn_existing_values_for_multiturn_append(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace as NS
+        from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
+        from web_operation_agent.execution.value_source import SourceLedger
+
+        captured = {}
+
+        class _FakeWrites:
+            context = NS(loaded=())
+
+            def spec_for_operation(self, op, inputs=None):
+                return None
+
+            def resident_definitions(self):
+                return ()
+
+            def propose(self, operation, inputs, *, step, texts, prefill_port=None,
+                        prefill_observation=None, existing_values=None, spec_decorator=None):
+                captured["existing_values"] = existing_values
+                return NS(state="refused", asked=False, reason="agent_refused", error=None, proposal=None)
+
+        fx = ModelDrivenTurnExecutor.__new__(ModelDrivenTurnExecutor)
+        fx.profile = NS(mutation_prefill=None)
+        fx._earlier_words = ["查一下华南节能改造通知"]
+        fx._prior_existing_values = {"title": ("华南节能改造通知（配套）",)}
+        cur_ledger = SourceLedger()
+        cur_ledger.add_candidates([("title", "当前轮标题"), ("remark", "当前轮备注")])
+        turn = {"skills": set(), "source_ledger": cur_ledger, "used_operations": [], "corrections": 0}
+        s = NS(
+            step=0,
+            obs=None,
+            message=NS(text="给它的标题加上（已确认）"),
+            budget=NS(check=lambda: None),
+            receipt=NS(stage=lambda _n: nullcontext()),
+            terminal_reason="",
+        )
+        fx._propose(s, _FakeWrites(), "notice_update", {"target": "华南节能改造通知（配套）", "changes": {"title": "华南节能改造通知（配套）（已确认）"}}, turn)
+        self.assertEqual(captured["existing_values"]["title"], ("当前轮标题", "华南节能改造通知（配套）"))
+        self.assertEqual(captured["existing_values"]["remark"], ("当前轮备注",))
+
+    def test_multiturn_append_validates_live_before_map_and_blocks_cross_record_leak(self):
+        from dataclasses import replace
+        from web_operation_agent.tests.goal.test_skill_writes import SkillWritesTests, SKILL
+
+        helper = SkillWritesTests("test_append_on_update_preserves_target_record_text_and_blocks_overwrite_or_cross_record_leak")
+        helper.setUp()
+        try:
+            original_prepare = helper.notes.prepare
+
+            def prepare_with_before(args, *, context=None):
+                spec = original_prepare(args, context=context)
+                before = {"body": helper.notes.records[args["target"]]}
+                proj = replace(spec.effect_projection, before_json=json.dumps(before, sort_keys=True, ensure_ascii=False))
+                return replace(spec, effect_projection=proj)
+
+            helper.notes.records["Cedar"] = "华南节能改造通知（配套）"
+            helper.notes.records["Birch"] = "另一条通知"
+            helper.notes.prepare = prepare_with_before
+            writes = helper.writes()
+            writes.load(SKILL, step=1)
+            texts = ("查一下华南节能改造通知", "给 Cedar 标题后面加上（已确认）")
+            prior_existing = {"body": ("华南节能改造通知（配套）", "另一条通知")}
+
+            # Cross-record value from Turn 1 ("另一条通知") is STILL blocked by live before_map before approval card
+            cross = writes.propose(
+                "revise_note", {"target": "Cedar", "body": "另一条通知（已确认）"},
+                step=2, texts=texts, existing_values=prior_existing,
+            )
+            self.assertEqual((cross.state, cross.asked), ("refused", False))
+            self.assertEqual(helper.person.shown, [])
+
+            # Matching Turn 1 read value + user-supplied suffix succeeds without redundant Turn 2 read
+            ok = writes.propose(
+                "revise_note", {"target": "Cedar", "body": "华南节能改造通知（配套）（已确认）"},
+                step=3, texts=texts, existing_values=prior_existing,
+            )
+            self.assertEqual((ok.state, ok.asked), ("completed", True))
+            self.assertEqual(helper.notes.records["Cedar"], "华南节能改造通知（配套）（已确认）")
+        finally:
+            helper.tearDown()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,7 @@ from .model_loop_skills import (
     PROPOSE_OPERATION_TOOL,
     ModelLoopSkillsMixin,
     _WRITE_CORRECTIONS,
+    _extract_existing_values,
     _operation_catalog_lines,
 )
 from .model_loop_thinking import (
@@ -414,6 +415,7 @@ class ModelDrivenTurnExecutor(
         self._messages, self._earlier_words = [], []
         self._prior_operations: tuple[str, ...] = ()
         self._prior_read_entities: tuple[str, ...] = ()
+        self._prior_existing_values: dict[str, tuple[str, ...]] = {}
 
     def _offer_turn_write_context(self, s, turn) -> bool:
         """Hook allowing adapters to omit dynamic write candidates on draft-only/read-only turns."""
@@ -553,6 +555,7 @@ class ModelDrivenTurnExecutor(
         if not earlier:
             self._prior_operations = ()
             self._prior_read_entities = ()
+            self._prior_existing_values = {}
         instructions = TRUST_RULES
         if self.program_read_delivery:
             instructions += ("\n工具提供列表交付引用时，按工具约定选择 finish.read_answer、answer 留空；"
@@ -693,6 +696,16 @@ class ModelDrivenTurnExecutor(
             self._prior_operations = tuple(dict.fromkeys(used_ops))[:8]
             disc_ents = list(turn.get("discovered_entities") or ())
             self._prior_read_entities = tuple(dict.fromkeys(disc_ents))[:6]
+            turn_existing = _extract_existing_values(
+                turn.get("source_ledger"),
+                include_receipt_wildcard=False,
+                exclude_secret_keys=True,
+                max_keys=32,
+                max_values_per_key=16,
+                max_chars=500,
+            )
+            if turn_existing:
+                self._prior_existing_values = turn_existing
             tables = turn.pop("turn_tables", None)
             if tables is not None and hasattr(tables, "close"):
                 tables.close()
