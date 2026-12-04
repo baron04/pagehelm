@@ -16,7 +16,7 @@ PageHelm 的写入能力范围由接入方在适配器与 Skill 中显式声明�
 
 系统提示词、Skill 文档、源码片段或历史会话记忆均不能凭空授予写权限；写入必须绑定适配器声明的类型化写操作，并经操作员当次确认。
 
-服务端还可以通过 `WOA_WRITE_ACTORS` 只向指定租户或用户开放写入（不设则全部开放），并通过 `WOA_WRITE_LIMIT_PER_HOUR` 限制单个用户在滚动一小时内的已批准写入次数（不设则不限，默认由 `SQLiteWriteRateLimit` 持久化，多实例可换用 `RedisWriteRateLimit`）。两者同时作用于 API 写入与经审定的页面提交动作（`request_submit`），配额在同一用户的各会话间共享，且都在展示审批卡之前校验，避免出现“先请用户批准、再被限流拒绝”的情况。
+服务端还可以通过 `WOA_WRITE_ACTORS` 只向指定租户或用户开放写入（不设则全部开放），并通过 `WOA_WRITE_LIMIT_PER_HOUR` 限制单个用户在滚动一小时内的已批准写入次数（不设则不限，默认由 `SQLiteWriteRateLimit` 持久化，多实例可换用 `RedisWriteRateLimit`）。两项控制均由核心 `ProductionAssembly`（`src/web_operation_agent/composition/production.py`）统一装配，对声明式接入（`DeclarativeSessionHost`）与参考宿主同样生效，同时作用于 API 写入与经审定的页面提交动作（`request_submit`）；配额在同一用户的各会话间共享，且都在展示审批卡之前校验，避免出现“先请用户批准、再被限流拒绝”的情况。
 
 当页面提交动作（`request_submit`）携带字段值时，每个新值都必须来自用户原话、本轮读取到的记录或结果，或字段原有内容。审批卡会标出非用户原话的值，便于操作员核对来源。
 

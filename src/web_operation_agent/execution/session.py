@@ -166,6 +166,7 @@ class ServerAgentSession(SessionLifecycle, FinishHandler, SessionContext):
                  business_tools: BusinessToolRuntime | None = None,
                  data_reads: DataReadTools | None = None,
                  business_mutation_approval=None,
+                 write_admission=None,
                  operation_confirmation=None,
                  initial_operation_granted: bool = False,
                  on_operation_granted: Callable[[], None] | None = None,
@@ -202,6 +203,7 @@ class ServerAgentSession(SessionLifecycle, FinishHandler, SessionContext):
             raise TypeError("page_entry must be callable or None")
         self.defer_page_context = defer_page_context
         self._page_entry = page_entry
+        self.write_admission = write_admission
         self._planning_terminal = ""
         if not isinstance(lab, LabApparatus):
             raise TypeError("lab must be a LabApparatus")

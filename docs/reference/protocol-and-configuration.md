@@ -7,7 +7,7 @@ This reference covers PageHelm configuration rules, the HTTP/SSE transport proto
 
 ## 1. Configuration (`.env`)
 
-`resolve_pagehelm_environment()` resolves model endpoints, safety modes, and host limits directly from `.env` (or process environment variables), enforcing numeric bounds, HTTPS remote URLs (loopback `http://localhost` / `127.0.0.1` / `host.docker.internal` permitted), and conflict checks. Legacy `pagehelm.toml` files remain supported if present or passed via `--config` (credentials remain forbidden in TOML).
+`resolve_pagehelm_environment()` resolves model endpoints, safety modes, and host limits directly from `.env` (or process environment variables), enforcing numeric bounds, HTTPS remote URLs (loopback `http://localhost` / `127.0.0.1` / `host.docker.internal` permitted), and conflict checks. Legacy `pagehelm.toml` files remain supported if present or passed via `--config` (credentials remain forbidden in TOML). The shared production controls (`WOA_DAILY_ALLOWANCE_CNY`, `WOA_DAILY_TOTAL_CAP_CNY`, `WOA_MONTHLY_TOTAL_CAP_CNY`, `WOA_WRITE_LIMIT_PER_HOUR`, `WOA_WRITE_ACTORS`, plus `ProviderEgressPolicy`, `ProviderConnectionPool`, and `SQLiteConversationState`) are assembled centrally by `ProductionAssembly` (`src/web_operation_agent/composition/production.py`) and enforced identically by both `DeclarativeSessionHost` and reference hosts.
 
 ### `.env` Variables
 

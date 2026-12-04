@@ -174,7 +174,15 @@ class AuditedChat:
             raise TypeError("egress ledger must provide append")
         self._delegate = delegate
         self._ledger = ledger
-        self.policy = policy or DEFAULT_PROVIDER_EGRESS_POLICY
+        delegate_policy = getattr(delegate, "egress_policy", None)
+        self.policy = (
+            policy
+            if policy is not None
+            else delegate_policy
+            if isinstance(delegate_policy, ProviderEgressPolicy)
+            else DEFAULT_PROVIDER_EGRESS_POLICY
+        )
+        self.egress_policy = self.policy
         # Forwarded explicitly rather than through __getattr__: a blanket pass-through makes
         # every capability probe on the wrapper succeed, which is how a missing
         # `complete_cancellable` used to look like a present one.

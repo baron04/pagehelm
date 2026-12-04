@@ -43,26 +43,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.business.mutation import MutationJournalError, SQLiteMutationJournal
 from web_operation_agent.business.write_admission import (
-    SQLiteWriteRateLimit,
     WriteAdmission,
-    WriteRateLimit,
     parse_write_actors,
 )
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.live import (LiveConversationRunner, LiveProductCapacityError,
                                                   LiveProductServer)
+from web_operation_agent.composition.production import ProductionAssembly, ProductionControlsConfig
 from web_operation_agent.composition.sources import SourceCapability
-from web_operation_agent.execution.product import AgentTurnError, AgentTurnErrorCode, AgentTurnStatus
-from web_operation_agent.modeling.client import ChatModel, ProviderConnectionPool, SpendMeter
-from web_operation_agent.modeling.egress import ProviderEgressPolicy
-from web_operation_agent.modeling.provider import ProviderRuntimeGuard
-from web_operation_agent.modeling.spend import DailyAllowance, SQLiteSpendCap
-from web_operation_agent.state.conversation import SQLiteConversationState, prune_sqlite_conversations
+from web_operation_agent.modeling.client import ChatModel
 from web_operation_agent.state.identity import PrincipalError
 from web_operation_agent.state.store import SQLiteSessionStore
 
@@ -276,6 +269,17 @@ class YudaoHostConfig:
                     isinstance(cap, bool) or not isinstance(cap, (int, float))
                     or not math.isfinite(cap) or cap <= 0):
                 raise ValueError(f"{cap_name} must be a positive finite number or None")
+        ProductionControlsConfig(
+            state_dir=self.state_dir,
+            max_concurrent_model_requests=self.max_concurrent_model_requests,
+            daily_allowance_cny=self.daily_allowance_cny,
+            daily_total_cap_cny=self.daily_total_cap_cny,
+            monthly_total_cap_cny=self.monthly_total_cap_cny,
+            write_limit_per_hour=self.write_limit_per_hour,
+            write_actors=self.write_actors,
+            allowance_utc_offset_minutes=8 * 60,
+            session_retention_days=self.session_retention_days,
+        )
 
 
 @dataclass
@@ -317,6 +321,19 @@ class YudaoHost:
         self.filter_semantics = validated.filter_semantics
         self.config = config
         config.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.production = ProductionAssembly(
+            ProductionControlsConfig(
+                state_dir=config.state_dir,
+                max_concurrent_model_requests=config.max_concurrent_model_requests,
+                daily_allowance_cny=config.daily_allowance_cny,
+                daily_total_cap_cny=config.daily_total_cap_cny,
+                monthly_total_cap_cny=config.monthly_total_cap_cny,
+                write_limit_per_hour=config.write_limit_per_hour,
+                write_actors=config.write_actors,
+                allowance_utc_offset_minutes=8 * 60,
+                session_retention_days=config.session_retention_days,
+            )
+        )
         self._api_documents = None
         self._documents_lock = threading.Lock()
         self.ui = UiSource.read(config.ui_source) if config.ui_source else None
@@ -349,10 +366,8 @@ class YudaoHost:
             except Exception:
                 self.native_proxy.close()
                 raise
-        self.runtime_guard = ProviderRuntimeGuard(
-            max_concurrent_requests=config.max_concurrent_model_requests)
-        self._model_connection_pool = ProviderConnectionPool(
-            max_idle=max(4, config.max_concurrent_model_requests))
+        self.runtime_guard = self.production.runtime_guard
+        self._model_connection_pool = self.production.connection_pool
         self.store = SQLiteSessionStore(config.state_dir / "session-store.sqlite3")
         self.server = LiveProductServer(
             max_sessions=config.max_sessions, max_sessions_per_actor=config.sessions_per_actor,
@@ -362,23 +377,10 @@ class YudaoHost:
             provider_status=self.runtime_guard.status)
         #: (tenant, actor, page instance) -> that page's session.
         self._sessions: dict[tuple[str, str, str], _Active] = {}
-        self.ledger = config.state_dir / "model-spend.jsonl"
-        self.allowance = DailyAllowance(config.daily_allowance_cny, utc_offset_minutes=8 * 60)
-        rate = (SQLiteWriteRateLimit(config.write_limit_per_hour,
-                                     path=config.state_dir / "write-rate-limit.sqlite3")
-                if config.write_limit_per_hour is not None else None)
-        self.write_admission = (WriteAdmission(actors=config.write_actors, rate=rate)
-                                if rate is not None or config.write_actors is not None else None)
-        self.allowance.load(self.ledger)
-        self.spend_cap: SQLiteSpendCap | None = None
-        if config.daily_total_cap_cny is not None or config.monthly_total_cap_cny is not None:
-            self.spend_cap = SQLiteSpendCap(
-                config.state_dir / "spend-caps.sqlite3",
-                daily_cap_cny=config.daily_total_cap_cny,
-                monthly_cap_cny=config.monthly_total_cap_cny,
-                utc_offset_minutes=8 * 60,
-            )
-            self.spend_cap.sync_from_ledger(self.ledger)
+        self.ledger = self.production.ledger
+        self.allowance = self.production.allowance
+        self.write_admission = self.production.write_admission
+        self.spend_cap = self.production.spend_cap
         self._mutation_journal = (
             SQLiteMutationJournal(config.state_dir / "mutations.sqlite3")
             if (config.native_writes or config.native_write_preparation) else None
@@ -713,8 +715,7 @@ class YudaoHost:
                 self.config.state_dir / "runs", self.config.turn_trace_days, now=now_s)
         cutoff_ms = current_ms - self.config.session_retention_days * 86_400_000
         sessions_removed = self.store.prune(older_than_ms=cutoff_ms)
-        conversations_removed = prune_sqlite_conversations(
-            self.config.state_dir / "conversation-state.sqlite3",
+        conversations_removed = self.production.prune_conversations(
             older_than_ms=cutoff_ms,
             now_ms=current_ms,
         )
@@ -769,17 +770,21 @@ class YudaoHost:
         self.prune_turn_traces()
         # All of a person's pages draw on one allowance, keyed by an opaque digest of who
         # they are, never their name.
-        person = hashlib.sha256("\0".join(key[:2]).encode()).hexdigest()[:24]
-        meter = SpendMeter(ledger=self.ledger, batch_id=f"yudao-native-{run_dir.name}",
-                           allowance=self.allowance, allowance_key=person,
-                           global_cap=self.spend_cap,
-                           run_input_token_abort=16_000_000)
-        chat = ChatModel(meter, env=dict(self.config.model_env), model=self.config.model,
-                         max_completion_tokens=8192, timeout=self.config.turn_timeout_s,
-                         runtime_guard=self.runtime_guard,
-                         connection_pool=self._model_connection_pool,
-                         egress_policy=ProviderEgressPolicy(
-                             session_handoff_keys=bound.ports.routes.session_handoff_query_keys))
+        person = self.production.actor_allowance_key(*key[:2])
+        meter = self.production.create_spend_meter(
+            batch_id=f"yudao-native-{run_dir.name}",
+            allowance_key=person,
+            run_input_token_abort=16_000_000,
+        )
+        chat = self.production.create_chat(
+            meter,
+            env=dict(self.config.model_env),
+            model=self.config.model,
+            max_completion_tokens=8192,
+            timeout=self.config.turn_timeout_s,
+            session_handoff_keys=bound.ports.routes.session_handoff_query_keys,
+            chat_cls=ChatModel,
+        )
 
         def runner_factory(channel):
             channel.local_dev_mode = self.config.local_dev_mode
@@ -803,8 +808,7 @@ class YudaoHost:
                                            native_writes=self.config.native_writes or self.config.native_write_preparation)
             common = dict(channel=channel, chat=chat, application=bound, control=ReadOnlyControl(),
                 run_id_factory=lambda _m: "yudao-" + uuid.uuid4().hex[:16],
-                conversation_state=SQLiteConversationState(
-                    self.config.state_dir / "conversation-state.sqlite3", session_id))
+                conversation_state=self.production.conversation_state(session_id))
             # A measured prototype: the goal turn's protocol with a model-driven loop
             # deciding its steps (slim_loop.py). Every page command still runs under
             # the turn's leave, the write watch and the application's own window; with
@@ -862,48 +866,12 @@ class YudaoHost:
                 write_admission=self.write_admission,
                 skill_knowledge=self.config.slim_skill_knowledge,
                 turn_traces=self.config.turn_trace_days > 0)
-            orig_execute = executor.execute
-
-            def guarded_execute(message):
-                if self.draining:
-                    raise AgentTurnError(
-                        AgentTurnErrorCode.RUNTIME_UNAVAILABLE,
-                        "服务正在优雅停机，暂不接受新回合。",
-                        retryable=True,
-                    )
-                if self.spend_cap is None:
-                    return orig_execute(message)
-                turn_id = str((message or {}).get("message_id") or "")
-                res_id = f"{session_id}:{turn_id or uuid.uuid4().hex}"
-                reservation = self.spend_cap.reserve(res_id)
-                if not reservation.allowed:
-                    notice = (
-                        "今日平台参考费用已达上限，暂不接受新任务，请明日再试。"
-                        if reservation.reason == "daily_cap_exceeded"
-                        else "本月平台参考费用已达上限，暂不接受新任务。"
-                    )
-                    channel.publish(
-                        "progress",
-                        {
-                            "state": "task_failed",
-                            "message": notice,
-                            "error_code": reservation.reason,
-                            "retryable": False,
-                        },
-                        turn_id=turn_id,
-                    )
-                    return SimpleNamespace(
-                        terminal_reason=reservation.reason,
-                        user_answer=notice,
-                        status=AgentTurnStatus.REFUSED,
-                        message=SimpleNamespace(message_id=turn_id),
-                    )
-                try:
-                    return orig_execute(message)
-                finally:
-                    self.spend_cap.release(res_id)
-
-            executor.execute = guarded_execute
+            executor.execute = self.production.guard_turn_execute(
+                executor.execute,
+                channel=channel,
+                session_id=session_id,
+                is_draining=lambda: self.draining,
+            )
             return LiveConversationRunner(channel, executor=executor)
 
         session = self.server.create_session(
@@ -968,8 +936,8 @@ class YudaoHost:
         return removed
 
     def close(self) -> None:
-        self._model_connection_pool.close_all()
         self.server.close()
+        self.production.close()
         if self.native_proxy is not None:
             self.native_proxy.close()
 

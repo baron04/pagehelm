@@ -229,6 +229,7 @@ class _TracedChat:
         self.model = delegate.model
         self.meter = getattr(delegate, "meter", None)
         self.options = getattr(delegate, "options", None)
+        self.egress_policy = getattr(delegate, "egress_policy", None)
 
     def _call(self, method, messages, tools, run_id, kwargs):
         started = time.monotonic()

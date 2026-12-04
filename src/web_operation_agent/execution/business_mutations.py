@@ -1,6 +1,7 @@
 """Confirmed typed business mutations and their fresh-page settlement."""
 from __future__ import annotations
 
+from ..business.write_admission import WriteNotEnabled, WriteRateLimited
 from ..business.write_service import BusinessWriteService
 from ..transport.browser import TransportError, TurnCancelled
 from ..business.errors import (BusinessMutationBlockedError, BusinessMutationIndeterminate,
@@ -17,6 +18,7 @@ def execute_business_mutation(session, turn: "_Turn", call: dict, name: str, arg
     result, t0, step = turn.result, turn.started_at, turn.step
     messages, obs = turn.messages, turn.obs
     successful_business_tools = turn.successful_business_tools
+    write_admission = getattr(session, "write_admission", None)
     service = BusinessWriteService(session.business_tools, session._approvals,
                                   session._loaded_business_skill_ids)
     try:
@@ -28,6 +30,8 @@ def execute_business_mutation(session, turn: "_Turn", call: dict, name: str, arg
             supporting = args["supporting_skill"]
             args = {k: v for k, v in args.items() if k not in {"intent", "supporting_skill"}}
         proposal = service.prepare(name, args, context=operation_context, skill_id=supporting)
+        if write_admission is not None:
+            write_admission.admit(operation_context)
     except BusinessToolPermissionError as exc:
         # The actor's authority answered, and it is final for this turn.
         # Handing it back to the model would only invite a page route to the
@@ -47,9 +51,16 @@ def execute_business_mutation(session, turn: "_Turn", call: dict, name: str, arg
             result, t0, "business_mutation_refused", exc.reason, steps=step))
     except BusinessToolError as exc:
         detail = str(exc)[:500]
+        error_code = (
+            "write_not_enabled"
+            if isinstance(exc, WriteNotEnabled)
+            else "write_rate_limited"
+            if isinstance(exc, WriteRateLimited)
+            else getattr(exc, "code", "business_tool")
+        )
         session.ledger.append(
             "business_mutation_rejected", step=step, tool=name,
-            error_code=getattr(exc, "code", "business_tool"),
+            error_code=error_code,
             reason=detail, dispatched=False, side_effect_possible=False,
             identity=operation_identity)
         messages += [_assistant_call(call), _tool_result(
@@ -64,6 +75,8 @@ def execute_business_mutation(session, turn: "_Turn", call: dict, name: str, arg
         return _Next(session._finish(
             result, t0, approval.reason, approval.detail, steps=step))
     approval_id = approval.approval_id
+    if write_admission is not None:
+        write_admission.record(operation_context)
     try:
         tool_result = service.dispatch(proposal, approval, step=step,
             context=operation_context, identity=operation_identity)

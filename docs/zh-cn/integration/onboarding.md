@@ -23,7 +23,7 @@ description: 基于核心层 ApplicationPorts、TurnTables 内存 SQL、Compiled
 | --- | --- | --- | --- |
 | **1. 服务端同源身份反查** | `IdentityResolver` / `HttpWhoamiIdentityPort` | 将可信登录态（Cookie / Bearer 头）解析为 `ResolvedActor(actor_id, permissions, tenant_id, workspace_id)`（`permissions` 默认为空集 `frozenset()` 默认拒绝；传 `api_token` 时必须配 `delegated_resolver`，或显式启用 `same_origin_shared_session=True`） | `src/web_operation_agent/declarative/declarative_identity.py` |
 | **2. OpenAPI 或声明式清单** | `entities_from_openapi(...)` 或 `EntitySpec` / `PageSpec` / `FormSpec` / `PaginationSpec` | OpenAPI 3.x 文档（支持 `data.list` 等嵌套信封与 `x-woa-*` 扩展）或显式实体、页面、表单与分页清单、允许路由正则及 `session_handoff_query_keys` 脱敏参数 | `src/web_operation_agent/declarative/openapi.py` |
-| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost` / `LiveProductServer.create_asgi_app()` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，托管会话与限流/账本库或挂载 ASGI 3.0 网关 | `src/web_operation_agent/declarative/declarative_host.py` |
+| **3. UI Preset 与会话宿主** | `FRONTEND_PRESETS` + `DeclarativeSessionHost`（`ProductionAssembly`）/ `LiveProductServer.create_asgi_app()` | 页面挂载 `assistant.js`，选择 `"element-plus"` 或 `"plain-html"`，内置写入灰度/频控、费用上限、出站策略、连接池与持久化会话/对话库，或挂载 ASGI 3.0 网关 | `src/web_operation_agent/declarative/declarative_host.py`、`src/web_operation_agent/composition/production.py` |
 | **4. 可选 `WritePipeline` 写入** | `TypedWriteSpec`、`convention_updates`（`DefaultConventionFieldEncoder`）、`StatusToggleSpec`、`SubmitSpec` | 按需挂载受 `WritePipeline` / `CompiledWrites` 保护的写操作，内置审批卡、字段编码与同账号回读核验 | `src/web_operation_agent/declarative/declarative_writes.py` |
 
 ## 二、前端挂载与 UI 组件库 Preset

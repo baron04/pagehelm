@@ -11,13 +11,42 @@ from typing import Any, Callable
 import uuid
 
 from web_operation_agent.business.control import ReadOnlyControl
+from web_operation_agent.business.forms import NoApplicationForms
 from web_operation_agent.business.mutation import SQLiteMutationJournal
+from web_operation_agent.business.write_admission import parse_write_actors
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductServer, LiveProductSession
-from web_operation_agent.modeling.client import KeyedLimitedChat, KeyedProviderAdmission, ProviderRuntimeGuard
+from web_operation_agent.composition.production import (
+    ProductionAssembly,
+    ProductionControlsConfig,
+    resolve_production_controls_env,
+)
+from web_operation_agent.modeling.client import (
+    KeyedLimitedChat,
+    KeyedProviderAdmission,
+    ProviderRuntimeGuard,
+    _parse_optional_bool_env,
+    load_env,
+    resolve_pagehelm_environment,
+)
 from web_operation_agent.modeling.observability import ObservedChat, RuntimeObservability
 from web_operation_agent.state import SQLitePrincipalRevocations, SQLiteSessionStore
 from .declarative_writes import admit_armed_write
+
+_MODEL_ENV_KEYS = (
+    "AGENT_OPENAI_BASE_URL",
+    "AGENT_OPENAI_API_KEY",
+    "AGENT_OPENAI_MODEL",
+    "AGENT_PROVIDER",
+    "AGENT_MODEL_SELF_HOSTED",
+)
+
+
+def _merged_host_env(model_env: Path | None) -> dict[str, str]:
+    """Merge optional ``model_env`` file with process environment (process wins)."""
+    merged = {str(k): str(v) for k, v in load_env(model_env).items()} if model_env is not None else {}
+    merged.update(os.environ)
+    return merged
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +71,15 @@ class DeclarativeHostConfig:
     native_submit_writes: bool = False
     otlp_endpoint: str = ""
     telemetry_service_name: str = "web-operation-agent"
+    daily_allowance_cny: float | None = None
+    daily_total_cap_cny: float | None = None
+    monthly_total_cap_cny: float | None = None
+    write_limit_per_hour: int | None = None
+    write_actors: frozenset[str] | str | None = None
+    turn_timeout_s: int = 120
+    session_retention_days: int = 30
+    allowance_utc_offset_minutes: int = 8 * 60
+    use_env_controls: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "state_dir", Path(self.state_dir).expanduser())
@@ -65,15 +103,61 @@ class DeclarativeHostConfig:
             raise ValueError("model_loop must be a boolean")
         if not isinstance(self.require_task_contract, bool):
             raise ValueError("require_task_contract must be a boolean")
+        if not isinstance(self.use_env_controls, bool):
+            raise ValueError("use_env_controls must be a boolean")
         if (
             isinstance(self.browser_idle_timeout_s, bool)
             or not isinstance(self.browser_idle_timeout_s, int)
             or not 30 <= self.browser_idle_timeout_s <= 86_400
         ):
             raise ValueError("browser_idle_timeout_s must be from 30 to 86400")
-        if os.environ.get("WOA_READ_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}:
-            if self.allow_mutations or self.native_submit_writes:
-                raise ValueError("WOA_READ_ONLY forbids allow_mutations and native_submit_writes")
+        if (
+            isinstance(self.turn_timeout_s, bool)
+            or not isinstance(self.turn_timeout_s, int)
+            or not 1 <= self.turn_timeout_s <= 3_600
+        ):
+            raise ValueError("turn_timeout_s must be an integer from 1 to 3600")
+        merged_env = _merged_host_env(self.model_env)
+        env_read_only = _parse_optional_bool_env(str(merged_env.get("WOA_READ_ONLY") or ""), "WOA_READ_ONLY")
+        if env_read_only is True and (self.allow_mutations or self.native_submit_writes):
+            raise ValueError("WOA_READ_ONLY forbids allow_mutations and native_submit_writes")
+        if isinstance(self.write_actors, str):
+            object.__setattr__(self, "write_actors", parse_write_actors(self.write_actors))
+        if self.use_env_controls:
+            env_controls = resolve_production_controls_env(merged_env)
+            for field_name in (
+                "daily_allowance_cny",
+                "daily_total_cap_cny",
+                "monthly_total_cap_cny",
+                "write_limit_per_hour",
+                "write_actors",
+            ):
+                if getattr(self, field_name) is None and field_name in env_controls:
+                    object.__setattr__(self, field_name, env_controls[field_name])
+        ProductionControlsConfig(
+            state_dir=self.state_dir,
+            max_concurrent_model_requests=self.max_active_requests,
+            daily_allowance_cny=self.daily_allowance_cny,
+            daily_total_cap_cny=self.daily_total_cap_cny,
+            monthly_total_cap_cny=self.monthly_total_cap_cny,
+            write_limit_per_hour=self.write_limit_per_hour,
+            write_actors=self.write_actors,  # type: ignore[arg-type]
+            allowance_utc_offset_minutes=self.allowance_utc_offset_minutes,
+            session_retention_days=self.session_retention_days,
+        )
+
+    def production_config(self) -> ProductionControlsConfig:
+        return ProductionControlsConfig(
+            state_dir=self.state_dir,
+            max_concurrent_model_requests=self.max_active_requests,
+            daily_allowance_cny=self.daily_allowance_cny,
+            daily_total_cap_cny=self.daily_total_cap_cny,
+            monthly_total_cap_cny=self.monthly_total_cap_cny,
+            write_limit_per_hour=self.write_limit_per_hour,
+            write_actors=self.write_actors,  # type: ignore[arg-type]
+            allowance_utc_offset_minutes=self.allowance_utc_offset_minutes,
+            session_retention_days=self.session_retention_days,
+        )
 
 
 class DeclarativeSessionHost:
@@ -105,6 +189,7 @@ class DeclarativeSessionHost:
             )
         )
         config.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.production = ProductionAssembly(config.production_config())
         self.session_store = SQLiteSessionStore(
             config.state_dir / "session-store.sqlite3",
             lease_ms=config.session_lease_ms,
@@ -113,9 +198,12 @@ class DeclarativeSessionHost:
         self.mutation_journal = SQLiteMutationJournal(
             config.state_dir / "mutation-journal.sqlite3"
         )
-        self.provider_guard = ProviderRuntimeGuard(
-            max_concurrent_requests=config.max_active_requests
-        )
+        self.provider_guard = self.production.runtime_guard
+        self.connection_pool = self.production.connection_pool
+        self.ledger = self.production.ledger
+        self.allowance = self.production.allowance
+        self.spend_cap = self.production.spend_cap
+        self.write_admission = self.production.write_admission
         self.principal_admission = KeyedProviderAdmission(
             config.max_active_requests_per_actor
         )
@@ -131,6 +219,8 @@ class DeclarativeSessionHost:
         self._sessions: dict[tuple[str, str], tuple[LiveProductSession, object]] = {}
         self._submit_ports: dict[str, object] = {}
         self._lock = threading.RLock()
+        self._session_chat_local = threading.local()
+        self._last_cleanup_at = 0.0
         self._closed = False
 
     def _make_turn_config(self, **kwargs):
@@ -138,14 +228,128 @@ class DeclarativeSessionHost:
 
         return AgentTurnConfig(**kwargs)
 
-    def _new_chat(self, run_dir: Path, principal_key: str):
+    def _model_env_dict(self) -> dict[str, str]:
+        merged = _merged_host_env(self.config.model_env)
+        if self.config.model and not str(merged.get("AGENT_OPENAI_MODEL") or "").strip():
+            merged["AGENT_OPENAI_MODEL"] = self.config.model
+        default_read_only = not (self.config.allow_mutations or self.config.native_submit_writes)
+        resolved = resolve_pagehelm_environment(
+            env_values=merged,
+            load_toml=False,
+            default_read_only=default_read_only,
+        )
+        return {k: str(resolved[k]) for k in _MODEL_ENV_KEYS if resolved.get(k)}
+
+    def _new_chat(
+        self,
+        run_dir: Path,
+        principal_key: str,
+        *,
+        allowance_key: str = "",
+        session_handoff_keys=frozenset(),
+    ):
+        ctx = getattr(self._session_chat_local, "active", None)
+        resolved_allowance_key = (
+            allowance_key
+            or (ctx["allowance_key"] if ctx is not None else "")
+            or self.production.actor_allowance_key(principal_key)
+        )
+        resolved_handoff_keys = (
+            session_handoff_keys
+            if session_handoff_keys
+            else (ctx["session_handoff_keys"] if ctx is not None else frozenset())
+        )
+        host_meter = self.production.create_spend_meter(
+            batch_id=f"declarative-{run_dir.name}",
+            allowance_key=resolved_allowance_key,
+        )
         if self._chat_factory is None:
-            raise RuntimeError("DeclarativeSessionHost requires chat_factory or subclass _new_chat()")
-        chat, meter = self._chat_factory(self.config, run_dir, self.provider_guard)
+            chat = self.production.create_chat(
+                host_meter,
+                env=self._model_env_dict(),
+                model=self.config.model,
+                timeout=self.config.turn_timeout_s,
+                session_handoff_keys=resolved_handoff_keys,
+            )
+            meter = host_meter
+        else:
+            chat, meter = self._chat_factory(self.config, run_dir, self.provider_guard)
+            effective_meter = host_meter if (self.allowance is not None or self.spend_cap is not None) else meter
+            chat = self.production.wrap_chat(
+                chat,
+                meter=effective_meter,
+                session_handoff_keys=resolved_handoff_keys,
+            )
+            meter = getattr(chat, "meter", effective_meter)
         limited = KeyedLimitedChat(chat, self.principal_admission, principal_key)
         if self.observability is not None:
             limited = ObservedChat(limited, self.observability)
         return limited, meter
+
+    def _open_session_chat(
+        self,
+        run_dir: Path,
+        principal_key: str,
+        *,
+        allowance_key: str,
+        session_handoff_keys,
+    ):
+        if type(self)._new_chat is DeclarativeSessionHost._new_chat:
+            return self._new_chat(
+                run_dir,
+                principal_key,
+                allowance_key=allowance_key,
+                session_handoff_keys=session_handoff_keys,
+            )
+        prev = getattr(self._session_chat_local, "active", None)
+        self._session_chat_local.active = {
+            "allowance_key": allowance_key,
+            "session_handoff_keys": session_handoff_keys,
+        }
+        try:
+            chat, meter = self._new_chat(run_dir, principal_key)
+        finally:
+            self._session_chat_local.active = prev
+        host_meter = (
+            meter
+            if (
+                meter is not None
+                and getattr(meter, "allowance", None) is self.allowance
+                and getattr(meter, "global_cap", None) is self.spend_cap
+                and (self.allowance is None or getattr(meter, "allowance_key", "") == allowance_key)
+            )
+            else self.production.create_spend_meter(
+                batch_id=f"declarative-{run_dir.name}",
+                allowance_key=allowance_key,
+            )
+            if (self.allowance is not None or self.spend_cap is not None)
+            else meter
+        )
+        guarded = self.production.wrap_chat(
+            chat,
+            meter=host_meter,
+            session_handoff_keys=session_handoff_keys,
+        )
+        return guarded, getattr(guarded, "meter", host_meter)
+
+    def cleanup(self, *, force: bool = True, now_ms: int | None = None) -> dict:
+        """Prune expired sessions and durable conversation states."""
+        now_s = time.time() if now_ms is None else now_ms / 1000.0
+        current_ms = int(now_s * 1000) if now_ms is None else now_ms
+        if not force and now_s - self._last_cleanup_at < 3600:
+            return {"skipped": True, "sessions_removed": 0, "conversations_removed": 0}
+        self._last_cleanup_at = now_s
+        cutoff_ms = current_ms - self.config.session_retention_days * 86_400_000
+        sessions_removed = self.session_store.prune(older_than_ms=cutoff_ms)
+        conversations_removed = self.production.prune_conversations(
+            older_than_ms=cutoff_ms,
+            now_ms=current_ms,
+        )
+        return {
+            "skipped": False,
+            "sessions_removed": sessions_removed,
+            "conversations_removed": conversations_removed,
+        }
 
     def _admit_write(self, session_key: str, method: str, path: str, query: str, body: bytes) -> dict:
         port = self._submit_ports.get(session_key)
@@ -191,11 +395,23 @@ class DeclarativeSessionHost:
                 page,
                 delegation_id=f"{delegation_prefix}-{uuid.uuid4().hex}",
             )
+            stable = hashlib.sha256(f"{session_token}\0{runtime_instance_id}".encode()).hexdigest()[:40]
+            session_id = f"{session_prefix}-{stable}"
             run_dir = self.config.state_dir / "runs" / (
                 time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
             )
             run_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
-            chat, _meter = self._new_chat(run_dir, principal.actor_authority_digest)
+            self.cleanup(force=False)
+            allowance_key = self.production.actor_allowance_key(
+                principal.tenant_id,
+                principal.actor_id,
+            )
+            chat, _meter = self._open_session_chat(
+                run_dir,
+                principal.actor_authority_digest,
+                allowance_key=allowance_key,
+                session_handoff_keys=bound.ports.routes.session_handoff_query_keys,
+            )
 
             def runner_factory(channel):
                 from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
@@ -236,7 +452,11 @@ class DeclarativeSessionHost:
                         require_task_contract=self.config.require_task_contract,
                         require_identity=True,
                         allow_form_prefill=True,
-                        click_policy=None if self.config.model_loop else bound.ports.forms,
+                        click_policy=(
+                            None
+                            if self.config.model_loop or isinstance(bound.ports.forms, NoApplicationForms)
+                            else bound.ports.forms
+                        ),
                         action_policy=action_policy,
                         allow_business_mutations=self.config.allow_mutations,
                         deployment_profile="production",
@@ -245,6 +465,8 @@ class DeclarativeSessionHost:
                     application=bound,
                     control=ReadOnlyControl(),
                     run_id_factory=lambda _message: "native-" + uuid.uuid4().hex[:16],
+                    conversation_state=self.production.conversation_state(session_id),
+                    write_admission=self.write_admission,
                     **loop_options,
                 )
                 if self.config.model_loop and self.config.native_submit_writes and submit_port_factory is not None:
@@ -252,15 +474,19 @@ class DeclarativeSessionHost:
                     executor.native_submit = port
                     channel.read_only_mode = False
                     self._submit_ports[submit_port_key or session_token] = port
+                executor.execute = self.production.guard_turn_execute(
+                    executor.execute,
+                    channel=channel,
+                    session_id=session_id,
+                )
                 return LiveConversationRunner(channel, executor=executor)
 
-            stable = hashlib.sha256(f"{session_token}\0{runtime_instance_id}".encode()).hexdigest()[:40]
-            self.server.close_session(f"{session_prefix}-{stable}")
+            self.server.close_session(session_id)
             session = self.server.create_session(
                 allowed_origin=bound.descriptor.origin,
                 page_controller_module=bound.descriptor.page_controller_module,
                 runner_factory=runner_factory,
-                session_id=f"{session_prefix}-{stable}",
+                session_id=session_id,
                 navigation_mode=bound.descriptor.navigation_mode,
                 page_write_guard=page_write_guard if self.config.model_loop else "",
                 sensitive_query_keys=bound.ports.routes.session_handoff_query_keys,
@@ -307,6 +533,7 @@ class DeclarativeSessionHost:
         if self.application is not None and hasattr(self.application, "close"):
             self.application.close()
         self.server.close()
+        self.production.close()
         if self.observability is not None and self._owns_observability:
             self.observability.close()
 

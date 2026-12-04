@@ -82,7 +82,9 @@ class AgentTurnExecutor:
                  run_id_factory: RunIdFactory,
                  answer_renderer: AnswerRenderer = render_neutral_user_answer,
                  ledger_factory: LedgerFactory = SessionLedger,
-                 conversation_state: ConversationState | None = None, turn_events=None):
+                 conversation_state: ConversationState | None = None,
+                 write_admission=None,
+                 turn_events=None):
         self.channel = channel
         if hasattr(channel, "read_only_mode"):
             channel.read_only_mode = not bool(config.allow_business_mutations)
@@ -122,6 +124,7 @@ class AgentTurnExecutor:
                 conversation_state, ConversationState):
             raise TypeError("conversation_state must be a ConversationState or None")
         self.conversation_state = conversation_state or ConversationState()
+        self.write_admission = write_admission
 
     def _publish_step(self, facts: dict, turn_id: str) -> None:
         """Put one step of the running turn on the timeline, or nothing if it has no line.
@@ -390,6 +393,7 @@ class AgentTurnExecutor:
             business_mutation_approval=(
                 approve_business_mutation
                 if self.config.allow_business_mutations else None),
+            write_admission=self.write_admission,
             operation_confirmation=(
                 confirm_operation if self.config.confirm_page_operations else None),
             initial_operation_granted=self.conversation_state.page_operation_granted,

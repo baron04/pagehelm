@@ -7,7 +7,7 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 
 ## 一、配置规范（`.env`）
 
-`resolve_pagehelm_environment()` 统一从 `.env`（或进程环境变量）解析模型参数、安全模式与宿主配额，并对数值边界、远程 HTTPS 地址（本机支持 `http://localhost` / `127.0.0.1` / `host.docker.internal`）及冲突开关做强校验。若项目目录或 `--config` 指定了存量 `pagehelm.toml`，系统仍保持兼容校验（TOML 中禁止出现密钥字段）。
+`resolve_pagehelm_environment()` 统一从 `.env`（或进程环境变量）解析模型参数、安全模式与宿主配额，并对数值边界、远程 HTTPS 地址（本机支持 `http://localhost` / `127.0.0.1` / `host.docker.internal`）及冲突开关做强校验。若项目目录或 `--config` 指定了存量 `pagehelm.toml`，系统仍保持兼容校验（TOML 中禁止出现密钥字段）。上述共享生产控制（`WOA_DAILY_ALLOWANCE_CNY`、`WOA_DAILY_TOTAL_CAP_CNY`、`WOA_MONTHLY_TOTAL_CAP_CNY`、`WOA_WRITE_LIMIT_PER_HOUR`、`WOA_WRITE_ACTORS`，以及 `ProviderEgressPolicy`、`ProviderConnectionPool` 与 `SQLiteConversationState`）由核心 `ProductionAssembly`（`src/web_operation_agent/composition/production.py`）统一装配，对声明式接入（`DeclarativeSessionHost`）与参考宿主同样生效。
 
 ### `.env` 配置项
 
