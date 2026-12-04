@@ -18,7 +18,7 @@ hero:
 | 目标 | 推荐入口 |
 | --- | --- |
 | 想先在本地跑通参考示例，体验查询、预填和审批写入 | [本地示例上手](integration/quickstart.md) |
-| 要把 PageHelm 接入自己的后台系统 | [应用声明式接入指南](integration/onboarding.md) · [Skill 与类型化写入](integration/skills-and-writes.md) |
+| 要把 PageHelm 接入自己的后台系统 | [应用声明式接入指南](integration/onboarding.md) · [写操作声明、Skill 与类型化写入](integration/skills-and-writes.md) |
 | 评估系统边界、执行机制与安全模型 | [架构总览](architecture/overview.md) · [执行引擎与浏览器运行时](architecture/execution-and-runtime.md) · [写入安全与隐私边界](security/verified-writes.md) |
 | 编写评测题集、配置可移植环境池与双盲判分 | [测评方法与工具指南](evaluation/methodology-and-harness.md) |
 | 部署、备份对账，或查阅配置、协议与工具契约 | [部署、运维与排障](security/operations-and-observability.md) · [配置与通信协议](reference/protocol-and-configuration.md) · [内置工具、能力与自检](reference/tools-and-capabilities.md) |

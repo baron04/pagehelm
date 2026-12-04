@@ -33,7 +33,7 @@ Stop and agree on any missing prerequisite before writing files.
 
 ## 3. Declarative Onboarding Workflow
 
-Consult [Configuration & Protocol](../../../docs/reference/protocol-and-configuration.md), [Write Safety & Privacy](../../../docs/security/verified-writes.md), and [Skills & Typed Writes](../../../docs/integration/skills-and-writes.md) ([简体中文](../../../docs/zh-cn/integration/skills-and-writes.md)) for contract fields rather than duplicating core code.
+Consult [Configuration & Protocol](../../../docs/reference/protocol-and-configuration.md), [Write Safety & Privacy](../../../docs/security/verified-writes.md), and [Operations, Skills & Typed Writes](../../../docs/integration/skills-and-writes.md) ([简体中文](../../../docs/zh-cn/integration/skills-and-writes.md)) for contract fields rather than duplicating core code.
 
 1. **Mount Browser Runtime & Host Gateway:**
    - Include `<script type="module" src="/woa-agent/v1/runtime/assistant.js" data-woa-bootstrap="/woa-agent-boot/bootstrap"></script>` on host pages.
@@ -51,7 +51,7 @@ Consult [Configuration & Protocol](../../../docs/reference/protocol-and-configur
 
 4. **Optional Verified Writes (Only When Explicitly Authorized):**
    - **`convention_updates=True` & `StatusToggleSpec`:** Automatically derives `update_record` and `toggle_record_status` for symmetric flat scalar fields.
-   - **`TypedWriteSpec` / `CompiledWrites` + `SKILL.md` / `agents/woa.toml`:** Supplies `normalizer`, `precondition_check`, `dispatch_fn`, and `readback_fn` (or compiled CRUD/nested aggregate/relation specs via `src/web_operation_agent/business/compiled_writes.py`); executes inside `WritePipeline` with single-use approval and `BusinessMutationIndeterminate` protection.
+   - **`TypedWriteSpec` / `CompiledWrites` + `OperationSpec` / `OperationRegistry`:** Supplies `normalizer`, `precondition_check`, `dispatch_fn`, and `readback_fn` (or compiled CRUD/nested aggregate/relation specs via `src/web_operation_agent/business/compiled_writes.py`) with single-source `OperationSpec` declarations (`src/web_operation_agent/business/operation_spec.py`) discovered via `find_operations(query)` and invoked via `propose_operation(operation, inputs)` inside `WritePipeline` with single-use approval, `operation_spec_digest` binding, and `BusinessMutationIndeterminate` protection. (Packaged `SKILL.md` / `agents/woa.toml` remain supported only for legacy `AgentTurnExecutor` hosts.)
    - **`FormSpec` & row-action `SubmitSpec` (`DeclarativeDraftSteps`, `DeclarativeMutationPrefill`, `DeclarativeSubmitPort`):** Page forms **only prefill fields and highlight the submit button** (`fill_fields(then_highlight=...)` + `undoFormFill`, `allow_form_submit=False`) for manual user confirmation—never auto-submit forms or emit form approval cards (`request_submit` on page forms downgrades to prefill handover). Only reviewed inline table row status actions (`row_id`) use `SubmitSpec` with single-consume `request_submit` approval cards.
 
 ## 4. Non-Paid Contract & Safety Verification

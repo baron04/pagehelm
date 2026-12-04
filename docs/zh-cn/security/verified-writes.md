@@ -3,7 +3,7 @@ title: 写入安全与隐私边界
 description: 写入权限边界、WOA_READ_ONLY 熔断开关、WritePipeline 写入管道、客户端防遮挡门禁、凭据脱敏、SourceTree 白名单与 CSP 要求。
 ---
 
-PageHelm 的写入能力范围由接入方在适配器与 Skill 中显式声明：未注册写操作的实体只能读取与表单预填；已注册的写入操作默认可用，且每笔变更都必须经过 `WritePipeline`（`src/web_operation_agent/business/write_pipeline.py`）——先构建并校验结构化差异，再由操作员在可见审批卡片上确认，最后在并发互斥锁（single-flight）下复读、至多派发一次并同账号回读核验。
+PageHelm 的写入能力范围由接入方在适配器中通过 `OperationSpec`（`OperationRegistry`）与写操作显式声明：未注册写操作的实体只能读取与表单预填；已注册的写入操作默认可用，且每笔变更都必须经过 `WritePipeline`（`src/web_operation_agent/business/write_pipeline.py`）——先构建并校验结构化差异（将 `operation_spec_digest` 绑定进 `content_digest`），再由操作员在可见审批卡片上确认，最后在并发互斥锁（single-flight）下复读、至多派发一次并同账号回读核验。
 
 ## 一、写入边界与只读熔断开关（`WOA_READ_ONLY`）
 
@@ -22,7 +22,7 @@ PageHelm 的写入能力范围由接入方在适配器与 Skill 中显式声明�
 
 ## 二、`WritePipeline` 写入管道
 
-`WritePipeline` 统一承接四条写入路径（Skill 类型化写工具、约定平铺更新/状态切换、类型化状态操作与经审定的页面提交动作），按六个阶段 `(a)–(f)` 顺序推进：
+`WritePipeline` 统一承接四条写入路径（经 `propose_operation` 发起的专用类型化写操作、约定平铺更新/状态切换、类型化状态操作与经审定的页面提交动作），按六个阶段 `(a)–(f)` 顺序推进：
 
 ```text
   (a) 提案准备与结构化校验

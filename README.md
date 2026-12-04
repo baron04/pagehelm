@@ -108,7 +108,7 @@ Integration happens on the server, and the core contains no application-specific
 
 ## Documentation & License
 
-- **Getting Started & Integration:** [Docs Home](docs/index.md) · [Local Demo Quickstart](docs/integration/quickstart.md) · [Declarative Application Onboarding](docs/integration/onboarding.md) · [Skills & Typed Writes](docs/integration/skills-and-writes.md)
+- **Getting Started & Integration:** [Docs Home](docs/index.md) · [Local Demo Quickstart](docs/integration/quickstart.md) · [Declarative Application Onboarding](docs/integration/onboarding.md) · [Operations, Skills & Typed Writes](docs/integration/skills-and-writes.md)
 - **Architecture & Evaluation:** [Architecture Overview](docs/architecture/overview.md) · [Execution & Browser Runtime](docs/architecture/execution-and-runtime.md) · [Evaluation & Verification](docs/evaluation/methodology-and-harness.md)
 - **Security & Operations:** [Write Safety & Privacy](docs/security/verified-writes.md) · [Deployment & Operations](docs/security/operations-and-observability.md)
 - **Reference:** [Configuration & Protocol](docs/reference/protocol-and-configuration.md) · [Tools, Capabilities & Checks](docs/reference/tools-and-capabilities.md)

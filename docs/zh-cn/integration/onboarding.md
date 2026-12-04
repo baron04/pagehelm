@@ -104,7 +104,7 @@ profile = build_declarative_profile(adapter, goal_port, enable_sql=True, time_zo
 
 ## 五、按需挂载核验写入（`WritePipeline`）
 
-接入方按需声明写入能力；需要临时关闭所有后台写入时，可在服务端设置 `WOA_READ_ONLY=true`。所有写操作均由 `WritePipeline` 统一保护（完整安全门禁见 [写入安全与隐私边界](../security/verified-writes.md) 与 [Skill 与类型化写入](./skills-and-writes.md)）：
+接入方按需声明写入能力；需要临时关闭所有后台写入时，可在服务端设置 `WOA_READ_ONLY=true`。所有写操作均由 `WritePipeline` 统一保护（完整安全门禁见 [写入安全与隐私边界](../security/verified-writes.md) 与 [写操作声明、Skill 与类型化写入](./skills-and-writes.md)）：
 
 1. **对称平铺约定更新（`convention_updates=True` + `StatusToggleSpec`）**：针对声明 `convention_update=True` 的实体，自动派生 `update_record` 与两态可逆 `toggle_record_status`，由核心 `DefaultConventionFieldEncoder` 统一处理枚举映射、外键解析、`allow_self_actor` 本人绑定、`Decimal` 精确 `unit_scale` 缩放与 `date_kind` 日期编码，自动过滤敏感字段。
 2. **类型化写操作（`TypedWriteSpec` + `OperationSpec` / `OperationRegistry`）**：声明 `normalizer`、`precondition_check`、`dispatch_fn` 与同账号 `readback_fn`，并配合单一真相来源的 `OperationSpec`（实体作用域、`domain_id`、`dangerous_when` 危险确认谓词与前置/校验规则）由 `find_operations` 按需检索、经 `propose_operation` 发起提案；派发超时或回读不一致时立即抛出 `BusinessMutationIndeterminate`，绝不自动重试。（传统 `AgentTurnExecutor` 仍兼容 `SKILL.md` / `agents/woa.toml` 规程包。）

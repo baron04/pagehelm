@@ -18,7 +18,7 @@ hero:
 | Goal | Start here |
 | --- | --- |
 | Run the bundled local demo to inspect queries, prefill, and write approvals | [Local Demo Quickstart](integration/quickstart.md) |
-| Integrate PageHelm into your own web application | [Declarative Application Onboarding](integration/onboarding.md) · [Skills & Typed Writes](integration/skills-and-writes.md) |
+| Integrate PageHelm into your own web application | [Declarative Application Onboarding](integration/onboarding.md) · [Operations, Skills & Typed Writes](integration/skills-and-writes.md) |
 | Review trust boundaries, execution engine, and write safety | [Architecture Overview](architecture/overview.md) · [Execution & Browser Runtime](architecture/execution-and-runtime.md) · [Write Safety & Privacy](security/verified-writes.md) |
 | Author question sets, run portable target pools, and score dual-blind evaluations | [Evaluation & Verification](evaluation/methodology-and-harness.md) |
 | Deploy, reconcile writes, or look up config, protocol, and tool contracts | [Deployment & Operations](security/operations-and-observability.md) · [Configuration & Protocol](reference/protocol-and-configuration.md) · [Tools, Capabilities & Checks](reference/tools-and-capabilities.md) |

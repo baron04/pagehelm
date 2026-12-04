@@ -3,7 +3,7 @@ title: Write Safety & Privacy
 description: Write boundaries, WOA_READ_ONLY kill-switch, WritePipeline stages, client visibility gates, credential redaction, SourceTree allowlists, and CSP requirements.
 ---
 
-In PageHelm, write scope is defined explicitly by the write operations and Skills registered in your application adapter. Entities without declared write tools remain read-only (with form prefill handover); registered writes are enabled by default and always run through `WritePipeline` (`src/web_operation_agent/business/write_pipeline.py`): build and validate a structured diff, obtain human confirmation on a visible approval card, verify no drift under a single-flight lock, dispatch at most once, and read back under the same actor.
+In PageHelm, write scope is defined explicitly by the `OperationSpec` declarations (`OperationRegistry`) and write operations registered in your application adapter. Entities without declared write tools remain read-only (with form prefill handover); registered writes are enabled by default and always run through `WritePipeline` (`src/web_operation_agent/business/write_pipeline.py`): build and validate a structured diff (binding `operation_spec_digest` into `content_digest`), obtain human confirmation on a visible approval card, verify no drift under a single-flight lock, dispatch at most once, and read back under the same actor.
 
 ## 1. Write Policy & Read-Only Kill-Switch (`WOA_READ_ONLY`)
 
@@ -22,7 +22,7 @@ When a UI submit (`request_submit`) carries field values, every new value must c
 
 ## 2. `WritePipeline` Stages
 
-`WritePipeline` unifies all four write routes (typed Skill writes, convention flat updates/toggles, typed status operations, and reviewed UI submit actions) across six stages `(a)–(f)`:
+`WritePipeline` unifies all four write routes (dedicated typed operations via `propose_operation`, convention flat updates/toggles, typed status operations, and reviewed UI submit actions) across six stages `(a)–(f)`:
 
 ```text
   (a) Proposal preparation & validation

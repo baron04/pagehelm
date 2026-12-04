@@ -108,7 +108,7 @@ cp .env.example .env
 
 ## 文档与许可
 
-- **起步与接入**：[文档中心](docs/zh-cn/index.md) · [本地示例上手](docs/zh-cn/integration/quickstart.md) · [应用声明式接入指南](docs/zh-cn/integration/onboarding.md) · [Skill 与类型化写入](docs/zh-cn/integration/skills-and-writes.md)
+- **起步与接入**：[文档中心](docs/zh-cn/index.md) · [本地示例上手](docs/zh-cn/integration/quickstart.md) · [应用声明式接入指南](docs/zh-cn/integration/onboarding.md) · [写操作声明、Skill 与类型化写入](docs/zh-cn/integration/skills-and-writes.md)
 - **架构与测评**：[架构总览](docs/zh-cn/architecture/overview.md) · [执行引擎与浏览器运行时](docs/zh-cn/architecture/execution-and-runtime.md) · [测评方法与工具指南](docs/zh-cn/evaluation/methodology-and-harness.md)
 - **安全与运维**：[写入安全与隐私边界](docs/zh-cn/security/verified-writes.md) · [部署、运维与排障](docs/zh-cn/security/operations-and-observability.md)
 - **参考手册**：[配置与通信协议](docs/zh-cn/reference/protocol-and-configuration.md) · [内置工具、能力与自检](docs/zh-cn/reference/tools-and-capabilities.md)
