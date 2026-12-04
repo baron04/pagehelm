@@ -157,8 +157,22 @@ class YudaoOperationSpecTests(unittest.TestCase):
         reg = build_yudao_operation_specs(docs={}, source=None, ui=None)
         directory = build_yudao_write_directory(docs={}, source=None, ui=None)
         self.assertEqual(directory, reg.to_directory_entries())
-        self.assertGreaterEqual(len(reg.dedicated_specs()), 53)
+        self.assertEqual(len(reg.dedicated_specs()), 56)
         self.assertEqual(len(reg.catalog_sha256), 64)
+        for op_name in ("product_spu_update", "promotion_coupon_send", "system_user_update"):
+            self.assertIsNotNone(reg.get(op_name), f"missing {op_name} from OperationRegistry")
+
+        from web_operation_agent_yudao.executor.domain_toolpacks import search_write_directory
+        for query, expected_tool in (
+            ("商品 SPU 修改", "product_spu_update"),
+            ("发放优惠券", "promotion_coupon_send"),
+            ("修改系统用户", "system_user_update"),
+        ):
+            hits = search_write_directory(query, docs={}, source=None, ui=None, limit=6)
+            self.assertTrue(
+                any(h.get("tool") == expected_tool for h in hits),
+                f"{expected_tool} not found for query={query!r}: {[h.get('tool') for h in hits]}",
+            )
 
         seckill = reg.get("promotion_seckill_activity_close")
         self.assertIsNotNone(seckill)
