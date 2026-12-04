@@ -16,9 +16,14 @@ from web_operation_agent.business.convention_writes import (
     ConventionUpdateSpec,
     WriteRouteCapability,
 )
+from web_operation_agent.business.operation_spec import (
+    OperationExclusionSpec,
+    OperationRegistry,
+    OperationSpec,
+)
 
 from ..rules.compiled_write_source import compile_yudao_write_catalog
-from .write_definitions import RECORD_CONTRACTS
+from .write_definitions import BACKEND_WRITE_ATOMICITY, RECORD_CONTRACTS
 from .write_status_ops import ERP_DOCUMENT_ENTITIES
 
 
@@ -43,6 +48,67 @@ _COMPILE_SINGLEFLIGHT_LOCK = RLock()
 _COMPILED_SPECS_CACHE: OrderedDict[tuple[int, int, int, str, bool], dict] = OrderedDict()
 _DOCS_OBJECT_CACHE: OrderedDict[tuple[int, bool], tuple[object, bool, dict]] = OrderedDict()
 _WRITE_DIR_CACHE: OrderedDict[tuple[int, bool, bool], tuple[object, list[dict]]] = OrderedDict()
+_OP_REGISTRY_CACHE: OrderedDict[tuple[int, bool, bool], tuple[object, OperationRegistry]] = OrderedDict()
+
+
+def _danger_seckill_close(inputs: dict) -> str:
+    return "关闭秒杀活动（不可逆）"
+
+
+def _danger_erp_reverse_approve(inputs: dict) -> str:
+    if isinstance(inputs, dict) and inputs.get("action") == "反审批":
+        return "反审批单据（回退库存或核销状态）"
+    return ""
+
+
+_YUDAO_DANGEROUS_PREDICATES = {
+    "promotion_seckill_activity_close": _danger_seckill_close,
+    "erp_document_status": _danger_erp_reverse_approve,
+}
+
+_YUDAO_VALUE_HINTS: dict[str, tuple[str, ...]] = {
+    "product_category_create": ("顶层父分类明确要求时填“根节点”，不可猜顶层",),
+    "crm_contact_create": ("地区等层级按名称或完整路径填写",),
+    "crm_contact_update": ("地区等层级按名称或完整路径填写",),
+    "crm_customer_create": ("地区等层级按名称或完整路径填写",),
+    "crm_customer_update": ("地区等层级按名称或完整路径填写",),
+    "crm_clue_create": ("地区等层级按名称或完整路径填写",),
+    "crm_clue_update": ("地区等层级按名称或完整路径填写",),
+    "system_dept_create": ("上级部门按名称或完整路径填写",),
+    "erp_supplier_create": ("税率用百分数，金额单位为元",),
+    "erp_supplier_update": ("税率用百分数，金额单位为元",),
+    "erp_customer_create": ("税率用百分数，金额单位为元",),
+    "erp_customer_update": ("税率用百分数，金额单位为元",),
+    "erp_warehouse_create": ("仓储费与搬运费单位为元",),
+    "erp_warehouse_update": ("仓储费与搬运费单位为元",),
+    "erp_product_create": ("价格单位为元",),
+    "erp_product_update": ("价格单位为元",),
+    "product_brand_create": ("品牌图片仅填用户提供的既有地址",),
+    "product_brand_update": ("品牌图片仅填用户提供的既有地址",),
+}
+
+_YUDAO_SELECTION_NOTES: dict[str, tuple[str, str]] = {
+    "crm_receivable_plan_create": (
+        "按既有合同新建回款计划（期数由应用自动顺延）",
+        "登记实际回款时不得代建前置回款计划",
+    ),
+    "crm_contact_update": (
+        "修改既有 CRM 联系人资料",
+        "不用于修改客户资料或记跟进记录",
+    ),
+    "crm_customer_receive": (
+        "将公海未锁定未成交客户领取到当前账号名下",
+        "不用于修改客户资料或转移私海客户",
+    ),
+    "crm_customer_put_pool": (
+        "将当前账号拥有 OWNER 权限的未锁定客户放入公海",
+        "不用于修改客户资料或锁定客户",
+    ),
+    "erp_document_status": (
+        "对 ERP 采购/销售/出入库/收付款单据执行审批或反审批",
+        "不用于新建或修改单据明细",
+    ),
+}
 
 
 _DEDICATED_CREATES = {
@@ -582,8 +648,261 @@ def _format_create_collections(spec: CompiledCreateSpec) -> tuple[list[str], lis
     return collections, collection_details, child_fks
 
 
+def build_yudao_operation_specs(
+    *,
+    docs: dict | None = None,
+    source=None,
+    ui=None,
+) -> OperationRegistry:
+    """Build the single-source ``OperationRegistry`` for Yudao dedicated and compiled writes."""
+    cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
+    has_rich = source is not None
+    with _CACHE_LOCK:
+        if isinstance(docs, dict):
+            dir_key = (id(docs), has_rich, cat5_on)
+            hit = _OP_REGISTRY_CACHE.get(dir_key)
+            if hit is not None and hit[0] is docs:
+                _OP_REGISTRY_CACHE.move_to_end(dir_key)
+                return hit[1]
+            if not has_rich:
+                rich_hit = _OP_REGISTRY_CACHE.get((id(docs), True, cat5_on))
+                if rich_hit is not None and rich_hit[0] is docs:
+                    return rich_hit[1]
+        elif _OP_REGISTRY_CACHE:
+            for dkey in reversed(_OP_REGISTRY_CACHE):
+                if dkey[2] is cat5_on:
+                    return _OP_REGISTRY_CACHE[dkey][1]
+        if docs is None and _DOCS_OBJECT_CACHE:
+            for dkey in reversed(_DOCS_OBJECT_CACHE):
+                if dkey[1] is cat5_on:
+                    docs = _DOCS_OBJECT_CACHE[dkey][0]
+                    break
+
+    specs: list[OperationSpec] = []
+    exclusions: list[OperationExclusionSpec] = []
+    for c in RECORD_CONTRACTS:
+        if "create" in c.operations:
+            tname = f"{c.prefix}_create"
+            req = tuple(dict.fromkeys([
+                *c.required,
+                *(r.input for r in c.relations if r.field in c.required),
+                *(("customer",) if c.prefix == "crm_contact" else ()),
+            ]))
+            use_when, not_for = _YUDAO_SELECTION_NOTES.get(tname, ("", ""))
+            specs.append(OperationSpec(
+                name=tname,
+                entity=c.entity,
+                label=c.label,
+                kind="dedicated_create",
+                mode="propose_operation",
+                required=req,
+                relations=tuple(f"{r.input}->{r.entity}" for r in c.relations),
+                enum_sources=tuple(sorted((str(k), str(v)) for k, v in (c.dictionaries.items() if isinstance(c.dictionaries, dict) else c.dictionaries))),
+                value_hints=_YUDAO_VALUE_HINTS.get(tname, ()),
+                use_when=use_when,
+                not_for=not_for,
+                dangerous_when=_YUDAO_DANGEROUS_PREDICATES.get(tname),
+                atomicity=BACKEND_WRITE_ATOMICITY.get(tname),
+            ))
+        if "update" in c.operations:
+            tname = f"{c.prefix}_update"
+            use_when, not_for = _YUDAO_SELECTION_NOTES.get(tname, ("", ""))
+            specs.append(OperationSpec(
+                name=tname,
+                entity=c.entity,
+                label=c.label,
+                kind="dedicated_update",
+                mode="propose_operation",
+                required=("target", "changes"),
+                enum_sources=tuple(sorted((str(k), str(v)) for k, v in (c.dictionaries.items() if isinstance(c.dictionaries, dict) else c.dictionaries))),
+                preserved_fields=tuple(sorted(c.preserved)),
+                value_hints=_YUDAO_VALUE_HINTS.get(tname, ()),
+                use_when=use_when,
+                not_for=not_for,
+                dangerous_when=_YUDAO_DANGEROUS_PREDICATES.get(tname),
+                atomicity=BACKEND_WRITE_ATOMICITY.get(tname),
+            ))
+
+    special_specs = (
+        ("crm_follow_up_create", "crm/follow-up-record", "CRM 跟进记录", ("entity", "target", "type", "content", "nextTime")),
+        ("crm_receivable_plan_create", "crm/receivable-plan", "CRM 回款计划", ("contract->crm/contract", "owner->system/user", "returnTime", "price")),
+        ("oa_announcement_create", "oa/announcement", "OA 公告发布", ("title", "content", "type", "priority", "top", "audience")),
+        ("crm_customer_put_pool", "crm/customer", "CRM 客户放入公海", ("target",)),
+        ("crm_customer_receive", "crm/customer", "CRM 公海客户领取", ("target",)),
+        ("crm_customer_lock", "crm/customer", "CRM 客户锁定/解锁", ("target", "lockStatus")),
+        ("crm_customer_deal_status", "crm/customer", "CRM 客户成交状态", ("target", "dealStatus")),
+        ("promotion_coupon_template_status", "promotion/coupon-template", "商城优惠券模板启停", ("target", "status")),
+        ("promotion_seckill_activity_close", "promotion/seckill-activity", "关闭商城秒杀活动", ("target",)),
+        ("member_user_update", "member/user", "商城会员档案全量合并更新", ("target", "changes")),
+        ("product_comment_reply", "product/comment", "商城商品评价商家回复", ("target", "replyContent")),
+        ("oa_supply_apply_create", "oa/supply-apply", "OA 办公用品领用/借用申请", ("applyTime", "useType", "reason", "items")),
+        ("oa_schedule_create", "oa/schedule", "OA 日程新建", ("title", "type", "priority", "startTime", "endTime", "remind")),
+        ("oa_schedule_update", "oa/schedule", "OA 日程全量合并更新", ("target", "changes")),
+        ("fms_digest_create", "fms/config/digest", "FMS 财务常用摘要新增", ("content",)),
+        ("fms_digest_update", "fms/config/digest", "FMS 财务常用摘要更新", ("target", "changes")),
+        ("fms_subject_create", "fms/config/subject", "FMS 会计科目新增", ("code", "name", "type", "category", "balanceDirection")),
+        ("fms_subject_update", "fms/config/subject", "FMS 会计科目全量合并更新", ("target", "changes")),
+        ("fms_voucher_create", "fms/voucher", "FMS 记账凭证录入", ("voucherWord", "voucherNumber", "voucherTime", "entries")),
+        ("erp_purchase_order_create", "erp/purchase-order", "ERP 采购订单新建", ("supplier", "orderTime", "items")),
+        ("erp_sale_order_create", "erp/sale-order", "ERP 销售订单新建", ("customer", "orderTime", "items")),
+        ("erp_purchase_in_create", "erp/purchase-in", "ERP 采购入库单新建", ("order", "inTime", "items")),
+    )
+    for tname, entity, label, req in special_specs:
+        use_when, not_for = _YUDAO_SELECTION_NOTES.get(tname, ("", ""))
+        specs.append(OperationSpec(
+            name=tname,
+            entity=entity,
+            label=label,
+            kind="dedicated_special",
+            mode="propose_operation",
+            required=req,
+            value_hints=_YUDAO_VALUE_HINTS.get(tname, ()),
+            use_when=use_when,
+            not_for=not_for,
+            dangerous_when=_YUDAO_DANGEROUS_PREDICATES.get(tname),
+            atomicity=BACKEND_WRITE_ATOMICITY.get(tname),
+        ))
+    erp_use_when, erp_not_for = _YUDAO_SELECTION_NOTES.get("erp_document_status", ("", ""))
+    specs.append(OperationSpec(
+        name="erp_document_status",
+        entity="erp/document-status",
+        entities=tuple(ERP_DOCUMENT_ENTITIES.values()),
+        label="ERP 业务单据审批/反审批（" + "、".join(ERP_DOCUMENT_ENTITIES) + "）",
+        kind="dedicated_status",
+        mode="propose_operation",
+        required=("document_type", "no", "action(审批|反审批)"),
+        use_when=erp_use_when,
+        not_for=erp_not_for,
+        dangerous_when=_YUDAO_DANGEROUS_PREDICATES.get("erp_document_status"),
+        atomicity=BACKEND_WRITE_ATOMICITY.get("erp_document_status"),
+    ))
+
+    cat = get_yudao_write_catalog(docs=docs, source=source, ui=ui)
+    for ent, spec in sorted(cat["creates"].items()):
+        req, fks, auto_defaults = _format_create_req(spec)
+        cols, col_details, child_fks = _format_create_collections(spec)
+        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/create", "post")
+        specs.append(OperationSpec(
+            name="create_record",
+            entity=ent,
+            label=_merge_label(spec.label, op_tag, op_sum),
+            kind="compiled_create",
+            mode="direct",
+            tag=op_tag,
+            required=tuple(req),
+            defaults=tuple(auto_defaults),
+            relations=tuple(dict.fromkeys([*fks, *child_fks])),
+            field_labels=tuple(f"{f.label}({f.name})" if f.label else f.name for f in spec.fields[:20]),
+            collections=tuple(cols),
+            collection_details=tuple(col_details),
+            validation_rules=tuple(r.message for r in (spec.validation_rules or ())),
+            side_effects=tuple(
+                se.format_card_text() if isinstance(se, CompanionWriteSpec) else str(se)
+                for se in (spec.side_effects or ())
+            ),
+            atomicity=BACKEND_WRITE_ATOMICITY.get("create_record"),
+        ))
+    for ent, spec in sorted(cat["aggregates"].items()):
+        extra_lbl = " / 员工定薪调薪" if getattr(spec, "readback_strategy", "") == "change_record_id" else ""
+        related_ents = (
+            ("hrm/salary/change-record",)
+            if getattr(spec, "readback_strategy", "") == "change_record_id" and ent == "hrm/salary/employee-info"
+            else ()
+        )
+        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/update", "put")
+        specs.append(OperationSpec(
+            name="update_record",
+            entity=ent,
+            related_entities=related_ents,
+            label=_merge_label(f"{spec.label}{extra_lbl}", op_tag, op_sum),
+            kind="compiled_aggregate_update",
+            mode="direct",
+            tag=op_tag,
+            id_field=spec.id_field,
+            collections=tuple(col.name for col in spec.collections),
+            collection_details=tuple(
+                f"{col.name}({','.join(f.name for f in col.fields[:6])})"
+                for col in spec.collections
+            ),
+            field_labels=tuple(f"{f.label}({f.name})" if f.label else f.name for f in spec.fields[:20]),
+            required=("target", "changes/line_changes"),
+            validation_rules=tuple(r.message for r in (spec.validation_rules or ())),
+            side_effects=tuple(
+                se.format_card_text() if isinstance(se, CompanionWriteSpec) else str(se)
+                for se in (spec.side_effects or ())
+            ),
+            atomicity=BACKEND_WRITE_ATOMICITY.get("update_record"),
+        ))
+    for ent, spec in sorted(cat["updates"].items()):
+        if ent in cat["aggregates"]:
+            continue
+        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/update", "put")
+        specs.append(OperationSpec(
+            name="update_record",
+            entity=ent,
+            label=_merge_label(spec.label, op_tag, op_sum),
+            kind="compiled_update",
+            mode="direct",
+            tag=op_tag,
+            id_field=spec.id_field,
+            field_labels=tuple(f"{f.label}({f.name})" if f.label else f.name for f in spec.fields[:20]),
+            required=("target", "changes"),
+            validation_rules=tuple(r.message for r in (spec.validation_rules or ())),
+            side_effects=tuple(
+                se.format_card_text() if isinstance(se, CompanionWriteSpec) else str(se)
+                for se in (spec.side_effects or ())
+            ),
+            atomicity=BACKEND_WRITE_ATOMICITY.get("update_record"),
+        ))
+    for ent, spec in sorted(cat["statuses"].items()):
+        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{spec.action_path}", "put")
+        specs.append(OperationSpec(
+            name="toggle_record_status",
+            entity=ent,
+            label=_merge_label(spec.label, op_tag, op_sum),
+            kind="compiled_status",
+            mode="direct",
+            tag=op_tag,
+            required=("target", "status"),
+            atomicity=BACKEND_WRITE_ATOMICITY.get("toggle_record_status"),
+        ))
+    for ent, rels in sorted(cat["relations"].items()):
+        lbl = " / ".join(dict.fromkeys(r.relation_label for r in rels if r.relation_label)) or ent
+        specs.append(OperationSpec(
+            name="assign_record_relations",
+            entity=ent,
+            label=lbl,
+            kind="compiled_relation",
+            mode="direct",
+            required=("target", "relation", "items"),
+            relations=tuple(f"{r.relation_label}->{r.target_entity}" for r in rels),
+            atomicity=BACKEND_WRITE_ATOMICITY.get("assign_record_relations"),
+        ))
+    for ent, reason in sorted(cat["excluded_create_reasons"].items()):
+        upd_spec = cat["updates"].get(ent)
+        base_lbl = upd_spec.label if upd_spec is not None and upd_spec.label else ""
+        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/create", "post")
+        merged = _merge_label(base_lbl, op_tag, op_sum) or ent
+        exclusions.append(OperationExclusionSpec(
+            entity=ent,
+            label=f"{merged} ({ent})",
+            reason=reason,
+            kind="excluded_create",
+            tag=op_tag,
+        ))
+    registry = OperationRegistry(tuple(specs), tuple(exclusions))
+    if isinstance(docs, dict) and docs.get("paths"):
+        dir_key = (id(docs), bool(source is not None), cat5_on)
+        with _CACHE_LOCK:
+            _OP_REGISTRY_CACHE[dir_key] = (docs, registry)
+            _OP_REGISTRY_CACHE.move_to_end(dir_key)
+            while len(_OP_REGISTRY_CACHE) > 12:
+                _OP_REGISTRY_CACHE.popitem(last=False)
+    return registry
+
+
 def build_yudao_write_directory(*, docs: dict | None = None, source=None, ui=None) -> list[dict]:
-    """Programmatically assemble all Yudao write tools and compiled entities from source/OpenAPI."""
+    """Programmatically assemble all Yudao write tools and compiled entities from ``OperationSpec``."""
     cat5_on = bool(ENABLE_CAT5_MASTER_DETAIL_CREATES)
     has_rich = source is not None
     with _CACHE_LOCK:
@@ -601,209 +920,12 @@ def build_yudao_write_directory(*, docs: dict | None = None, source=None, ui=Non
             for dkey in reversed(_WRITE_DIR_CACHE):
                 if dkey[2] is cat5_on:
                     return list(_WRITE_DIR_CACHE[dkey][1])
+        if docs is None and _DOCS_OBJECT_CACHE:
             for dkey in reversed(_DOCS_OBJECT_CACHE):
                 if dkey[1] is cat5_on:
                     docs = _DOCS_OBJECT_CACHE[dkey][0]
                     break
-    entries: list[dict] = []
-    for c in RECORD_CONTRACTS:
-        if "create" in c.operations:
-            req = list(dict.fromkeys([
-                *c.required,
-                *(r.input for r in c.relations if r.field in c.required),
-                *(("customer",) if c.prefix == "crm_contact" else ()),
-            ]))
-            entries.append({
-                "tool": f"{c.prefix}_create",
-                "mode": "propose_operation",
-                "kind": "dedicated_create",
-                "entity": c.entity,
-                "label": c.label,
-                "required": req,
-                "relations": [f"{r.input}->{r.entity}" for r in c.relations],
-            })
-        if "update" in c.operations:
-            entries.append({
-                "tool": f"{c.prefix}_update",
-                "mode": "propose_operation",
-                "kind": "dedicated_update",
-                "entity": c.entity,
-                "label": c.label,
-                "required": ["target", "changes"],
-                "relations": [],
-            })
-
-    special_specs = (
-        ("crm_follow_up_create", "crm/follow-up-record", "CRM 跟进记录", ["entity", "target", "type", "content", "nextTime"]),
-        ("crm_receivable_plan_create", "crm/receivable-plan", "CRM 回款计划", ["contract->crm/contract", "owner->system/user", "returnTime", "price"]),
-        ("oa_announcement_create", "oa/announcement", "OA 公告发布", ["title", "content", "type", "priority", "top", "audience"]),
-        ("crm_customer_put_pool", "crm/customer", "CRM 客户放入公海", ["target"]),
-        ("crm_customer_receive", "crm/customer", "CRM 公海客户领取", ["target"]),
-        ("crm_customer_lock", "crm/customer", "CRM 客户锁定/解锁", ["target", "lockStatus"]),
-        ("crm_customer_deal_status", "crm/customer", "CRM 客户成交状态", ["target", "dealStatus"]),
-        ("promotion_coupon_template_status", "promotion/coupon-template", "商城优惠券模板启停", ["target", "status"]),
-        ("promotion_seckill_activity_close", "promotion/seckill-activity", "关闭商城秒杀活动", ["target"]),
-        ("member_user_update", "member/user", "商城会员档案全量合并更新", ["target", "changes"]),
-        ("product_comment_reply", "product/comment", "商城商品评价商家回复", ["target", "replyContent"]),
-        ("oa_supply_apply_create", "oa/supply-apply", "OA 办公用品领用/借用申请", ["applyTime", "useType", "reason", "items"]),
-        ("oa_schedule_create", "oa/schedule", "OA 日程新建", ["title", "type", "priority", "startTime", "endTime", "remind"]),
-        ("oa_schedule_update", "oa/schedule", "OA 日程全量合并更新", ["target", "changes"]),
-        ("fms_digest_create", "fms/config/digest", "FMS 财务常用摘要新增", ["content"]),
-        ("fms_digest_update", "fms/config/digest", "FMS 财务常用摘要更新", ["target", "changes"]),
-        ("fms_subject_create", "fms/config/subject", "FMS 会计科目新增", ["code", "name", "type", "category", "balanceDirection"]),
-        ("fms_subject_update", "fms/config/subject", "FMS 会计科目全量合并更新", ["target", "changes"]),
-        ("fms_voucher_create", "fms/voucher", "FMS 记账凭证录入", ["voucherWord", "voucherNumber", "voucherTime", "entries"]),
-        ("erp_purchase_order_create", "erp/purchase-order", "ERP 采购订单新建", ["supplier", "orderTime", "items"]),
-        ("erp_sale_order_create", "erp/sale-order", "ERP 销售订单新建", ["customer", "orderTime", "items"]),
-        ("erp_purchase_in_create", "erp/purchase-in", "ERP 采购入库单新建", ["order", "inTime", "items"]),
-    )
-    for tname, entity, label, req in special_specs:
-        entries.append({
-            "tool": tname,
-            "mode": "propose_operation",
-            "kind": "dedicated_special",
-            "entity": entity,
-            "label": label,
-            "required": req,
-            "relations": [],
-        })
-    entries.append({
-        "tool": "erp_document_status",
-        "mode": "propose_operation",
-        "kind": "dedicated_status",
-        "entity": "erp/document-status",
-        "entities": tuple(ERP_DOCUMENT_ENTITIES.values()),
-        "label": "ERP 业务单据审批/反审批（" + "、".join(ERP_DOCUMENT_ENTITIES) + "）",
-        "required": ["document_type", "no", "action(审批|反审批)"],
-        "relations": [],
-    })
-
-    cat = get_yudao_write_catalog(docs=docs, source=source, ui=ui)
-    for ent, spec in sorted(cat["creates"].items()):
-        req, fks, auto_defaults = _format_create_req(spec)
-        cols, col_details, child_fks = _format_create_collections(spec)
-        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/create", "post")
-        entry_dict: dict[str, object] = {
-            "tool": "create_record",
-            "mode": "direct",
-            "kind": "compiled_create",
-            "entity": ent,
-            "label": _merge_label(spec.label, op_tag, op_sum),
-            "tag": op_tag,
-            "required": req,
-            "defaults": auto_defaults,
-            "relations": list(dict.fromkeys([*fks, *child_fks])),
-            "field_labels": [f"{f.label}({f.name})" if f.label else f.name for f in spec.fields[:20]],
-        }
-        if spec.validation_rules:
-            entry_dict["validation_rules"] = [r.message for r in spec.validation_rules]
-        if spec.side_effects:
-            entry_dict["side_effects"] = [
-                se.format_card_text() if isinstance(se, CompanionWriteSpec) else str(se)
-                for se in spec.side_effects
-            ]
-        if cols:
-            entry_dict["collections"] = cols
-            entry_dict["collection_details"] = col_details
-        entries.append(entry_dict)
-    for ent, spec in sorted(cat["aggregates"].items()):
-        extra_lbl = " / 员工定薪调薪" if getattr(spec, "readback_strategy", "") == "change_record_id" else ""
-        related_ents = (
-            ["hrm/salary/change-record"]
-            if getattr(spec, "readback_strategy", "") == "change_record_id" and ent == "hrm/salary/employee-info"
-            else []
-        )
-        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/update", "put")
-        agg_entry: dict[str, object] = {
-            "tool": "update_record",
-            "mode": "direct",
-            "kind": "compiled_aggregate_update",
-            "entity": ent,
-            "label": _merge_label(f"{spec.label}{extra_lbl}", op_tag, op_sum),
-            "tag": op_tag,
-            "id_field": spec.id_field,
-            "collections": [col.name for col in spec.collections],
-            "collection_details": [
-                f"{col.name}({','.join(f.name for f in col.fields[:6])})"
-                for col in spec.collections
-            ],
-            "field_labels": [f"{f.label}({f.name})" if f.label else f.name for f in spec.fields[:20]],
-            "required": ["target", "changes/line_changes"],
-            "relations": [],
-        }
-        if spec.validation_rules:
-            agg_entry["validation_rules"] = [r.message for r in spec.validation_rules]
-        if spec.side_effects:
-            agg_entry["side_effects"] = [
-                se.format_card_text() if isinstance(se, CompanionWriteSpec) else str(se)
-                for se in spec.side_effects
-            ]
-        if related_ents:
-            agg_entry["related_entities"] = related_ents
-        entries.append(agg_entry)
-    for ent, spec in sorted(cat["updates"].items()):
-        if ent in cat["aggregates"]:
-            continue
-        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/update", "put")
-        upd_entry: dict[str, object] = {
-            "tool": "update_record",
-            "mode": "direct",
-            "kind": "compiled_update",
-            "entity": ent,
-            "label": _merge_label(spec.label, op_tag, op_sum),
-            "tag": op_tag,
-            "id_field": spec.id_field,
-            "field_labels": [f"{f.label}({f.name})" if f.label else f.name for f in spec.fields[:20]],
-            "required": ["target", "changes"],
-            "relations": [],
-        }
-        if spec.validation_rules:
-            upd_entry["validation_rules"] = [r.message for r in spec.validation_rules]
-        if spec.side_effects:
-            upd_entry["side_effects"] = [
-                se.format_card_text() if isinstance(se, CompanionWriteSpec) else str(se)
-                for se in spec.side_effects
-            ]
-        entries.append(upd_entry)
-    for ent, spec in sorted(cat["statuses"].items()):
-        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{spec.action_path}", "put")
-        entries.append({
-            "tool": "toggle_record_status",
-            "mode": "direct",
-            "kind": "compiled_status",
-            "entity": ent,
-            "label": _merge_label(spec.label, op_tag, op_sum),
-            "tag": op_tag,
-            "required": ["target", "status"],
-            "relations": [],
-        })
-    for ent, rels in sorted(cat["relations"].items()):
-        lbl = " / ".join(dict.fromkeys(r.relation_label for r in rels if r.relation_label)) or ent
-        entries.append({
-            "tool": "assign_record_relations",
-            "mode": "direct",
-            "kind": "compiled_relation",
-            "entity": ent,
-            "label": lbl,
-            "required": ["target", "relation", "items"],
-            "relations": [f"{r.relation_label}->{r.target_entity}" for r in rels],
-        })
-    for ent, reason in sorted(cat["excluded_create_reasons"].items()):
-        upd_spec = cat["updates"].get(ent)
-        base_lbl = upd_spec.label if upd_spec is not None and upd_spec.label else ""
-        op_tag, op_sum = _openapi_op_label(docs, f"/admin-api/{ent}/create", "post")
-        merged = _merge_label(base_lbl, op_tag, op_sum) or ent
-        entries.append({
-            "tool": "EXCLUDED",
-            "mode": "boundary",
-            "kind": "excluded_create",
-            "entity": ent,
-            "label": f"{merged} ({ent})",
-            "tag": op_tag,
-            "reason": reason,
-            "required": [],
-            "relations": [],
-        })
+    entries = build_yudao_operation_specs(docs=docs, source=source, ui=ui).to_directory_entries()
     if isinstance(docs, dict) and docs.get("paths"):
         dir_key = (id(docs), bool(source is not None), cat5_on)
         with _CACHE_LOCK:
