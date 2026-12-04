@@ -29,12 +29,12 @@ from .model_loop_delivery import (
 )
 from .model_loop_dispatch import (
     ModelLoopDispatchMixin,
-    WRITE_TOOLS,
 )
 from .model_loop_skills import (
+    DANGEROUS_UNCONFIRMED_SPEC,
+    FIND_OPERATIONS_TOOL,
     PROPOSE_OPERATION_TOOL,
     ModelLoopSkillsMixin,
-    _SKILL_CHARS,
     _WRITE_CORRECTIONS,
     _operation_catalog_lines,
 )
@@ -144,6 +144,7 @@ CORE_CHECK_SPECS: dict[str, ProgramCheckSpec] = {
         FAILED_READ_REPEATED_SPEC,
         SAME_STEP_STALLED_SPEC,
         MODEL_ANSWER_NOT_DELIVERED_SPEC,
+        DANGEROUS_UNCONFIRMED_SPEC,
     )
 }
 
@@ -225,7 +226,7 @@ class ModelDrivenTurnExecutor(
     verifies_finish = False
     api_history_chars = 12000
     program_read_delivery = True
-    direct_skill_operations = False
+    direct_skill_operations = True
     #: The host's write admission (roll-out and rate), shared across sessions; None admits all.
     write_admission: WriteAdmission | None = None
     reasoning_scenario = ReasoningScenario.ROUTINE
@@ -410,7 +411,13 @@ class ModelDrivenTurnExecutor(
             else ReasoningScenario.ROUTINE
         )
         self._trace, self._trace_steps = None, []
-        self._messages, self._earlier_words, self._carried_skills = [], [], ()
+        self._messages, self._earlier_words = [], []
+        self._prior_operations: tuple[str, ...] = ()
+        self._prior_read_entities: tuple[str, ...] = ()
+
+    def _offer_turn_write_context(self, s, turn) -> bool:
+        """Hook allowing adapters to omit dynamic write candidates on draft-only/read-only turns."""
+        return True
 
     @observed_turn
     def execute(self, message: dict) -> AgentTurnExecution:
@@ -536,15 +543,16 @@ class ModelDrivenTurnExecutor(
         except (DataRefused, BusinessToolRequestError):
             s.terminal_reason = "agent_refused"
             return "读取当前账号的应用知识失败，本次没有执行。"
-        writes, catalog = None, ()
+        writes = None
         if s.approvals.mutations_enabled and self.application.ports.operations is not None:
-            writes = SkillWrites(self.application, s.approvals, write_admission=self.write_admission)
-            catalog = writes.catalog()
-            writes = writes if catalog else None
+            candidate_writes = SkillWrites(self.application, s.approvals, write_admission=self.write_admission)
+            if candidate_writes.available_definitions():
+                writes = candidate_writes
         earlier = history_messages(self.conversation_state.model_context())
         self._earlier_words = [m["content"] for m in earlier if m["role"] == "user"]
         if not earlier:
-            self._carried_skills = ()
+            self._prior_operations = ()
+            self._prior_read_entities = ()
         instructions = TRUST_RULES
         if self.program_read_delivery:
             instructions += ("\n工具提供列表交付引用时，按工具约定选择 finish.read_answer、answer 留空；"
@@ -557,73 +565,52 @@ class ModelDrivenTurnExecutor(
             instructions += SOURCE_INSTRUCTIONS
         profile = getattr(self, "profile", None)
         suppress_catalog = bool(getattr(profile, "suppress_system_operation_catalog", False))
-        if catalog and not suppress_catalog:
-            if self.direct_skill_operations:
-                route_cap = resolve_write_route_capability(self.goal_port)
-                has_updates = "updates" in capabilities_of(self.goal_port)
-                op_names = {d.name for _sk, defs in catalog for d in defs}
-                has_compiled_cu = (
-                    route_cap.compiled_api_writes
-                    and route_cap.has_compiled_create_update
-                    and ({"create_record", "update_record"} & op_names)
+        if writes is not None and not suppress_catalog:
+            route_cap = resolve_write_route_capability(self.goal_port)
+            has_updates = "updates" in capabilities_of(self.goal_port)
+            op_names = {d.name for d in writes.available_definitions()}
+            has_compiled_cu = (
+                route_cap.compiled_api_writes
+                and route_cap.has_compiled_create_update
+                and ({"create_record", "update_record"} & op_names)
+            )
+            if has_updates and has_compiled_cu:
+                conv_hint = (
+                    "；已注册的专用操作优先，其余扁平新建优先用 create_record，"
+                    "单表或 1–2 层嵌套明细修改优先用 update_record，"
+                    "两态启停/上下架优先用 toggle_record_status，"
+                    "角色/关联集合分配优先用 assign_record_relations"
                 )
-                if has_updates and has_compiled_cu:
-                    conv_hint = (
-                        "；已安装的专用操作优先，其余扁平新建优先用 create_record，"
-                        "单表或 1–2 层嵌套明细修改优先用 update_record，"
-                        "两态启停/上下架优先用 toggle_record_status，"
-                        "角色/关联集合分配优先用 assign_record_relations"
-                    )
-                    fallback_desc = "以上操作均不适用时，页面表单可按" + route_cap.form_fallback_phrase() + "办理；表格行内按钮动作可用 request_submit 提出批准。"
-                elif route_cap.compiled_api_writes and ({"toggle_record_status", "assign_record_relations"} & op_names):
-                    light_parts = []
-                    if "toggle_record_status" in op_names:
-                        light_parts.append("两态启停/上下架优先用 toggle_record_status")
-                    if "assign_record_relations" in op_names:
-                        light_parts.append("角色/关联集合分配优先用 assign_record_relations")
-                    conv_hint = "；" + "，".join(light_parts)
-                    fallback_desc = "其余新建与修改一律" + route_cap.form_fallback_phrase() + "办理；表格行内无表单按钮可用 request_submit 提出批准。"
-                elif has_updates and route_cap.compiled_api_writes:
-                    conv_hint = (
-                        "；对于扁平单表记录字段修改优先用 update_record，"
-                        "两态启停/上下架优先用 toggle_record_status，专用状态或新建优先用对应专用操作"
-                    )
-                    fallback_desc = "以上操作均不适用（如新建无专用操作、含嵌套明细行修改等）时，页面表单可只用填表并标出提交按钮完成预填交接（由用户自己点击提交）；表格行内按钮动作可用 request_submit 提出批准。"
-                else:
-                    conv_hint = ""
-                    fallback_desc = "以上操作均不适用（如新建无专用操作、含嵌套明细行修改等）时，页面表单可只用填表并标出提交按钮完成预填交接（由用户自己点击提交）；表格行内按钮动作可用 request_submit 提出批准。"
-                write_lead = (
-                    "\n有已安装的写入操作覆盖时，优先直接用 propose_operation(operation, inputs) 提出提案"
-                    f"（程序会自动加载对应 Skill；需要查看某个 Skill 的完整规则或参考资料时仍可调用 load_skill{conv_hint}）；"
-                    + fallback_desc
-                    if getattr(self, "native_submit", None) is not None else
-                    "\n只有已安装的写入操作可提出写入；可直接用 propose_operation(operation, inputs) 提出提案（程序自动加载对应 Skill；需查完整规则时仍可调用 load_skill）。"
+                fallback_desc = "以上操作均不适用时，页面表单可按" + route_cap.form_fallback_phrase() + "办理；表格行内按钮动作可用 request_submit 提出批准。"
+            elif route_cap.compiled_api_writes and ({"toggle_record_status", "assign_record_relations"} & op_names):
+                light_parts = []
+                if "toggle_record_status" in op_names:
+                    light_parts.append("两态启停/上下架优先用 toggle_record_status")
+                if "assign_record_relations" in op_names:
+                    light_parts.append("角色/关联集合分配优先用 assign_record_relations")
+                conv_hint = "；" + "，".join(light_parts)
+                fallback_desc = "其余新建与修改一律" + route_cap.form_fallback_phrase() + "办理；表格行内无表单按钮可用 request_submit 提出批准。"
+            elif has_updates and route_cap.compiled_api_writes:
+                conv_hint = (
+                    "；对于扁平单表记录字段修改优先用 update_record，"
+                    "两态启停/上下架优先用 toggle_record_status，专用状态或新建优先用对应专用操作"
                 )
-                instructions += (
-                    write_lead
-                    + "参数照用户原话，缺少信息先询问；每项写入有独立批准，拒绝或结果未知不能重发。\n已安装的写入操作（* 为必填参数）：\n"
-                    + "\n".join(_operation_catalog_lines(catalog))
-                )
+                fallback_desc = "以上操作均不适用（如新建无专用操作、含嵌套明细行修改等）时，页面表单可只用填表并标出提交按钮完成预填交接（由用户自己点击提交）；表格行内按钮动作可用 request_submit 提出批准。"
             else:
-                write_lead = (
-                    "\n有已安装的 Skill 覆盖时，优先加载对应 Skill 再提出它的 typed 操作；"
-                    "Skill 未覆盖的页面表单只做填表预填并标出提交按钮交接（停在提交前），表格行内状态动作可用 request_submit 提出批准。"
-                    if getattr(self, "native_submit", None) is not None else
-                    "\n只有已安装的 Skill 可提出写入；先加载对应 Skill 再提出它的 typed 操作。"
-                )
-                instructions += write_lead + \
-                    "参数照用户原话，缺少信息先询问；每项写入有独立批准，拒绝或结果未知不能重发。\n已安装的 Skill：\n" + \
-                    "\n".join(
-                        f"- {skill.name}：{skill.description}（操作：{'、'.join(d.name for d in defs)}）"
-                        for skill, defs in catalog
-                    )
+                conv_hint = ""
+                fallback_desc = "以上操作均不适用（如新建无专用操作、含嵌套明细行修改等）时，页面表单可只用填表并标出提交按钮完成预填交接（由用户自己点击提交）；表格行内按钮动作可用 request_submit 提出批准。"
+            write_lead = (
+                "\n有已注册写入操作覆盖时，专用操作用 propose_operation(operation, inputs) 提出提案，常驻通用写入直接调用对应工具"
+                f"（当前回合未列出的写入操作可先调用 find_operations 检索{conv_hint}）；"
+                + fallback_desc
+                if getattr(self, "native_submit", None) is not None else
+                "\n只有已注册的写入操作可提出写入；专用操作用 propose_operation(operation, inputs) 提出提案，常驻通用写入直接调用对应工具，未列出的操作可调用 find_operations 检索。"
+            )
+            instructions += (
+                write_lead
+                + "参数照用户原话，缺少信息先询问；每项写入有独立批准，拒绝或结果未知不能重发。"
+            )
         self._messages = [{"role": "system", "content": instructions}, *earlier]
-        carried = []
-        for skill_id in self._carried_skills if writes is not None else ():
-            try:
-                carried.append(self._skill_text(s, writes, writes.load(skill_id, step=s.step)))
-            except ValueError:
-                pass
         turn = ModelTurnState(
             writes=writes,
             sources=sources,
@@ -679,6 +666,9 @@ class ModelDrivenTurnExecutor(
                 if collective_meta is not None:
                     s.ledger.append("delivered_list_collective_hint", **collective_meta)
         starting_page = self._page(s, turn)
+        write_block = ""
+        if writes is not None and self._offer_turn_write_context(s, turn):
+            _sel, write_block = self._select_turn_operations(s, writes, prompt, turn)
         # The initial observation reaches the model in the user message rather
         # than a tool result. It is still a source the closing value check saw.
         # Keep prior-turn ordinal/collective anchor hints out of `turn.tool_texts`
@@ -686,9 +676,9 @@ class ModelDrivenTurnExecutor(
         turn.tool_texts = [t for t in (found, starting_page) if t] if s.obs is not None else []
         self._messages.append({"role": "user", "_user_text": prompt, "_observation": True,
             "content": prompt + ("\n" + found if found else "")
+            + ("\n" + write_block if write_block else "")
             + ("\n" + ordinal_hint if ordinal_hint else "")
             + ("\n" + collective_hint if collective_hint else "")
-            + ("\n上一轮用到的 Skill（已加载）：\n" + "\n\n".join(carried) if carried else "")
             + "\n" + starting_page})
         try:
             return self._loop(s, prompt, turn, verified=not self.verify)
@@ -699,7 +689,10 @@ class ModelDrivenTurnExecutor(
                     watch_ctx = builder(s, turn)
                     if watch_ctx is not None:
                         setattr(s, "_post_handoff_watch_ctx", watch_ctx)
-            self._carried_skills = tuple(sorted(turn.skills))
+            used_ops = list(turn.get("used_operations") or ())
+            self._prior_operations = tuple(dict.fromkeys(used_ops))[:8]
+            disc_ents = list(turn.get("discovered_entities") or ())
+            self._prior_read_entities = tuple(dict.fromkeys(disc_ents))[:6]
             tables = turn.pop("turn_tables", None)
             if tables is not None and hasattr(tables, "close"):
                 tables.close()
@@ -893,22 +886,19 @@ class ModelDrivenTurnExecutor(
         dynamic_tools: list[dict] = []
         writes = turn.get("writes")
         if writes is not None:
-            if self.direct_skill_operations:
+            dedicated_fn = getattr(writes, "dedicated_definitions", None)
+            has_dedicated = bool(dedicated_fn() if callable(dedicated_fn) else True)
+            if has_dedicated:
                 tools.append(PROPOSE_OPERATION_TOOL)
-            else:
-                tools += WRITE_TOOLS
+            has_reg_fn = getattr(writes, "has_operation_registry", None)
+            if callable(has_reg_fn) and has_reg_fn():
+                tools.append(FIND_OPERATIONS_TOOL)
             resident_fn = getattr(writes, "resident_definitions", None)
-            dynamic_fn = getattr(writes, "dynamic_definitions", None)
             resident_defs = resident_fn() if callable(resident_fn) else writes.definitions()
-            dynamic_defs = () if self.direct_skill_operations else (dynamic_fn() if callable(dynamic_fn) else ())
             for definition in resident_defs:
                 schema = definition.schema
                 schema["function"]["description"] = _OPERATION_NOTE + definition.description
                 tools.append(schema)
-            for definition in dynamic_defs:
-                schema = definition.schema
-                schema["function"]["description"] = _OPERATION_NOTE + definition.description
-                dynamic_tools.append(schema)
         if self._submit_offered(turn):
             tools.append(REQUEST_SUBMIT_TOOL)
         tail_dom_tools = (

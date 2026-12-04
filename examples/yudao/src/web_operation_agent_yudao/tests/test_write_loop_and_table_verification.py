@@ -120,13 +120,12 @@ class Phase51G0Tests(unittest.TestCase):
         client = _MockWriteClient()
         docs = {"paths": {}, "components": {"schemas": {}}}
         ro_app = YudaoApplication("https://app.test", None, docs, client=client, native_writes=False)
-        sel = ro_app.business_tools.select("查看客户列表", allow_mutations=False)
-        self.assertGreaterEqual(len(sel.skills), 25)
+        self.assertEqual(ro_app.business_tools.mutation_tool_names, frozenset())
 
         rw_app = YudaoApplication("https://app.test", None, docs, client=client, native_writes=True)
         self.assertEqual(
-            rw_app.ports.operations.default_loaded_skill_ids,
-            frozenset({"yudao.convention-record-mutation"}),
+            rw_app.ports.operations.resident_operations,
+            frozenset({"create_record", "update_record", "toggle_record_status", "assign_record_relations"}),
         )
         with tempfile.TemporaryDirectory() as td:
             ledger = SessionLedger(Path(td) / "audit.jsonl", "run")
@@ -140,12 +139,15 @@ class Phase51G0Tests(unittest.TestCase):
                 cancelled=lambda: False,
             )
             writes = SkillWrites(rw_app, approvals)
-            self.assertEqual(writes.loaded_ids, {"yudao.convention-record-mutation"})
             self.assertEqual(
                 {d.name for d in writes.resident_definitions()},
                 {"create_record", "update_record", "toggle_record_status", "assign_record_relations"},
             )
             self.assertEqual(writes.dynamic_definitions(), ())
+            reg = writes.operation_registry()
+            self.assertIsNotNone(reg)
+            self.assertEqual(len(reg.dedicated_specs()), len(writes.dedicated_definitions()))
+            self.assertGreaterEqual(len(reg.dedicated_specs()), 53)
             self.assertEqual([e["event"] for e in ledger.events if e["event"] == "business_skill_loaded"], [])
 
     def test_hub_deferral_prefix_stable_tools_routing_and_switch_domain(self):
@@ -240,22 +242,29 @@ class Phase51G0Tests(unittest.TestCase):
                 s = NS(operation=NS(principal=principal), measure=lambda _k: nullcontext(), progress=lambda _f: None)
                 sw = executor.procedures._tool(s, "switch_domain", {"domain": "erp"}, fake_ctx_turn)
             self.assertEqual(sw.state, "completed")
-            self.assertIn("erp_document_status", sw.feedback)
-            self.assertIn("erp_product_unit_create", sw.feedback)
+            self.assertIn("erp_wms", sw.feedback)
+            self.assertIn("/erp/", sw.feedback)
             self.assertEqual(fake_ctx_turn["pinned_domains"], ["erp_wms"])
 
-            # Fuzzy load_skill resolves dashed domain tokens into active domain write contract
+            # find_operations locates domain write specs & domain write notes, while load_skill is unavailable
+            ledger_find = SessionLedger(Path(td) / "find.jsonl", "run-find")
             with patch.object(executor, "_note"):
-                fu = executor._invoke_tool(
-                    NS(operation=NS(principal=principal), obs=hub_obs, step=0, measure=lambda _k: nullcontext(), progress=lambda _f: None),
+                found_ops = executor._invoke_tool(
+                    NS(operation=NS(principal=principal), obs=hub_obs, step=0, ledger=ledger_find, measure=lambda _k: nullcontext(), progress=lambda _f: None),
+                    "find_operations",
+                    {"query": "ERP 单据审批"},
+                    turn,
+                )
+                unavail_ls = executor._invoke_tool(
+                    NS(operation=NS(principal=principal), obs=hub_obs, step=0, ledger=ledger_find, measure=lambda _k: nullcontext(), progress=lambda _f: None),
                     "load_skill",
                     {"skill": "hrm-salary"},
                     turn,
                 )
-            self.assertEqual(fu.state, "completed")
-            self.assertIn("salary/employee-info/get", fu.feedback)
-            self.assertIn("HRM 页面原生表单预填", fu.feedback)
-            self.assertIn("hrm", turn.get("pinned_domains", []))
+            self.assertEqual(found_ops.state, "completed")
+            self.assertIn("erp_document_status", found_ops.feedback)
+            self.assertEqual(unavail_ls.state, "unavailable")
+            self.assertEqual(unavail_ls.error_code, "tool_unavailable")
 
     def test_search_api_write_guidance_and_programmatic_domain_packs(self):
         from web_operation_agent_yudao.executor.domain_toolpacks import (
@@ -410,12 +419,18 @@ class Phase51G0Tests(unittest.TestCase):
             [p.domain_id for p in YUDAO_DOMAIN_PACKS],
             ["crm", "erp_wms", "mall_promotion", "fms_pay", "hrm", "oa_bpm", "mes_iot", "system_infra"],
         )
+        from web_operation_agent.business.operation_selector import select_operations
+        from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
+
         co_hrm = select_active_domains(YUDAO_DOMAIN_PACKS, page_url="https://app.test/#/index", prompt="请假并查员工档案")
         self.assertEqual({p.domain_id for p in co_hrm}, {"oa_bpm", "hrm", "system_infra"})
         block = active_domain_contract_block(page_url="https://app.test/#/index", prompt="新建一个员工档案", docs=docs)
-        self.assertIn("hrm/employee(name,mobile,entryTime)", block)
+        self.assertIn("hrm", block)
         self.assertIn("oa_bpm", block)
         self.assertIn("system_infra", block)
+        self.assertNotIn("可用写入：", block)
+        sel_hrm = select_operations(build_yudao_operation_specs(docs=docs), prompt="新建一个员工档案")
+        self.assertIn("hrm/employee", sel_hrm.direct_entity_names())
 
     def test_native_submit_get_detail_fallback(self):
         class FallbackClient:

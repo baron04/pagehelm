@@ -1,30 +1,67 @@
-"""Installed Skill loading, write-operation catalog formatting, and write proposals."""
+"""Unified write-operation discovery, selection, danger gating, and verified write proposals."""
 from __future__ import annotations
 
 import json
+from urllib.parse import urlsplit
 
+from ..business.operation_selector import (
+    OperationSelection,
+    find_operations,
+    format_operation_selection,
+    select_operations,
+)
 from ..schemas import PageObservation
+from .checks import ProgramCheckSpec, record_check_fired
 from .loop_guard import build_handoff_payload
 from .model_loop_contracts import LoopToolResult
+from .native_submit import _confirm_words
 from .submit_contract import scalar_text
 from .value_source import note_candidates
 
-_SKILL_CHARS, _WRITE_CORRECTIONS = 8000, 3
+_WRITE_CORRECTIONS = 3
+
+DANGEROUS_UNCONFIRMED_SPEC = ProgramCheckSpec(
+    name="dangerous_unconfirmed",
+    checks_what="Irreversible or reverse-status operations require explicit user confirmation from an earlier turn.",
+    retry_guidance="请先在对话里向用户说明该动作对目标记录及关联业务的具体影响，并用 finish(need_input) 请用户确认。",
+    terminal_delivery="The turn stops with need_input before creating an approval card until the user confirms.",
+)
 
 PROPOSE_OPERATION_TOOL = {"type": "function", "function": {
     "name": "propose_operation",
     "description": (
-        "直接调用“已安装的写入操作”清单中的操作提出写入提案（无需先调用 load_skill，程序自动加载对应 Skill、"
-        "校验参数并出卡请用户批准，批准后单次执行并同账号回读核验）。"
+        "调用已注册的专用写入操作提出写入提案（校验参数并出卡请用户批准，批准后单次执行并同账号回读核验；"
+        "当前回合未列出的操作可先调用 find_operations 检索）。"
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "operation": {"type": "string", "minLength": 1, "maxLength": 120,
-                          "description": "“已安装的写入操作”清单中的确切操作名"},
+                          "description": "已注册专用写入操作的确切操作名"},
             "inputs": {"type": "object", "description": "该操作的输入参数 JSON 对象"},
         },
         "required": ["operation", "inputs"],
+        "additionalProperties": False,
+    },
+}}
+
+FIND_OPERATIONS_TOOL = {"type": "function", "function": {
+    "name": "find_operations",
+    "description": (
+        "按业务对象、实体路径或动作关键词检索当前账号已注册的写入操作与写入边界"
+        "（当前回合写入候选未覆盖目标操作时调用；纯查询或只读问答无需调用）。"
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "description": "业务对象名称、实体路径或动作关键词",
+            },
+        },
+        "required": ["query"],
         "additionalProperties": False,
     },
 }}
@@ -56,67 +93,250 @@ def _operation_catalog_lines(catalog) -> list[str]:
     return lines
 
 
-class ModelLoopSkillsMixin:
-    """Mixin supplying Skill discovery/loading and verified write proposals."""
-
-    @staticmethod
-    def _skill_id(writes, name: str) -> str:
-        for skill, definitions in writes.catalog():
-            if name in (skill.name, skill.skill_id):
-                return skill.skill_id
-            if any(getattr(d, "name", "") == name for d in definitions):
-                return skill.skill_id
+def _extract_obs_route(obs) -> str:
+    if obs is None:
         return ""
+    raw_route = str(getattr(obs, "page_route", "") or "").strip()
+    if raw_route and raw_route != "/":
+        return raw_route
+    raw_url = str(getattr(obs, "url", "") or "").strip()
+    if not raw_url:
+        return raw_route
+    parsed = urlsplit(raw_url)
+    frag = parsed.fragment or ""
+    if frag.startswith("/"):
+        return frag.split("?", 1)[0]
+    return parsed.path or raw_route
 
-    def _load_skill(self, s, writes, name: str, turn: dict) -> str:
-        try:
-            skill = writes.load(self._skill_id(writes, name), step=s.step)
-        except ValueError:
-            return "没有这个 Skill，或者它在当前部署、当前账号下没有可用的操作。名字取自“已安装的 Skill”清单。"
-        turn["skills"].add(skill.skill_id)
-        return self._skill_text(s, writes, skill)
 
-    def _skill_text(self, s, writes, skill) -> str:
-        """A loaded Skill as the model reads it: its instructions, the references that fit,
-        and the operations it now offers."""
-        told = [f"已加载 Skill：{skill.name}"]
-        if self.skill_knowledge:
-            body = skill.body.strip()
-            told.append(body[:_SKILL_CHARS] + ("\n……（说明较长，已截断）" if len(body) > _SKILL_CHARS else ""))
-            used, left = min(len(body), _SKILL_CHARS), []
-            for path in skill.text_resources:
-                text = skill.read_resource(path).strip()
-                if used + len(text) > _SKILL_CHARS:
-                    left.append(path)
-                    continue
-                writes.resource(skill.skill_id, path, step=s.step)
-                told.append(f"参考资料 {path}：\n{text}")
-                used += len(text)
-            if left:
-                told.append("没有随说明给出的参考资料（要用时 read_skill_resource）：" + "、".join(left))
-        told.append("现在可以调用的写入操作：" + "、".join(
-            d.name for d in writes.definitions() if d.name in skill.write_operations)
-            + "。参数见各自的工具说明；调用它就是向用户提出写入提案。")
-        return "\n\n".join(told)
-
-    def _skill_resource(self, s, writes, args: dict) -> str:
-        if not self.skill_knowledge:
-            return "这份资料不可用。"
-        try:
-            text = writes.resource(self._skill_id(writes, str(args.get("skill", "")).strip()),
-                                   str(args.get("path", "")), step=s.step)
-        except ValueError:
-            return "读不到：先 load_skill，路径取自加载结果里列出的参考资料。"
-        return text[:_SKILL_CHARS] + ("\n……（已截断）" if len(text) > _SKILL_CHARS else "")
+class ModelLoopSkillsMixin:
+    """Mixin supplying unified write-operation selection, lookup, danger gating, and proposals."""
 
     def _said(self, prompt: str) -> list[str]:
         """The person's own words in this conversation, oldest first: the earlier turns
         the conversation state holds, then this turn's."""
         return [*self._earlier_words, prompt]
 
-    def _precheck_load_skill(self, s, writes, skill_name: str, turn: dict) -> LoopToolResult | None:
-        """Hook for subclasses to inspect `load_skill` before returning module-specific schemas."""
-        return None
+    def _selector_hints(self) -> tuple[dict[str, tuple[str, ...]] | None, dict[str, tuple[str, ...]] | None]:
+        profile = getattr(self, "profile", None)
+        provider = getattr(profile, "operation_selector_hints", None) if profile is not None else None
+        if callable(provider):
+            try:
+                hints = provider()
+                if isinstance(hints, tuple) and len(hints) == 2:
+                    return hints[0], hints[1]
+            except Exception:
+                return None, None
+        return None, None
+
+    def _domain_write_notes(self, selection: OperationSelection, turn: dict) -> str:
+        profile = getattr(self, "profile", None)
+        renderer = getattr(profile, "write_domain_contracts", None) if profile is not None else None
+        if not callable(renderer):
+            return ""
+        domains: list[str] = []
+        for spec in selection.dedicated:
+            if spec.domain_id and spec.domain_id not in domains:
+                domains.append(spec.domain_id)
+        for _ent, specs in selection.direct_entities:
+            for spec in specs:
+                if spec.domain_id and spec.domain_id not in domains:
+                    domains.append(spec.domain_id)
+        for excl in selection.exclusions:
+            if excl.domain_id and excl.domain_id not in domains:
+                domains.append(excl.domain_id)
+        if not domains:
+            return ""
+        return str(renderer(tuple(domains), turn) or "").strip()
+
+    def _select_turn_operations(self, s, writes, prompt: str, turn: dict) -> tuple[OperationSelection | None, str]:
+        if writes is None:
+            return None, ""
+        reg = writes.operation_registry() if hasattr(writes, "operation_registry") else None
+        if reg is None:
+            return None, ""
+        entity_aliases, route_to_entities = self._selector_hints()
+        page_route = _extract_obs_route(getattr(s, "obs", None))
+        discovered = tuple(dict.fromkeys([
+            *(getattr(self, "_prior_read_entities", ()) or ()),
+            *(turn.get("discovered_entities") or ()),
+        ]))
+        prior_ops = tuple(getattr(self, "_prior_operations", ()) or ())
+        selection = select_operations(
+            reg,
+            page_route=page_route,
+            prompt=prompt,
+            earlier_requests=tuple(getattr(self, "_earlier_words", ()) or ()),
+            prior_operations=prior_ops,
+            discovered_entities=discovered,
+            entity_aliases=entity_aliases,
+            route_to_entities=route_to_entities,
+        )
+        turn["operation_selection"] = selection
+        def_map = {d.name: d for d in writes.available_definitions()}
+        shown = turn.setdefault("shown_operation_keys", set())
+        for spec in selection.dedicated:
+            shown.add((spec.name, spec.entity))
+        for _ent, specs in selection.direct_entities:
+            for spec in specs:
+                shown.add((spec.name, spec.entity))
+        for excl in selection.exclusions:
+            shown.add(("EXCLUDED", excl.entity))
+        domain_notes = self._domain_write_notes(selection, turn)
+        text = format_operation_selection(selection, domain_write_notes=domain_notes, definitions=def_map)
+        return selection, text
+
+    def _discovered_entity_write_note(self, s, writes, entities: tuple[str, ...], turn: dict) -> str:
+        """Append newly discovered entity write contracts once per turn (deduped against initial selection)."""
+        if writes is None or not entities or not self._offer_turn_write_context(s, turn):
+            return ""
+        reg = writes.operation_registry() if hasattr(writes, "operation_registry") else None
+        if reg is None:
+            return ""
+        shown = turn.setdefault("shown_operation_keys", set())
+        def_map = {d.name: d for d in writes.available_definitions()}
+        lines: list[str] = []
+        domains: list[str] = []
+        for raw_ent in entities:
+            ent = str(raw_ent or "").strip().strip("/")
+            if not ent:
+                continue
+            for spec in reg.for_entity(ent):
+                key = (spec.name, spec.entity)
+                if key in shown:
+                    continue
+                shown.add(key)
+                lines.append("- " + spec.format_contract_line(definition=def_map.get(spec.name)))
+                if spec.domain_id and spec.domain_id not in domains:
+                    domains.append(spec.domain_id)
+                if len(lines) >= 6:
+                    break
+            for excl in reg.exclusions_for_entity(ent):
+                ekey = ("EXCLUDED", excl.entity)
+                if ekey in shown:
+                    continue
+                shown.add(ekey)
+                lines.append("- " + excl.format_exclusion_line())
+                if excl.domain_id and excl.domain_id not in domains:
+                    domains.append(excl.domain_id)
+            if len(lines) >= 6:
+                break
+        if not lines:
+            return ""
+        profile = getattr(self, "profile", None)
+        renderer = getattr(profile, "write_domain_contracts", None) if profile is not None else None
+        extra_note = str(renderer(tuple(domains), turn) or "").strip() if callable(renderer) and domains else ""
+        if extra_note:
+            lines.append(extra_note)
+        return "\n【关联写入契约】\n" + "\n".join(lines)
+
+    def _find_operations(self, s, writes, query: str, turn: dict) -> LoopToolResult:
+        clean = str(query or "").strip()
+        if not clean:
+            return LoopToolResult("请提供要检索的业务对象、实体路径或动作关键词。", kind="metadata", state="refused", error_code="invalid_arguments")
+        reg = writes.operation_registry() if hasattr(writes, "operation_registry") else None
+        if reg is None:
+            return LoopToolResult("当前账号没有可用的写入操作目录。", kind="metadata", state="unavailable")
+        entity_aliases, route_to_entities = self._selector_hints()
+        page_route = _extract_obs_route(getattr(s, "obs", None))
+        selection = find_operations(
+            reg,
+            clean,
+            page_route=page_route,
+            entity_aliases=entity_aliases,
+            route_to_entities=route_to_entities,
+        )
+        s.ledger.append(
+            "operations_searched",
+            step=s.step,
+            query=clean[:120],
+            dedicated_count=len(selection.dedicated),
+            direct_entity_count=len(selection.direct_entities),
+            exclusion_count=len(selection.exclusions),
+            side_effect_possible=False,
+        )
+        if not selection.dedicated and not selection.direct_entities and not selection.exclusions:
+            return LoopToolResult(
+                f"未找到与「{clean}」匹配的已注册写入操作；可换更具体的业务名称/实体路径再查，"
+                "若确认无对应 API 写入，可按策略打开目标页面表单预填并标出提交按钮交接。",
+                kind="metadata",
+                state="completed",
+            )
+        def_map = {d.name: d for d in writes.available_definitions()}
+        shown = turn.setdefault("shown_operation_keys", set())
+        for spec in selection.dedicated:
+            shown.add((spec.name, spec.entity))
+        for _ent, specs in selection.direct_entities:
+            for spec in specs:
+                shown.add((spec.name, spec.entity))
+        for excl in selection.exclusions:
+            shown.add(("EXCLUDED", excl.entity))
+        domain_notes = self._domain_write_notes(selection, turn)
+        text = format_operation_selection(
+            selection,
+            domain_write_notes=domain_notes,
+            for_search=True,
+            definitions=def_map,
+        )
+        return LoopToolResult(text, kind="metadata", state="completed")
+
+    def _record_used_operation(self, writes, operation: str, turn: dict) -> None:
+        """Remember dedicated operation names used/attempted in this turn for next-turn selection."""
+        op = str(operation or "").strip()
+        if not op or writes is None:
+            return
+        resident_fn = getattr(writes, "resident_definitions", None)
+        resident_names = {d.name for d in (resident_fn() if callable(resident_fn) else ())}
+        if op in resident_names:
+            return
+        used = turn.setdefault("used_operations", [])
+        if op not in used:
+            used.append(op)
+
+    def _check_dangerous_operation(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
+        """Generic fail-closed pre-confirmation check driven by ``OperationSpec.dangerous_when``."""
+        spec = None
+        if writes is not None and hasattr(writes, "spec_for_operation"):
+            spec = writes.spec_for_operation(operation, inputs if isinstance(inputs, dict) else None)
+        if spec is None:
+            ops_port = getattr(getattr(getattr(self, "application", None), "ports", None), "operations", None)
+            resolve_reg = getattr(ops_port, "resolve_operation_registry", None)
+            reg = resolve_reg() if callable(resolve_reg) else getattr(ops_port, "operation_registry", None)
+            if reg is not None:
+                entity = str(inputs.get("entity") or "") if isinstance(inputs, dict) else ""
+                spec = reg.resolve(operation, entity=entity)
+        danger_label = spec.danger_reason(inputs) if spec is not None else ""
+        if not danger_label:
+            return None
+        if self._earlier_words and _confirm_words(s.message.text):
+            return None
+        self._record_used_operation(writes, operation, turn)
+        s.ledger.append(
+            "skill_operation_refused",
+            step=s.step + 1,
+            tool=operation,
+            error_code="dangerous_unconfirmed",
+            detail=danger_label[:300],
+            side_effect_possible=False,
+        )
+        record_check_fired(
+            s.ledger,
+            s=s,
+            trace=getattr(self, "_trace", None),
+            check=DANGEROUS_UNCONFIRMED_SPEC.name,
+            outcome="blocked",
+            attempt=1,
+            answer_preserved=False,
+        )
+        return LoopToolResult(
+            f"「{danger_label}」属于不可逆或逆向状态变更。请先在对话里向用户说明该动作对目标记录及关联业务的具体影响，"
+            "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行该不可逆操作'}, "
+            "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；用户确认后下一轮再提出写入提案。",
+            kind="write",
+            state="needs_input",
+            dispatch="not_dispatched",
+            error_code="dangerous_unconfirmed",
+        )
 
     def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
         """Hook for subclasses to inspect write proposals before schema validation."""
@@ -127,6 +347,10 @@ class ModelLoopSkillsMixin:
         """One proposed write, from its preparation to what the application read back.
         Only a refusal before the person was asked returns for another attempt; anything
         after that ends the turn, and nothing is dispatched twice."""
+        danger_block = self._check_dangerous_operation(s, writes, operation, inputs, turn)
+        if danger_block is not None:
+            return danger_block
+        self._record_used_operation(writes, operation, turn)
         s.budget.check()
         s.step += 1
         turn['skills'].update((skill.skill_id for skill in writes.context.loaded if operation in skill.write_operations))

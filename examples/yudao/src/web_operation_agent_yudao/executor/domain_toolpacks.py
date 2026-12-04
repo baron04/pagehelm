@@ -481,41 +481,61 @@ def resolve_yudao_domain_fuzzy(token: str) -> DomainToolpack | None:
 
 
 def _effective_write_contract_text(pack: DomainToolpack) -> str:
-    fallback = "若实体未纳入编译写或预检遇到字段/外键/明细结构不匹配，立即改走目标页面原生表单预填并用 then_highlight 交接。"
+    """Concise domain-level write boundary notes (deduped against OperationSpec lines)."""
     if pack.domain_id == "crm":
-        return f"{pack.write_contract_text} {fallback}"
+        return pack.write_contract_text
+    if pack.domain_id == "mall_promotion":
+        return "已停用支付/退款网关高危动作如实说明安全围栏（cannot）。"
     if pack.domain_id == "fms_pay":
-        return f"常用摘要/科目/凭证录入用专用 propose_operation（fms_digest_* / fms_subject_* / fms_voucher_create），扁平配置/开关可用 clean_flat 编译写，fms/voucher 修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。{fallback}"
+        return "fms/voucher 修改走页面原生表单预填交接；注意区分日历月与账套当前会计期（year/period）。"
     if pack.domain_id == "hrm":
-        return (
-            "扁平人事记录（如招聘岗位/候选人）可用 create_record/update_record；"
-            f"含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。{fallback}"
-        )
+        return "含薪资子项明细的调薪/定薪或未绑外键实体直接打开 HRM 页面原生表单预填并 then_highlight 标出保存按钮交接。"
+    if pack.domain_id == "oa_bpm":
+        return "流程发起与多行申请草稿走页面表单预填交接。"
     if pack.domain_id == "system_infra":
-        return f"system/user 新建含密码硬排除（仅草稿预填可填非密码项）；部门/岗位/通知公告等用专用 propose_operation 或干净扁平编译写，dict-data 与角色/权限弹窗分配等走原生表单或弹窗勾选交接。{fallback}"
-    return f"优先使用专用 propose_operation 与干净扁平编译写（create_record/update_record/toggle_record_status/assign_record_relations）；{fallback}"
+        return "dict-data 与角色/权限弹窗分配走原生表单或弹窗勾选交接。"
+    return ""
+
+
+def format_domain_write_notes(domain_ids: tuple[str, ...], turn: dict | None = None) -> str:
+    """Format deduplicated domain write notes for selected operations' domains."""
+    shown = turn.setdefault("shown_write_domains", set()) if isinstance(turn, dict) or hasattr(turn, "setdefault") else set()
+    by_id = {p.domain_id: p for p in YUDAO_DOMAIN_PACKS}
+    notes: list[str] = []
+    for did in domain_ids:
+        if did in shown:
+            continue
+        pack = by_id.get(did)
+        if pack is None:
+            continue
+        text = _effective_write_contract_text(pack).strip()
+        shown.add(did)
+        if text:
+            notes.append(f"- [{pack.domain_id} 写入补充] {text}")
+    return "\n".join(notes)
 
 
 def format_domain_contract(
     pack: DomainToolpack,
     *,
-    writes_enabled: bool = True,
+    writes_enabled: bool = False,
+    shown_write_domains: set[str] | None = None,
     prompt: str = "",
     docs: dict | None = None,
     source=None,
     ui=None,
 ) -> str:
-    """Render one concise domain pack entry (writes omitted in read-only mode)."""
+    """Render one concise domain pack entry (read-only by default; writes gated & deduped)."""
+    del prompt, docs, source, ui
     parts = [f"- [{pack.domain_id}] {pack.label}"]
     if pack.read_contract_text:
         parts.append(pack.read_contract_text)
-    if writes_enabled:
-        w_text = _effective_write_contract_text(pack)
+    if writes_enabled and (shown_write_domains is None or pack.domain_id not in shown_write_domains):
+        w_text = _effective_write_contract_text(pack).strip()
+        if shown_write_domains is not None:
+            shown_write_domains.add(pack.domain_id)
         if w_text:
             parts.append(w_text)
-        prog_writes = _compact_domain_writes(pack.domain_id, docs=docs, source=source, ui=ui, prompt=prompt)
-        if prog_writes:
-            parts.append("可用写入：" + prog_writes)
     return "：".join(parts[:2]) + (" " + " ".join(parts[2:]) if len(parts) > 2 else "")
 
 
@@ -524,14 +544,15 @@ def active_domain_contract_block(
     page_url: str = "",
     prompt: str = "",
     pinned_domains: tuple[str, ...] = (),
-    writes_enabled: bool = True,
+    writes_enabled: bool = False,
     top_k: int = 2,
     max_total: int = 3,
     docs: dict | None = None,
     source=None,
     ui=None,
 ) -> str:
-    """Build compact Top-K active-domain guidance injected dynamically per turn."""
+    """Build compact Top-K active-domain read contract injected dynamically per turn."""
+    del writes_enabled, docs, source, ui
     selected = select_active_domains(
         YUDAO_DOMAIN_PACKS,
         page_url=page_url,
@@ -544,16 +565,7 @@ def active_domain_contract_block(
         return ""
     lines = [YUDAO_ACTIVE_DOMAIN_HEADER]
     for pack in selected:
-        lines.append(
-            format_domain_contract(
-                pack,
-                writes_enabled=writes_enabled,
-                prompt=prompt,
-                docs=docs,
-                source=source,
-                ui=ui,
-            )
-        )
+        lines.append(format_domain_contract(pack, writes_enabled=False))
     return "\n".join(lines)
 
 
@@ -565,6 +577,7 @@ __all__ = [
     "active_domain_contract_block",
     "domain_for_entity",
     "format_domain_contract",
+    "format_domain_write_notes",
     "format_write_entry_line",
     "is_yudao_hub_route",
     "resolve_domain_pack",

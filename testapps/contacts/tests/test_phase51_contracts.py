@@ -165,7 +165,7 @@ class Phase51ContractTests(unittest.TestCase):
 
     def test_resident_convention_skill_zero_step0_audit_and_tail_dynamic_skill(self):
         result, chat, events, channel = self._run_contacts([
-            _tool_reply(("load_skill", {"skill": "contact-maintenance"})),
+            _tool_reply(("find_operations", {"query": "contact"})),
             _tool_reply((
                 "create_record",
                 {
@@ -182,14 +182,17 @@ class Phase51ContractTests(unittest.TestCase):
         names1 = [t["function"]["name"] for t in chat.calls[0][1]]
         names2 = [t["function"]["name"] for t in chat.calls[1][1]]
         self.assertIn("create_record", names1)
+        self.assertIn("propose_operation", names1)
+        self.assertIn("find_operations", names1)
+        self.assertNotIn("load_skill", names1)
         self.assertNotIn("create_contact", names1)
-        fin_idx = names1.index("finish")
-        self.assertEqual(names2[: fin_idx + 1], names1[: fin_idx + 1])
-        self.assertEqual(names2[fin_idx + 1 :], ["create_contact"])
+        self.assertEqual(names2, names1)
+        self.assertIn("create_contact", chat.calls[1][0][-1]["content"])
         self.assertEqual(len(channel.approvals), 1)
-        loaded_skills = [e.get("skill_id") for e in events if e.get("event") == "business_skill_loaded"]
-        self.assertEqual(loaded_skills, ["minimal.contacts.contact-maintenance"])
-        self.assertNotIn("minimal.contacts.record-convention-maintenance", loaded_skills)
+        self.assertEqual([e for e in events if e.get("event") == "business_skill_loaded"], [])
+        spec_events = [e for e in events if e.get("event") == "operation_spec_proposed"]
+        self.assertEqual(len(spec_events), 1)
+        self.assertEqual(len(spec_events[0].get("spec_sha256", "")), 64)
 
     def test_contacts_convention_port_validate_create_payload_blocks_archived_before_approval(self):
         result, chat, events, channel = self._run_contacts([
@@ -343,9 +346,9 @@ class Phase51ContractTests(unittest.TestCase):
 
         profile = _dc_replace(base_profile, resolve_unknown_skill=lambda raw, _s, _t: f"domain-fallback:{raw}")
         chat = _ScriptedChat([
-            _tool_reply(("load_skill", {"skill": "create_contact"})),
+            _tool_reply(("find_operations", {"query": "create_contact"})),
             _tool_reply(("load_skill", {"skill": "contacts-domain"})),
-            _tool_reply(("finish", {"status": "done", "answer": "Loaded skill and resolved domain fallback."})),
+            _tool_reply(("finish", {"status": "done", "answer": "Searched operations via unified registry."})),
         ])
         with tempfile.TemporaryDirectory() as td:
             executor = ModelDrivenTurnExecutor(
@@ -368,12 +371,12 @@ class Phase51ContractTests(unittest.TestCase):
             with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
                 res = executor.execute({
                     "message_id": "m2",
-                    "text": "Help check contact skill loading.",
+                    "text": "Help check contact operation lookup.",
                     "page_url": self.app.origin + "/contacts",
                 })
         self.assertEqual(res.terminal_reason, "agent_finished")
-        self.assertIn("domain-fallback:contacts-domain", chat.calls[2][0][-1]["content"])
-        self.assertIn("已加载 Skill", chat.calls[1][0][-1]["content"])
+        self.assertIn("create_contact", chat.calls[1][0][-1]["content"])
+        self.assertIn("tool_unavailable", chat.calls[2][0][-1]["content"])
 
     def test_compiled_create_fk_provenance_vs_scalar_blocking_and_sibling_deferral(self):
         handler = CompiledCreateHandler(_DummyPort())

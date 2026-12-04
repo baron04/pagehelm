@@ -686,7 +686,7 @@ class Arc12YudaoChecksTests(unittest.TestCase):
                 client,
                 ledger_dir=tmp,
                 replies=[
-                    reply(call("load_skill", skill="crm_contact")),
+                    reply(call("find_operations", query="联系人")),
                     reply(call("finish", status="cannot", answer="只预填不提交")),
                 ],
             )

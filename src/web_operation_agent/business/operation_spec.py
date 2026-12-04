@@ -42,6 +42,31 @@ def _canonical_sha256(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _compact_definition_signature(definition: ToolDefinition) -> str:
+    """Format compact parameter signature (k*, k, k∈[a|b]) from a ToolDefinition schema."""
+    try:
+        params = json.loads(definition.input_json)
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(params, dict):
+        return ""
+    props = params.get("properties")
+    if not isinstance(props, dict) or not props:
+        return ""
+    req = set(params.get("required") or ())
+    parts: list[str] = []
+    for k, prop_schema in props.items():
+        head = f"{k}*" if k in req else str(k)
+        if isinstance(prop_schema, dict) and isinstance(prop_schema.get("enum"), list):
+            choices = prop_schema["enum"]
+            if 1 <= len(choices) <= 15:
+                vals = "|".join(str(x) for x in choices)
+                if len(vals) <= 140:
+                    head += f"∈[{vals}]"
+        parts.append(head)
+    return ", ".join(parts)
+
+
 def _require_str_tuple(name: str, value: object) -> None:
     if not isinstance(value, tuple) or any(not isinstance(item, str) for item in value):
         raise TypeError(f"{name} must be a tuple of strings")
@@ -243,11 +268,14 @@ class OperationSpec:
             entry["domain_id"] = self.domain_id
         return entry
 
-    def format_contract_line(self) -> str:
+    def format_contract_line(self, *, definition: ToolDefinition | None = None) -> str:
         """Render a concise model-facing contract line directly from this declaration."""
+        active_def = definition if definition is not None else self.definition
         if self.mode == "propose_operation":
-            req = ", ".join(self.required)
-            base = f'[写入契约] propose_operation("{self.name}", {{{req}}}) — {self.label}（{self.entity}）'
+            sig = _compact_definition_signature(active_def) if active_def is not None else ""
+            if not sig:
+                sig = ", ".join(f"{r}*" for r in self.required)
+            base = f'[写入契约] propose_operation("{self.name}", {{{sig}}}) — {self.label}（{self.entity}）'
         elif self.kind == "compiled_create":
             req = ", ".join(self.required) or "无（均有默认值或均为选填）"
             lines_sig = ', lines=[{"collection":"...","fields":[...]}]' if self.collections else ""
@@ -417,6 +445,32 @@ class OperationRegistry:
 
     def direct_specs(self) -> tuple[OperationSpec, ...]:
         return tuple(s for s in self._specs if s.mode == "direct")
+
+    def direct_tool_names(self) -> frozenset[str]:
+        return frozenset(s.name for s in self._specs if s.mode == "direct")
+
+    def resolve(self, name: str, entity: str = "") -> OperationSpec | None:
+        """Resolve one spec by operation name, disambiguating direct tools by ``entity``."""
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return None
+        clean_entity = str(entity or "").strip().strip("/").casefold()
+        if clean_entity:
+            for spec in self._by_entity.get(clean_entity, ()):
+                if spec.name == clean_name:
+                    return spec
+        spec = self._by_name.get(clean_name)
+        if spec is not None and (spec.mode == "propose_operation" or not clean_entity):
+            return spec
+        return None
+
+    def filter_allowed(self, allowed_names: frozenset[str]) -> "OperationRegistry":
+        """Return a sub-registry limited to actor-allowed operation names (exclusions kept)."""
+        allowed = frozenset(allowed_names)
+        kept = tuple(s for s in self._specs if s.name in allowed)
+        if len(kept) == len(self._specs):
+            return self
+        return OperationRegistry(kept, self._exclusions)
 
     def to_directory_entries(self) -> list[dict[str, object]]:
         return [

@@ -470,6 +470,8 @@ def describe_step(facts: dict) -> str:
             return ""
         if tool == "load_skill":
             return "正在选择操作方式"
+        if tool == "find_operations":
+            return "正在查找可用的写入操作"
         if tool == "compute":
             return "正在计算"
         if tool == "describe_form":

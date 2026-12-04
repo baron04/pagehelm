@@ -1520,8 +1520,9 @@ class FormHandoffSettlementTests(unittest.TestCase):
         skill = NS(skill_id="sk-1", name="warehouse-skill", write_operations=("warehouse_create",))
         writes = NS(
             loaded_ids=set(),
-            load=lambda sid, step=0: None,
-            owner_for_operation=lambda op: (skill, definition) if op == "warehouse_create" else None,
+            runtime=NS(require_skill_for_writes=False),
+            definition_for_operation=lambda op: definition if op == "warehouse_create" else None,
+            available_definitions=lambda: (definition,),
         )
 
         for tool_name, tool_args in (
@@ -1538,31 +1539,31 @@ class FormHandoffSettlementTests(unittest.TestCase):
             self.assertEqual(res.state, "needs_input")
             self.assertEqual(res.error_code, "cross_module_ambiguous")
 
-    def test_precheck_load_skill_runs_before_skill_loading(self):
-        loaded = []
+    def test_find_operations_searches_registry_and_load_skill_is_unavailable(self):
+        from web_operation_agent.business.operation_spec import OperationRegistry, OperationSpec
 
-        class LoadPrecheckFixture(LoopFixture):
-            def _precheck_load_skill(self, s, writes, skill_name, turn):
-                return LoopToolResult(
-                    f"blocked:{skill_name}",
-                    kind="write",
-                    state="needs_input",
-                    error_code="cross_module_ambiguous",
-                )
-
-            def _load_skill(self, s, writes, name, turn):
-                loaded.append(name)
-                return "should_not_load"
-
-        fx = LoadPrecheckFixture([], lambda *_: None)
+        spec = OperationSpec(
+            name="warehouse_create",
+            entity="erp/warehouse",
+            label="ERP 仓库新建",
+            kind="dedicated_create",
+            mode="propose_operation",
+            required=("name",),
+        )
+        reg = OperationRegistry((spec,))
+        fx = LoopFixture([], lambda *_: None)
         fx.profile = None
-        fx.turn["writes"] = NS()
-        fx.turn["skills"] = set()
-        res = ModelDrivenTurnExecutor._tool(fx, fx.state, "load_skill", {"skill": "demo-skill"}, fx.turn)
-        self.assertEqual(loaded, [])
-        self.assertEqual(res.state, "needs_input")
-        self.assertEqual(res.error_code, "cross_module_ambiguous")
-        self.assertEqual(res.feedback, "blocked:demo-skill")
+        fx.turn["writes"] = NS(
+            operation_registry=lambda: reg,
+            available_definitions=lambda: (),
+            definition_for_operation=lambda _op: None,
+        )
+        res = ModelDrivenTurnExecutor._tool(fx, fx.state, "find_operations", {"query": "仓库"}, fx.turn)
+        self.assertEqual(res.state, "completed")
+        self.assertIn("warehouse_create", res.feedback)
+        unavailable = ModelDrivenTurnExecutor._tool(fx, fx.state, "load_skill", {"skill": "demo-skill"}, fx.turn)
+        self.assertEqual(unavailable.state, "unavailable")
+        self.assertEqual(unavailable.error_code, "tool_unavailable")
 
 
 class SelectiveThinkingProtocolTests(unittest.TestCase):

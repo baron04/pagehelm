@@ -922,11 +922,15 @@ class ScopedModuleContextTests(unittest.TestCase):
             ops_available=True,
         )
         self.assertIn("立即无缝回退", applied)
+        from web_operation_agent.business.operation_selector import select_operations
+        from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
+
         docs = _sample_openapi()
         block = active_domain_contract_block(pinned_domains=("erp_wms",), docs=docs, prompt="创建仓库")
-        self.assertIn("search_api", block)
-        self.assertIn("wms/warehouse", block)
+        self.assertIn("erp_wms", block)
         self.assertNotIn("create_record[", block)
+        sel = select_operations(build_yudao_operation_specs(docs=docs), prompt="创建仓库")
+        self.assertIn("wms/warehouse", sel.direct_entity_names())
 
 
 if __name__ == "__main__":

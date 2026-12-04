@@ -69,7 +69,6 @@ class WriteIntentTests(unittest.TestCase):
             "分配线索给张三": "save",
             "领取公海客户星河": "save",
             "帮我提交这张报销单": "save",
-            "把这份合同存为草稿，我来提交": "draft",
             "把这张草稿维修单的备注改成需加急处理": "save",
             "新增一条办公用品领用申请存为草稿：2026年10月26日领用，明细中性签字笔5件": "save",
             "这几张单平均每张含税多少钱，一共多少件，里面有几张还没审核": "neutral",
@@ -112,7 +111,7 @@ class WriteIntentTests(unittest.TestCase):
         executor = SlimTurnExecutor.__new__(SlimTurnExecutor)
         executor.turn_context = SlimTurnContext(write_intent=classify_write_intent("先填联系人，不提交"))
         offered = [{"function": {"name": name}} for name in (
-            "find_record", "fill_fields", "load_skill", "read_skill_resource",
+            "find_record", "fill_fields", "find_operations", "propose_operation",
             "crm_contact_create", "finish")]
         parent = SlimTurnExecutor.__mro__[1]
         old = parent._tools

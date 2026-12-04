@@ -827,6 +827,69 @@ class YudaoDataProceduresMixin:
         data = getattr(getattr(self, "goal_port", None), "data", None)
         return docs, getattr(data, "_source", None), getattr(data, "_ui", None)
 
+    def operation_selector_hints(self) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+        """Build cached zero-network (entity_aliases, route_to_entities) for operation selection."""
+        cached = getattr(self, "_selector_hints_cache", None)
+        if cached is not None:
+            return cached
+        entity_aliases: dict[str, list[str]] = {}
+        route_to_entities: dict[str, list[str]] = {}
+        data = getattr(getattr(self, "goal_port", None), "data", None)
+        index = (
+            (getattr(data, "_index", None) or getattr(data, "_outline_index", None))
+            if data is not None
+            else None
+        )
+        if index is not None:
+            for ent in getattr(index, "entities", ()) or ():
+                key = str(getattr(ent, "key", "") or "").strip().strip("/")
+                if not key:
+                    continue
+                vals = entity_aliases.setdefault(key, [])
+                for raw in (getattr(ent, "label", ""), *(getattr(ent, "aliases", ()) or ())):
+                    s = str(raw or "").strip()
+                    if s and s not in vals:
+                        vals.append(s)
+            for page in getattr(index, "pages", ()) or ():
+                ent_key = str(getattr(page, "entity", "") or "").strip().strip("/")
+                if not ent_key:
+                    continue
+                raw_route = str(getattr(page, "key", "") or "").strip()
+                if raw_route.startswith("/"):
+                    r_norm = raw_route.split("?", 1)[0].rstrip("/").casefold()
+                    if r_norm and r_norm != "/":
+                        bucket = route_to_entities.setdefault(r_norm, [])
+                        if ent_key not in bucket:
+                            bucket.append(ent_key)
+                vals = entity_aliases.setdefault(ent_key, [])
+                for raw in (getattr(page, "label", ""), *(getattr(page, "aliases", ()) or ())):
+                    lbl = str(raw or "").strip()
+                    if lbl and lbl not in vals:
+                        vals.append(lbl)
+        result = (
+            {k: tuple(v) for k, v in entity_aliases.items()},
+            {k: tuple(v) for k, v in route_to_entities.items()},
+        )
+        if entity_aliases or route_to_entities:
+            self._selector_hints_cache = result
+        return result
+
+    @staticmethod
+    def write_domain_contracts(domain_ids: tuple[str, ...], turn: dict) -> str:
+        from .domain_toolpacks import format_domain_write_notes
+
+        return format_domain_write_notes(domain_ids, turn)
+
+    @staticmethod
+    def _entity_from_api_path(path: str) -> str:
+        clean = str(path or "").strip().split("?", 1)[0]
+        if clean.startswith("/admin-api/"):
+            clean = clean[len("/admin-api/"):]
+        parts = [p for p in clean.strip("/").split("/") if p]
+        if len(parts) < 2:
+            return ""
+        return "/".join(parts[:-1])
+
     def resolve_unknown_skill(self, skill_name: str, s, turn: dict) -> str | None:
         """Activate matching business domain & write directory entries on fuzzy domain skill loads."""
         if not self._writes_active(getattr(s, "operation", None)):
@@ -1175,10 +1238,15 @@ class YudaoDataProceduresMixin:
                 note_candidates(policy_turn, _found_candidate_pairs(prepared["found"]))
                 if hub_opts:
                     policy_turn["pending_tool_input_options"] = [dict(opt) for opt in hub_opts]
+            disc_ents = tuple(dict.fromkeys(
+                str(ent or "").strip("/") for ent, _val in (prepared.get("found") or ())
+                if str(ent or "").strip("/")
+            ))[:16]
             return LoopToolResult(
                 prepared["text"],
                 kind="read",
                 answer_targets=tuple(prepared["targets"]),
+                discovered_entities=disc_ents,
             )
         if name == "call_api":
             know = self.knowledge
@@ -1280,6 +1348,7 @@ class YudaoDataProceduresMixin:
                     tool=name,
                     **{k: v for k, v in know.last_read.items() if k != "values"},
                 )
+            call_ent = self._entity_from_api_path(called_path)
             return LoopToolResult(
                 text,
                 kind="read",
@@ -1288,5 +1357,6 @@ class YudaoDataProceduresMixin:
                 read_key=called_path if know.last_read else "",
                 read_count=know.last_read["count"] if know.last_read else None,
                 read_summary=(json.dumps(arguments, ensure_ascii=False)[:160], text[:1500]),
+                discovered_entities=((call_ent,) if call_ent and know.last_read else ()),
             )
         raise ValueError(f"unsupported concurrent read tool: {name}")

@@ -169,16 +169,28 @@ class YudaoApplication:
             "resolve_goal_candidates": ("application.metadata", "application.route", "business.identifier"),
         }
         from ..writes.writes import native_tools, NativePostconditions, CombinedTools
-        from ..rules.skill_packages import packaged_skills
+        from ..writes.convention_catalog import build_yudao_operation_specs
         from web_operation_agent.composition.business_operations import RegisteredOperations
         from web_operation_agent.business.tools.registry import ToolRegistry
-        reviewed = native_tools(self.client, self.goal_data)
-        skills = packaged_skills()
-        if any(op not in {t.name for t in reviewed.definitions} for skill in skills.artifacts for op in skill.write_operations):
-            raise ValueError("Skill references an unreviewed native operation")
+        from web_operation_agent.skills import SkillRegistry
         registry = native_tools(self.client, self.goal_data, runtime_dictionary=True,
             mutation_dispatch_enabled=not native_write_preparation) if (native_writes or native_write_preparation) else ToolRegistry(())
         mutation_names = frozenset(t.name for t in registry.definitions)
+        resident_ops = frozenset({"create_record", "update_record", "toggle_record_status", "assign_record_relations"}) & mutation_names
+        data_ref = self.goal_data
+
+        def _resolve_yudao_op_registry():
+            if not mutation_names:
+                return None
+            # Zero-network lookup: read already-loaded OpenAPI dict without invoking `_docs` property loader.
+            raw_docs = getattr(data_ref, "_documents", None)
+            docs = raw_docs if isinstance(raw_docs, dict) else None
+            return build_yudao_operation_specs(
+                docs=docs,
+                source=getattr(data_ref, "_source", None),
+                ui=getattr(data_ref, "_ui", None),
+            )
+
         data = DeclaredDataClassifier(tuple((name, classes[name]) for name in names) +
             tuple((name, ("business.generic_record", "business.identifier")) for name in sorted(mutation_names)))
         postconditions = NativePostconditions(mutation_names)
@@ -186,17 +198,15 @@ class YudaoApplication:
                                    session_handoff_query_keys=SESSION_HANDOFF_KEYS)
         from .reconciliation import YudaoMutationReconciler
         self.identity = YudaoIdentityPort(api_base, self.client, native_writes=native_writes or native_write_preparation)
-        has_convention_skill = any(s.name == "convention-record-mutation" for s in skills.artifacts)
-        resident_skills = frozenset({"yudao.convention-record-mutation"}) if has_convention_skill else frozenset()
         self.business_tools = BusinessToolRuntime(
             (), CombinedTools(reads, registry, write_tracker=write_tracker) if registry else reads, application_id=APPLICATION_ID,
             required_scopes={**{name: "yudao.read" for name in names}, **{name: "yudao.write" for name in mutation_names}}, data_classifier=data,
             operations={**{name: ToolOperation("application", "read") for name in names},
                         **{t.name: t.operation for t in registry.definitions}},
-            skill_registry=skills, require_skill_for_writes=True, mutation_journal=mutation_journal,
+            require_skill_for_writes=False, mutation_journal=mutation_journal,
             mutation_dispatch_enabled=not native_write_preparation,
             postcondition_verifier=postconditions, route_validator=routes,
-            default_loaded_skill_ids=resident_skills)
+            operation_registry_provider=(_resolve_yudao_op_registry if mutation_names else None))
         self.ports = ApplicationPorts(
             identity=self.identity, routes=routes, postconditions=postconditions,
             reconciliation=YudaoMutationReconciler(
@@ -208,10 +218,11 @@ class YudaoApplication:
             ), data=data,
             operations=RegisteredOperations(
                 registry,
-                skills,
+                SkillRegistry(()),
                 self.goal_data.invalidate_reads,
                 observed_mutation_operations=frozenset(d.name for d in registry.definitions),
-                default_loaded_skill_ids=(resident_skills if registry.definitions else frozenset()),
+                operation_registry_provider=(_resolve_yudao_op_registry if mutation_names else None),
+                resident_operations=resident_ops,
             ),
             goal_scopes=YudaoIdentityPort.required_scopes,
             forms=forms if forms is not None else NoApplicationForms())

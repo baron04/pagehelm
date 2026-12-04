@@ -138,15 +138,20 @@ class ContactsConventionWriteTests(unittest.TestCase):
                 "page_url": self.app.origin + "/contacts",
             })
         self.assertEqual(result.terminal_reason, "agent_finished", result.user_answer)
-        # First model call saw propose_operation and full operation catalog without load_skill
-        first_sys = chat.calls[0][0][0]["content"]
-        self.assertIn("update_record(", first_sys)
-        self.assertIn("toggle_record_status(", first_sys)
+        # First model call saw propose_operation, find_operations, and per-turn selected operations without load_skill
+        first_user = chat.calls[0][0][-1]["content"]
+        first_tools = [t["function"]["name"] for t in chat.calls[0][1]]
+        self.assertIn("propose_operation", first_tools)
+        self.assertIn("find_operations", first_tools)
+        self.assertIn("update_record", first_tools)
+        self.assertNotIn("load_skill", first_tools)
+        self.assertIn("update_record(", first_user)
+        self.assertIn("toggle_record_status(", first_user)
         self.assertEqual(len(channel.approvals), 1)
         ada = next(c for c in self.app.workspaces[DEMO_WORKSPACE] if c["id"] == "ada-lovelace")
         self.assertEqual(ada, {"id": "ada-lovelace", "name": "Ada Lovelace", "email": "ada.new@example.test"})
         events = [json.loads(line)["event"] for line in audit_path.read_text().splitlines()]
-        self.assertIn("business_skill_loaded", events)
+        self.assertIn("operation_spec_proposed", events)
         self.assertIn("business_mutation_result", events)
 
     def test_unsourced_value_is_refused_before_any_approval_card_or_write(self):
@@ -520,9 +525,9 @@ class ContactsConventionWriteTests(unittest.TestCase):
                 "page_url": self.app.origin + "/contacts",
             })
         self.assertEqual(result.terminal_reason, "agent_finished", result.user_answer)
-        first_sys = chat.calls[0][0][0]["content"]
-        self.assertIn("create_record(", first_sys)
-        self.assertIn("assign_record_relations(", first_sys)
+        first_user = chat.calls[0][0][-1]["content"]
+        self.assertIn("create_record(", first_user)
+        self.assertIn("assign_record_relations(", first_user)
         self.assertEqual(len(approvals_seen), 1)
         detail_texts = [f"{d.label}:{d.text}" for d in approvals_seen[0].details]
         joined = "\n".join(detail_texts)

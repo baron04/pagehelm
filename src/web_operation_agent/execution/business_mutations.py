@@ -23,7 +23,9 @@ def execute_business_mutation(session, turn: "_Turn", call: dict, name: str, arg
                                   session._loaded_business_skill_ids)
     try:
         supporting = ""
-        if session.business_tools.require_skill_for_writes:
+        if session.business_tools.require_skill_for_writes or (
+            isinstance(args, dict) and "supporting_skill" in args and "intent" in args
+        ):
             if args.get("intent") != "execute" or not isinstance(args.get("supporting_skill"), str):
                 from ..business.errors import BusinessToolRequestError
                 raise BusinessToolRequestError("write requires execute intent and a loaded supporting Skill")

@@ -861,17 +861,21 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 pinned = policy_turn.setdefault("pinned_domains", [])
                 if pack.domain_id not in pinned:
                     pinned.append(pack.domain_id)
-            writes_on = self._writes_active(getattr(s, "operation", None))
-            docs, source, ui = self._compiled_catalog_inputs()
+            from .slim_loop import _read_only_status_question
+            intent = getattr(ctx, "write_intent", None)
+            is_draft = (getattr(intent, "mode", "") == "draft") or _draft_only_request(ctx.current_request or "")
+            writes_on = (
+                self._writes_active(getattr(s, "operation", None))
+                and not is_draft
+                and not _read_only_status_question(ctx.current_request or "")
+            )
+            shown_domains = policy_turn.setdefault("shown_write_domains", set()) if policy_turn is not None else None
             return LoopToolResult(
                 "已激活业务域契约（保留本轮已读数据）：\n"
                 + format_domain_contract(
                     pack,
                     writes_enabled=writes_on,
-                    prompt=ctx.current_request or "",
-                    docs=docs,
-                    source=source,
-                    ui=ui,
+                    shown_write_domains=shown_domains,
                 ),
                 kind="read",
             )
@@ -900,10 +904,14 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 note_candidates(policy_turn, _found_candidate_pairs(found))
                 if hub_options:
                     policy_turn["pending_tool_input_options"] = [dict(opt) for opt in hub_options]
+            disc_ents = tuple(dict.fromkeys(
+                str(ent or "").strip("/") for ent, _val in found if str(ent or "").strip("/")
+            ))[:16]
             return LoopToolResult(
                 text,
                 kind="read",
                 answer_targets=tuple(targets),
+                discovered_entities=disc_ents,
             )
         if name == "call_api":
             self._note(s, stage="tool", tool=name, arguments=said)
@@ -1011,11 +1019,13 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             if know.last_read:
                 self._note(s, stage="read_done", tool=name,
                            **{k: v for k, v in know.last_read.items() if k != "values"})
+            call_ent = self._entity_from_api_path(called_path)
             return LoopToolResult(text, kind="read", state="completed" if know.last_read else "refused",
                                   query_answer=getattr(know, "last_query_answer", None)
                                   if "summary" in args else None,
                                   read_key=called_path if know.last_read else "",
-                                  read_count=know.last_read["count"] if know.last_read else None)
+                                  read_count=know.last_read["count"] if know.last_read else None,
+                                  discovered_entities=((call_ent,) if call_ent and know.last_read else ()))
         if name == "fill_fields":
             return self._fill_fields(s, args["fields"], args.get("then_click", ""),
                                      turn, then_highlight=args.get("then_highlight", ""),

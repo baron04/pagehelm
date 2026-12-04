@@ -29,6 +29,7 @@ from web_operation_agent.execution.loop_guard import (
 from web_operation_agent.execution.model_loop import (
     COMPLETION_REVIEW_SPEC,
     CORE_CHECK_SPECS,
+    DANGEROUS_UNCONFIRMED_SPEC,
     FINISH_TOOL,
     MODEL_ANSWER_NOT_DELIVERED_SPEC,
     SLIM_VERIFY_SPEC,
@@ -278,6 +279,7 @@ class CoreCheckSpecTests(unittest.TestCase):
             "failed_read_repeated": FAILED_READ_REPEATED_SPEC,
             "same_step_stalled": SAME_STEP_STALLED_SPEC,
             "model_answer_not_delivered": MODEL_ANSWER_NOT_DELIVERED_SPEC,
+            "dangerous_unconfirmed": DANGEROUS_UNCONFIRMED_SPEC,
         }
         self.assertEqual(set(CORE_CHECK_SPECS), set(expected))
         for name, spec in expected.items():

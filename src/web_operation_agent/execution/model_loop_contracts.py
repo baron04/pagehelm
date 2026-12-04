@@ -145,6 +145,8 @@ class ModelLoopProfile:
     deferred_dom_tools: frozenset[str] = frozenset()
     suppress_system_operation_catalog: bool = False
     resolve_unknown_skill: Callable[[str, Any, dict], str | None] | None = None
+    operation_selector_hints: Callable[[], tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]] | None = None
+    write_domain_contracts: Callable[[tuple[str, ...], dict], str] | None = None
     #: Optional closing reading of a finished answer against the turn's own sources,
     #: as (answer, sources) and the stated values the sources do not show. The loop
     #: sends the list back once and audits it. Unresolved item values mark those items
@@ -289,6 +291,8 @@ class LoopToolResult:
     structured_table: dict | None = None
     #: Optional 2..4 structured clarification choices for `needs_input` (UX-02).
     input_options: tuple[dict[str, str], ...] = ()
+    #: Optional entity keys discovered by a read/metadata tool, fed into write-operation selection.
+    discovered_entities: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (not isinstance(self.feedback, str) or len(self.feedback) > 32000
@@ -325,7 +329,9 @@ class LoopToolResult:
                     or self.terminal_reason not in {"", "agent_refused"} or self.write_outcome is not None
                     or self.completion_command or self.review_completion)
                 or self.structured_table is not None and (self.kind != "read" or self.state != "completed")
-                or self.input_options and self.state != "needs_input"):
+                or self.input_options and self.state != "needs_input"
+                or not isinstance(self.discovered_entities, tuple) or len(self.discovered_entities) > 32
+                or any(not isinstance(e, str) or len(e) > 120 for e in self.discovered_entities)):
             raise ValueError("invalid model-loop result")
         if self.structured_table is not None:
             object.__setattr__(self, "structured_table", normalize_table_payload(self.structured_table))

@@ -12,6 +12,7 @@ from web_operation_agent.business.convention_field_encoder import DefaultConvent
 from web_operation_agent.business.convention_writes import ConventionFieldSpec, ConventionUpdateSpec, TwoStateStatusSpec, convention_tool_definitions
 from web_operation_agent.business.effects import EffectProjection, RequestedEffect, canonical
 from web_operation_agent.business.errors import BusinessMutationIndeterminate, BusinessToolError, BusinessToolIdentityError, BusinessToolPermissionError, BusinessToolReferenceError, BusinessToolRequestError
+from web_operation_agent.business.operation_spec import OperationRegistry, OperationSpec
 from web_operation_agent.business.tools.contracts import BusinessMutationSpec, BusinessToolResult, ToolOperation
 from web_operation_agent.business.tools.registry import ToolDefinition, ToolRegistry
 from web_operation_agent.business.write_pipeline import DEFAULT_SECRET_FIELD_PATTERN, ProposalDiff, create_detail, execute_verified_handler_write
@@ -49,6 +50,10 @@ class TypedWriteSpec:
     record_label: str = ""
     reference_field: str = "name"
     use_verification_interval: bool = True
+    value_hints: tuple[str, ...] = ()
+    use_when: str = ""
+    not_for: str = ""
+    dangerous_when: Callable[[dict[str, Any]], str | bool] | None = None
 
 
 class DeclarativeTypedWriteHandler:
@@ -469,34 +474,74 @@ def build_declarative_operations(
     status_toggles: tuple[StatusToggleSpec, ...] = (), convention_updates: bool = False,
     identity_port: Any = None, write_scope: str = "",
 ) -> RegisteredOperations:
-    """Build ``RegisteredOperations`` from Skills, typed writes, and convention updates."""
+    """Build ``RegisteredOperations`` from typed writes, convention updates, and optional Skills."""
     artifacts = list(SkillRegistry.discover(skills_dir, namespace=namespace).artifacts) if skills_dir is not None and skills_dir.is_dir() else []
     definitions: list[ToolDefinition] = []
+    op_specs: list[OperationSpec] = []
+    resident_ops: set[str] = set()
     if enabled:
         for wspec in write_specs:
             handler = DeclarativeTypedWriteHandler(wspec, executor, application_id=application_id, identity_port=identity_port, require_context=True)
-            definitions.append(ToolDefinition(
+            defn = ToolDefinition(
                 wspec.name, wspec.description, json.dumps(wspec.parameters), "write", wspec.required_scope,
                 ToolOperation(wspec.entity, wspec.operation_action), handler,
                 literal_inputs=wspec.literal_inputs, input_fields=wspec.input_fields, effect_contract=handler,
+            )
+            definitions.append(defn)
+            req_fields = tuple(str(r) for r in ((wspec.parameters or {}).get("required") or ()))
+            op_specs.append(OperationSpec(
+                name=wspec.name,
+                entity=wspec.entity,
+                label=wspec.record_label or wspec.description or wspec.name,
+                kind=f"typed_{wspec.operation_action}",
+                mode="propose_operation",
+                required=req_fields,
+                value_hints=wspec.value_hints,
+                use_when=wspec.use_when,
+                not_for=wspec.not_for,
+                dangerous_when=wspec.dangerous_when,
+                definition=defn,
             ))
     if convention_updates and identity_port is not None:
-        conv_entities = list(dict.fromkeys([*(e.name for e in entities if e.convention_update), *(t.entity for t in status_toggles)]))
-        artifacts.append(SkillArtifact.from_files(namespace, {
-            "SKILL.md": (
-                b"---\nname: record-convention-maintenance\n"
-                b"description: Update flat record fields and toggle two-state statuses.\n---\n"
-                b"# Convention Maintenance\nUse update_record for flat updates and toggle_record_status for two-state status toggles.\n"
-            ),
-            "agents/woa.toml": f'schema_version = 1\nscope_entities = {json.dumps(conv_entities)}\nwrite_operations = ["update_record", "toggle_record_status"]\n'.encode("utf-8"),
-        }))
         if enabled:
             port = DeclarativeConventionWritePort(
                 application_id=application_id, entities=entities, status_toggles=status_toggles,
                 read_executor=executor, identity_port=identity_port, write_scope=write_scope,
             )
-            definitions.extend(convention_tool_definitions(port, scope=write_scope))
-    return RegisteredOperations(ToolRegistry(tuple(definitions)), SkillRegistry(tuple(artifacts)), lambda entities: None, observed_mutation_operations=frozenset(d.name for d in definitions))
+            conv_defs = tuple(convention_tool_definitions(port, scope=write_scope))
+            definitions.extend(conv_defs)
+            conv_def_by_name = {d.name: d for d in conv_defs}
+            resident_ops.update(conv_def_by_name.keys())
+            for ent_name, uspec in port.update_specs().items():
+                op_specs.append(OperationSpec(
+                    name="update_record",
+                    entity=ent_name,
+                    label=uspec.label,
+                    kind="compiled_update",
+                    mode="direct",
+                    id_field=uspec.id_field,
+                    field_labels=tuple(f.label or f.name for f in uspec.fields),
+                    definition=conv_def_by_name.get("update_record"),
+                ))
+            for ent_name, sspec in port.status_specs().items():
+                op_specs.append(OperationSpec(
+                    name="toggle_record_status",
+                    entity=ent_name,
+                    label=sspec.label,
+                    kind="compiled_status",
+                    mode="direct",
+                    id_field=sspec.id_field,
+                    definition=conv_def_by_name.get("toggle_record_status"),
+                ))
+    op_registry = OperationRegistry(tuple(op_specs)) if op_specs else None
+    return RegisteredOperations(
+        ToolRegistry(tuple(definitions)),
+        SkillRegistry(tuple(artifacts)),
+        lambda entities: None,
+        observed_mutation_operations=frozenset(d.name for d in definitions),
+        operation_registry=op_registry,
+        resident_operations=frozenset(resident_ops),
+    )
 
 
 __all__ = [

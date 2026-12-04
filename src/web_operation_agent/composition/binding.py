@@ -74,8 +74,18 @@ def bind_application(adapter: ApplicationAdapter) -> BoundApplication:
     if tools.route_validator is not ports.routes:
         raise ValueError("business runtime is not bound to the adapter route port")
     if ports.operations is not None:
-        if tools.skill_registry is not ports.operations.skills:
-            raise ValueError("operation port and runtime require the same installed Skills")
+        if tools.require_skill_for_writes:
+            if tools.skill_registry is not ports.operations.skills:
+                raise ValueError("operation port and runtime require the same installed Skills")
+        else:
+            if tools.skill_registry is not None and tools.skill_registry is not ports.operations.skills:
+                raise ValueError("operation port and runtime require the same installed Skills")
+            op_reg = getattr(ports.operations, "operation_registry", None)
+            op_provider = getattr(ports.operations, "_operation_registry_provider", None)
+            if getattr(tools, "_operation_registry", None) is not op_reg:
+                raise ValueError("operation port and runtime require the same OperationRegistry")
+            if getattr(tools, "_operation_registry_provider", None) is not op_provider:
+                raise ValueError("operation port and runtime require the same OperationRegistry provider")
         if not all(
                 t.name in tools.mutation_tool_names for t in ports.operations.tools.definitions):
             raise ValueError("operation port contains an uninstalled mutation")

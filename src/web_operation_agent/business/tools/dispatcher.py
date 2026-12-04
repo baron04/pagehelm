@@ -53,10 +53,19 @@ class BusinessToolRuntime:
                  numeric_goal_binding: bool = False,
                  skill_registry=None, require_skill_for_writes: bool = False,
                  mutation_dispatch_enabled: bool = True,
-                 default_loaded_skill_ids: frozenset[str] = frozenset()):
+                 default_loaded_skill_ids: frozenset[str] = frozenset(),
+                 operation_registry=None,
+                 operation_registry_provider=None):
         if type(mutation_dispatch_enabled) is not bool:
             raise TypeError("mutation_dispatch_enabled must be boolean")
         self._mutation_dispatch_enabled = mutation_dispatch_enabled
+        from ..operation_spec import OperationRegistry
+        if operation_registry is not None and not isinstance(operation_registry, OperationRegistry):
+            raise TypeError("operation_registry must be an OperationRegistry")
+        if operation_registry_provider is not None and not callable(operation_registry_provider):
+            raise TypeError("operation_registry_provider must be callable")
+        self._operation_registry = operation_registry
+        self._operation_registry_provider = operation_registry_provider
         from ...skills import SkillRegistry
         if not isinstance(require_skill_for_writes, bool):
             raise TypeError("require_skill_for_writes must be boolean")
@@ -210,7 +219,7 @@ class BusinessToolRuntime:
         self._max_pending_mutations = max_pending_mutations
         self._mutation_lock = threading.RLock()
         self._prepared_mutations: dict[
-            str, tuple[BusinessMutationProposal, int]] = {}
+            str, tuple[BusinessMutationProposal, int, bool]] = {}
 
     @property
     def mutation_journal(self) -> MutationJournal:
@@ -479,11 +488,21 @@ class BusinessToolRuntime:
                 "business tool returned an invalid result")
         return self._classify_result(name, result)
 
+    def _resolve_operation_spec(self, name: str, args: object = None):
+        reg = (self._operation_registry_provider()
+               if self._operation_registry_provider is not None
+               else self._operation_registry)
+        if reg is None:
+            return None
+        entity = str(args.get("entity") or "") if isinstance(args, dict) else ""
+        return reg.resolve(name, entity=entity)
+
     def prepare_mutation(self, name: str, args: object,
                          loaded_ids: set[str], *,
                          context: OperationContext | None = None,
                          skill_id: str = "",
                          spec_decorator=None,
+                         operation_spec_digest: str = "",
                          ) -> BusinessMutationProposal:
         args = self._validate_call(name, args, loaded_ids, context)
         if not self.is_mutation(name):
@@ -496,6 +515,11 @@ class BusinessToolRuntime:
                 raise BusinessToolRequestError("write requires one explicit loaded supporting Skill")
             skill_id = candidates[0].skill_id
         supporting = self._skills.get(skill_id) if skill_id else None
+        resolved_spec = self._resolve_operation_spec(name, args)
+        if resolved_spec is not None:
+            if operation_spec_digest and operation_spec_digest != resolved_spec.spec_sha256:
+                raise BusinessToolRequestError("write OperationSpec digest does not match registered spec")
+            operation_spec_digest = resolved_spec.spec_sha256
         try:
             spec = (self._executor.prepare_mutation(name, args)
                     if context is None
@@ -509,6 +533,12 @@ class BusinessToolRuntime:
         if not isinstance(spec, BusinessMutationSpec):
             raise BusinessToolContractError(
                 "business mutation preparation returned an invalid result")
+        if resolved_spec is None:
+            post_spec = self._resolve_operation_spec(name, spec.args) or self._resolve_operation_spec(name, args)
+            if post_spec is not None:
+                resolved_spec = post_spec
+                operation_spec_digest = post_spec.spec_sha256
+        spec_bound_in_registry = resolved_spec is not None
         if spec_decorator is not None:
             spec = spec_decorator(spec)
             if not isinstance(spec, BusinessMutationSpec):
@@ -521,7 +551,8 @@ class BusinessToolRuntime:
             operation_context_digest=(context.binding_digest if context else ""),
             details=spec.details, skill_id=skill_id,
             skill_digest=(supporting.artifact_sha256 if supporting else ""),
-            effect_projection=spec.effect_projection)
+            effect_projection=spec.effect_projection,
+            operation_spec_digest=operation_spec_digest)
         principal = context.principal if context is not None else None
         key_payload = [self.application_id, name,
                        principal.tenant_id if principal else "",
@@ -533,7 +564,7 @@ class BusinessToolRuntime:
             separators=(",", ":")).encode()).hexdigest()
         expires_at = context.expires_at if context is not None else now_ms + 10 * 60 * 1000
         with self._mutation_lock:
-            expired = [digest for digest, (_proposal, item_expires_at)
+            expired = [digest for digest, (_proposal, item_expires_at, _bound)
                        in self._prepared_mutations.items()
                        if item_expires_at <= now_ms]
             for digest in expired:
@@ -553,7 +584,7 @@ class BusinessToolRuntime:
                                         if principal else {})})
             except MutationJournalError as exc:
                 raise BusinessToolError(str(exc)) from exc
-            self._prepared_mutations[proposal.content_digest] = (proposal, expires_at)
+            self._prepared_mutations[proposal.content_digest] = (proposal, expires_at, spec_bound_in_registry)
         return proposal
 
     def execute_mutation(self, proposal: BusinessMutationProposal,
@@ -585,6 +616,14 @@ class BusinessToolRuntime:
                         or proposal.skill_digest != skill.artifact_sha256
                         or proposal.tool not in getattr(skill, "write_operations", ())):
                     raise BusinessToolRequestError("write Skill binding is no longer valid")
+            if proposal.operation_spec_digest:
+                spec_bound = bool(prepared_entry[2]) if prepared_entry is not None and len(prepared_entry) >= 3 else False
+                live_spec = self._resolve_operation_spec(proposal.tool, proposal.args)
+                if spec_bound:
+                    if live_spec is None or live_spec.spec_sha256 != proposal.operation_spec_digest:
+                        raise BusinessToolRequestError("write OperationSpec binding is no longer valid")
+                elif live_spec is not None and live_spec.spec_sha256 != proposal.operation_spec_digest:
+                    raise BusinessToolRequestError("write OperationSpec binding is no longer valid")
             context_digest = context.binding_digest if context is not None else ""
             if proposal.operation_context_digest != context_digest:
                 raise BusinessToolError(

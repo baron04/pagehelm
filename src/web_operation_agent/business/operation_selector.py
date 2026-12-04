@@ -492,8 +492,39 @@ def find_operations(
     )
 
 
+def format_operation_selection(
+    selection: OperationSelection,
+    *,
+    domain_write_notes: str = "",
+    for_search: bool = False,
+    definitions: Mapping[str, object] | None = None,
+) -> str:
+    """Render selected write operations, exclusions, and optional domain notes concisely."""
+    lines: list[str] = []
+    if selection.dedicated or selection.direct_entities or selection.exclusions or domain_write_notes:
+        if for_search:
+            lines.append("【写入操作检索结果】")
+        elif selection.all_shown:
+            lines.append("【当前账号已注册写入操作（已全量列出，* 为必填参数）】")
+        else:
+            lines.append("【当前回合写入候选（按页面与请求挑选，* 为必填参数；未命中可调用 find_operations 检索）】")
+    def_map = definitions or {}
+    for spec in selection.dedicated:
+        lines.append("- " + spec.format_contract_line(definition=def_map.get(spec.name)))
+    for _ent, specs in selection.direct_entities:
+        for spec in specs:
+            lines.append("- " + spec.format_contract_line(definition=def_map.get(spec.name)))
+    for excl in selection.exclusions:
+        lines.append("- " + excl.format_exclusion_line())
+    notes = str(domain_write_notes or "").strip()
+    if notes:
+        lines.append(notes)
+    return "\n".join(lines)
+
+
 __all__ = [
     "OperationSelection",
     "find_operations",
+    "format_operation_selection",
     "select_operations",
 ]

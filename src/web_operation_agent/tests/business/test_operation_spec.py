@@ -102,7 +102,7 @@ class OperationSpecTests(unittest.TestCase):
         self.assertEqual(s1.danger_reason({"action": "reverse"}), "reverse action")
         self.assertEqual(s1.danger_reason({"action": "normal"}), "")
         self.assertEqual(s1.danger_reason("not-a-dict"), "")
-        self.assertIn('propose_operation("contact_update", {target, changes})', s1.format_contract_line())
+        self.assertIn('propose_operation("contact_update", {target*})', s1.format_contract_line())
         self.assertIn("适用: Modify existing contact", s1.format_contract_line())
         self.assertIn("不用于: Do not create a new contact", s1.format_contract_line())
 
@@ -216,6 +216,130 @@ class OperationSpecTests(unittest.TestCase):
         # Duplicate exclusion rejection
         with self.assertRaises(ValueError):
             OperationRegistry((), (excl, excl))
+
+    def test_operation_spec_digest_tamper_and_live_removal_fail_closed(self):
+        from web_operation_agent.business.errors import BusinessToolRequestError
+        from web_operation_agent.business.runtime import BusinessToolRuntime
+        from web_operation_agent.business.tools.contracts import BusinessMutationSpec, BusinessToolResult
+        from web_operation_agent.business.tools.registry import ToolRegistry
+
+        class _Handler:
+            def prepare(self, args, *, context=None):
+                return BusinessMutationSpec(args=args, effect="Archive item", targets=("Item 1",))
+
+            def dispatch(self, args, *, context=None):
+                return BusinessToolResult(content={"verified": True}, audit={"verified": True})
+
+        base = self._make_def()
+        defn = ToolDefinition(
+            "archive_item", base.description, base.input_json, base.effect, base.scope, base.operation, _Handler()
+        )
+        spec_v1 = OperationSpec(name="archive_item", entity="items", label="Archive v1", kind="dedicated_status", definition=defn)
+        spec_v2 = OperationSpec(name="archive_item", entity="items", label="Archive v2", kind="dedicated_status", definition=defn)
+        holder = {"reg": OperationRegistry((spec_v1,))}
+        runtime = BusinessToolRuntime.from_registry(
+            ToolRegistry((defn,)),
+            application_id="demo.app",
+            require_skill_for_writes=False,
+            operation_registry_provider=lambda: holder["reg"],
+        )
+        # 1. Tampered digest rejected at prepare_mutation
+        with self.assertRaises(BusinessToolRequestError):
+            runtime.prepare_mutation("archive_item", {"target": "Item 1"}, set(), operation_spec_digest="0" * 64)
+        # 2. Valid prepare binds spec_v1.spec_sha256, then live spec mutation fails closed at execute_mutation
+        prop1 = runtime.prepare_mutation("archive_item", {"target": "Item 1"}, set(), operation_spec_digest=spec_v1.spec_sha256)
+        self.assertEqual(prop1.operation_spec_digest, spec_v1.spec_sha256)
+        holder["reg"] = OperationRegistry((spec_v2,))
+        with self.assertRaises(BusinessToolRequestError):
+            runtime.execute_mutation(prop1, prop1.content_digest, set())
+        # 3. Live removal of spec from registry fails closed at execute_mutation
+        holder["reg"] = OperationRegistry((spec_v1,))
+        prop2 = runtime.prepare_mutation("archive_item", {"target": "Item 1"}, set())
+        holder["reg"] = OperationRegistry(())
+        with self.assertRaises(BusinessToolRequestError):
+            runtime.execute_mutation(prop2, prop2.content_digest, set())
+
+    def test_core_dangerous_when_blocks_until_explicit_confirmation(self):
+        from types import SimpleNamespace as NS
+        from web_operation_agent.execution.model_loop_skills import ModelLoopSkillsMixin
+
+        spec = OperationSpec(
+            name="archive_item",
+            entity="items",
+            label="Archive item",
+            kind="dedicated_status",
+            dangerous_when=lambda inp: "永久归档（不可逆）" if inp.get("permanent") else "",
+        )
+        reg = OperationRegistry((spec,))
+
+        class _Loop(ModelLoopSkillsMixin):
+            def __init__(self):
+                self._earlier_words = []
+                self._trace = None
+
+        loop = _Loop()
+        writes = NS(spec_for_operation=lambda op, inp=None: reg.resolve(op), resident_definitions=lambda: ())
+        events = []
+        state = NS(step=0, message=NS(text="把这条永久归档"), ledger=NS(append=lambda e, **kw: events.append((e, kw))))
+        turn: dict = {}
+        # Unconfirmed first turn -> blocked
+        blocked = loop._check_dangerous_operation(state, writes, "archive_item", {"permanent": True}, turn)
+        self.assertIsNotNone(blocked)
+        assert blocked is not None
+        self.assertEqual((blocked.state, blocked.error_code), ("needs_input", "dangerous_unconfirmed"))
+        self.assertEqual(turn.get("used_operations"), ["archive_item"])
+        # Non-dangerous input -> allowed
+        self.assertIsNone(loop._check_dangerous_operation(state, writes, "archive_item", {"permanent": False}, turn))
+        # Explicit confirmation on follow-up turn -> unlocked
+        loop._earlier_words = ["把这条永久归档"]
+        state2 = NS(step=0, message=NS(text="确认执行"), ledger=NS(append=lambda e, **kw: events.append((e, kw))))
+        self.assertIsNone(loop._check_dangerous_operation(state2, writes, "archive_item", {"permanent": True}, turn))
+
+    def test_sequential_read_discovered_entities_appends_write_contract_once(self):
+        from types import SimpleNamespace as NS
+        from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
+        from web_operation_agent.execution.model_loop_contracts import LoopProcedure, LoopToolResult
+
+        spec = OperationSpec(name="widget_update", entity="demo/widget", label="Update widget", kind="dedicated_update")
+        reg = OperationRegistry((spec,))
+
+        class _Proc:
+            def execute(self, args, *, context):
+                return LoopToolResult("found widget", kind="read", discovered_entities=("demo/widget",))
+
+        proc = LoopProcedure(
+            json.dumps({
+                "type": "function",
+                "function": {"name": "find_widget", "description": "find", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
+            }),
+            _Proc(), "read", "demo.read",
+        )
+        fx = ModelDrivenTurnExecutor.__new__(ModelDrivenTurnExecutor)
+        fx.profile = NS(procedures=(proc,))
+        fx.application = NS(descriptor=NS(application_id="demo"))
+        fx.goal_port = NS(capabilities=lambda: frozenset())
+        fx.native_submit = None
+        fx._procedure_context = lambda s, name, page_actions=False, turn=None: NS(
+            operation=NS(require_live=lambda **kw: None),
+            page=NS(checkpoint=lambda: None),
+        )
+        turn = {
+            "writes": NS(operation_registry=lambda: reg, available_definitions=lambda: (), definition_for_operation=lambda _op: None),
+            "touched": [],
+            "trace": [],
+            "reads": [],
+            "marked": "",
+            "shown_operation_keys": set(),
+        }
+        s = NS(obs=None, receipt=NS(stage=lambda _n: __import__("contextlib").nullcontext()))
+        res = fx._tool(s, "find_widget", {}, turn)
+        self.assertEqual(res.discovered_entities, ("demo/widget",))
+        # _tool must NOT pre-populate turn["discovered_entities"], so _apply_tool_result sees it as new
+        self.assertEqual(turn.get("discovered_entities", []), [])
+        note1 = fx._discovered_entity_write_note(s, turn["writes"], res.discovered_entities, turn)
+        self.assertIn("widget_update", note1)
+        note2 = fx._discovered_entity_write_note(s, turn["writes"], res.discovered_entities, turn)
+        self.assertEqual(note2, "")
 
 
 if __name__ == "__main__":

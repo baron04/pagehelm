@@ -18,12 +18,46 @@ import re
 
 from ..business.effects import canonical
 from ..business.errors import BusinessToolError, BusinessToolRequestError
+from ..business.operation_spec import OperationRegistry, OperationSpec
 from ..business.tools.registry import validate_input
 from ..business.write_pipeline import WritePipeline
 from ..business.write_service import BusinessWriteService, OperationOutcome
 from ..execution.value_source import append_overwrites_existing
 from ..skills import SkillContext
 from .skill_literals import _existing_append_supplied, literal_supplied, require_literal_inputs
+
+
+def _definition_fallback_digest(definition) -> str:
+    payload = canonical([
+        definition.name,
+        definition.description,
+        definition.input_json,
+        definition.scope,
+        definition.operation.entity,
+        definition.operation.operation,
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _synthesize_registry(definitions: tuple, resident_names: frozenset[str]) -> OperationRegistry:
+    specs: list[OperationSpec] = []
+    for d in definitions:
+        try:
+            schema = json.loads(d.input_json)
+            req = tuple(str(r) for r in (schema.get("required") or ()))
+        except (TypeError, ValueError):
+            req = ()
+        mode = "direct" if d.name in resident_names else "propose_operation"
+        specs.append(OperationSpec(
+            name=d.name,
+            entity=d.operation.entity,
+            label=d.description or d.name,
+            kind=f"typed_{d.operation.operation}",
+            mode=mode,
+            required=req,
+            definition=d,
+        ))
+    return OperationRegistry(tuple(specs))
 
 
 _CLEAR_INTENT_RE = re.compile(
@@ -60,14 +94,80 @@ class SkillWrites:
                     self.loaded_ids.add(skill_id)
                     self._resident_ids.add(skill_id)
 
+    def _actor_allowed_write_map(self) -> dict:
+        """All write definitions allowed by deployment enablement and actor scopes."""
+        if not self.approvals.mutations_enabled:
+            return {}
+        principal = self.approvals.principal
+        if self.runtime.require_skill_for_writes:
+            allowed: dict = {}
+            for _skill, definitions in self.catalog():
+                for d in definitions:
+                    allowed.setdefault(d.name, d)
+            return allowed
+        names = {schema["function"]["name"] for schema in self.runtime.available_schemas(
+            allow_mutations=self.approvals.mutations_enabled,
+            actor_scopes=principal.scopes if principal is not None else (),
+        )}
+        return {d.name: d for d in self.operations.tools.definitions
+                if d.effect == "write" and d.name in names}
+
+    def _resident_operation_names(self) -> frozenset[str]:
+        names: set[str] = set(getattr(self.operations, "resident_operations", frozenset()) or ())
+        if self._resident_ids:
+            names.update(self._offered(self._resident_ids).keys())
+        resolve_reg = getattr(self.operations, "resolve_operation_registry", None)
+        reg = resolve_reg() if callable(resolve_reg) else getattr(self.operations, "operation_registry", None)
+        if reg is not None:
+            names.update(reg.direct_tool_names())
+        return frozenset(names)
+
     def resident_definitions(self) -> tuple:
-        """Operations exposed directly by skills pre-loaded silently at turn start."""
-        return tuple(self._offered(self._resident_ids).values()) if self._resident_ids else ()
+        """Operations exposed directly as top-level tools at turn start."""
+        if self.runtime.require_skill_for_writes:
+            return tuple(self._offered(self._resident_ids).values()) if self._resident_ids else ()
+        allowed = self._actor_allowed_write_map()
+        resident = self._resident_operation_names()
+        return tuple(d for name, d in allowed.items() if name in resident)
+
+    def dedicated_definitions(self) -> tuple:
+        """Non-resident write operations invoked via ``propose_operation``."""
+        allowed = self._actor_allowed_write_map()
+        resident = self._resident_operation_names()
+        return tuple(d for name, d in allowed.items() if name not in resident)
 
     def dynamic_definitions(self) -> tuple:
-        """Operations exposed by skills loaded dynamically mid-turn."""
+        """Operations exposed by skills loaded dynamically mid-turn (legacy Skill mode)."""
         dynamic_ids = self.loaded_ids - self._resident_ids
         return tuple(self._offered(dynamic_ids).values()) if dynamic_ids else ()
+
+    def has_operation_registry(self) -> bool:
+        if not self._actor_allowed_write_map():
+            return False
+        resolve_reg = getattr(self.operations, "resolve_operation_registry", None)
+        reg = resolve_reg() if callable(resolve_reg) else getattr(self.operations, "operation_registry", None)
+        return reg is not None or bool(self.available_definitions())
+
+    def operation_registry(self) -> OperationRegistry | None:
+        """Actor-scoped OperationRegistry (filtered to actor-allowed write tool names)."""
+        allowed = self._actor_allowed_write_map()
+        if not allowed:
+            return None
+        resolve_reg = getattr(self.operations, "resolve_operation_registry", None)
+        reg = resolve_reg() if callable(resolve_reg) else getattr(self.operations, "operation_registry", None)
+        if reg is not None:
+            return reg.filter_allowed(frozenset(allowed))
+        return _synthesize_registry(tuple(allowed.values()), self._resident_operation_names())
+
+    def spec_for_operation(self, operation: str, inputs: dict | None = None) -> OperationSpec | None:
+        reg = self.operation_registry()
+        if reg is None:
+            return None
+        entity = str(inputs.get("entity") or "") if isinstance(inputs, dict) else ""
+        return reg.resolve(operation, entity=entity)
+
+    def definition_for_operation(self, operation: str):
+        return self._actor_allowed_write_map().get(str(operation or "").strip())
 
     def _offered(self, skill_ids) -> dict:
         """The write definitions these Skills support that this deployment and actor may use."""
@@ -116,12 +216,8 @@ class SkillWrites:
         return tuple(self._offered(self.loaded_ids).values())
 
     def available_definitions(self) -> tuple:
-        """Every offered write definition across all actor-eligible installed Skills."""
-        seen: dict[str, object] = {}
-        for _skill, definitions in self.catalog():
-            for d in definitions:
-                seen.setdefault(d.name, d)
-        return tuple(seen.values())
+        """Every offered write definition available to the current actor."""
+        return tuple(self._actor_allowed_write_map().values())
 
     def owner_for_operation(self, operation: str):
         """Return the unique ``(skill, definition)`` supporting ``operation``, or None."""
@@ -199,16 +295,29 @@ class SkillWrites:
         then prepares must be that change before anyone is asked.
         """
         ledger = self.approvals.ledger
-        definition = self._offered(self.loaded_ids).get(operation)
+        require_skill = bool(self.runtime.require_skill_for_writes)
+        definition = (self._offered(self.loaded_ids).get(operation)
+                      if require_skill else self.definition_for_operation(operation))
+        supporting_skill_id = ""
+        spec_digest = ""
+        resolved_spec = None
         try:
             if definition is None:
-                raise BusinessToolRequestError("operation requires a loaded supporting Skill")
+                if require_skill:
+                    raise BusinessToolRequestError("operation requires a loaded supporting Skill")
+                raise BusinessToolRequestError("operation is not available for the current actor")
             if not isinstance(inputs, dict):
                 raise BusinessToolRequestError("operation inputs must be an object")
-            supporters = [skill.skill_id for skill in self.context.loaded
-                          if operation in skill.write_operations]
-            if len(supporters) != 1:
-                raise BusinessToolRequestError("operation requires exactly one loaded supporting Skill")
+            if require_skill:
+                supporters = [skill.skill_id for skill in self.context.loaded
+                              if operation in skill.write_operations]
+                if len(supporters) != 1:
+                    raise BusinessToolRequestError("operation requires exactly one loaded supporting Skill")
+                supporting_skill_id = supporters[0]
+            else:
+                resolved_spec = self.spec_for_operation(operation, inputs)
+                spec_digest = (resolved_spec.spec_sha256 if resolved_spec is not None
+                               else _definition_fallback_digest(definition))
             key = canonical([operation, inputs])
             if key in self._completed:
                 return OperationOutcome("repeated")
@@ -224,16 +333,27 @@ class SkillWrites:
                           error_code=getattr(exc, "code", "skill_proposal"),
                           detail=str(exc)[:300], side_effect_possible=False)
             return OperationOutcome("refused", reason="agent_refused", error=exc)
+        if spec_digest:
+            ledger.append(
+                "operation_spec_proposed",
+                step=step,
+                tool=operation,
+                spec_sha256=spec_digest,
+                entity=(resolved_spec.entity if resolved_spec is not None else definition.operation.entity),
+                mode=(resolved_spec.mode if resolved_spec is not None else "direct"),
+                side_effect_possible=False,
+            )
         context = self.approvals.context(step, operation, hold_ms=self.approvals.approval_hold_ms)
         outcome = self.service.run(
             operation, inputs, step=step, context=context,
-            skill_id=supporters[0], expected=expected,
+            skill_id=supporting_skill_id, expected=expected,
             prefill_port=prefill_port,
             prefill_observation=prefill_observation,
             check_proposal=lambda proposal: self._validate_prepared_update(
                 definition, inputs, texts, proposal, existing_values=existing_values
             ),
             **({"spec_decorator": spec_decorator} if spec_decorator is not None else {}),
+            **({"operation_spec_digest": spec_digest} if spec_digest else {}),
         )
         if outcome.state == "completed":
             self._completed.add(key)

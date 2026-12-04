@@ -948,12 +948,38 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
             ctx.turn_tables = prev_tables
             try:
                 self._record_session_read_targets(state, tables)
+                read_ents: list[str] = []
+                for info in (getattr(tables, "tables", None) or {}).values():
+                    if not isinstance(info, dict):
+                        continue
+                    tpath = str(info.get("path") or "").strip().split("?", 1)[0]
+                    if tpath.startswith("/admin-api/"):
+                        tpath = tpath[len("/admin-api/"):]
+                    parts = [p for p in tpath.strip("/").split("/") if p]
+                    if len(parts) >= 2:
+                        ent = "/".join(parts[:-1])
+                        if ent not in read_ents:
+                            read_ents.append(ent)
+                if read_ents:
+                    self._prior_read_entities = tuple(dict.fromkeys([
+                        *read_ents,
+                        *(getattr(self, "_prior_read_entities", ()) or ()),
+                    ]))[:6]
             finally:
                 tables.close()
             self._active_model_state = prev_model_state
             ctx.write_intent = prev_intent
             ctx.earlier_requests = prev_earlier
             ctx.current_request = prev_request
+
+    def _offer_turn_write_context(self, s, turn) -> bool:
+        ctx = self._ctx()
+        if _read_only_status_question(ctx.current_request):
+            return False
+        intent = ctx.write_intent
+        if (isinstance(intent, WriteIntent) and intent.mode == "draft") or _draft_only_request(ctx.current_request or ""):
+            return False
+        return True
 
     def _tools(self, turn):
         ctx = self._ctx()
@@ -972,7 +998,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
                     if tool["function"]["name"] in (_STATUS_READ_TOOLS | (_TABLE_TOOLS if ctx.turn_tables else frozenset()))]
         if not isinstance(intent, WriteIntent) or intent.mode != "draft":
             return offered
-        names = {"load_skill", "read_skill_resource", "propose_operation", "request_submit"}
+        names = {"find_operations", "propose_operation", "request_submit"}
         writes = turn.get("writes")
         if writes is not None:
             avail = getattr(writes, "available_definitions", writes.definitions)
@@ -1025,9 +1051,9 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
             writes = turn.get("writes")
             avail = getattr(writes, "available_definitions", writes.definitions) if writes is not None else (lambda: ())
             operations = {definition.name for definition in avail()}
-            if name in {"load_skill", "read_skill_resource", "propose_operation"} | operations:
+            if name in {"find_operations", "propose_operation"} | operations:
                 self._emit_check_fired(s, "draft_only")
-                return LoopToolResult("用户本轮只要求预填表单；Skill 写入工具不可用。",
+                return LoopToolResult("用户本轮只要求预填表单；API 写入工具不可用。",
                                       kind="write", state="refused", error_code="draft_only")
         before = getattr(s, "obs", None)
         ordinal_binding = getattr(ctx, "ordinal_binding", None)
@@ -1615,6 +1641,23 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
         return self._check_same_module_target_ambiguity(s, operation, inputs, turn=turn)
 
 
+    def _check_dangerous_operation(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
+        res = super()._check_dangerous_operation(s, writes, operation, inputs, turn)
+        if res is not None:
+            return res
+        if writes is None or not hasattr(writes, "spec_for_operation"):
+            from ..writes.convention_catalog import build_yudao_operation_specs
+
+            reg = build_yudao_operation_specs()
+            fallback_writes = SimpleNamespace(
+                spec_for_operation=lambda op, inp=None: reg.resolve(
+                    op, entity=(str(inp.get("entity") or "") if isinstance(inp, dict) else "")
+                ),
+                resident_definitions=lambda: (),
+            )
+            return super()._check_dangerous_operation(s, fallback_writes, operation, inputs, turn)
+        return None
+
     def _propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult:
         ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
         table_ctx = getattr(ctx, "turn_tables", None) if ctx is not None else None
@@ -1628,22 +1671,9 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
             return LoopToolResult(
                 "用户本轮只要求预填表单。未提出写入提案，也未执行写入；请改用页面表单步骤，停在提交前。",
                 kind="write", state="refused", dispatch="not_dispatched", error_code="draft_only")
-        dangerous_op = (
-            operation == "promotion_seckill_activity_close"
-            or (operation == "erp_document_status" and isinstance(inputs, dict) and inputs.get("action") == "反审批")
-        )
-        if dangerous_op and (not self._earlier_words or not _confirm_words(s.message.text)):
-            action_label = ("关闭秒杀活动（不可逆）" if operation == "promotion_seckill_activity_close"
-                            else "反审批单据（回退库存或核销状态）")
-            s.ledger.append("skill_operation_refused", step=s.step + 1, tool=operation,
-                            error_code="dangerous_unconfirmed", detail=action_label, side_effect_possible=False)
-            _emit_yudao_check_fired(self, s, "dangerous_unconfirmed")
-            return LoopToolResult(
-                f"「{action_label}」属于不可逆或逆向状态变更。请先在对话里向用户说明该动作对目标记录及关联库存/活动的具体影响，"
-                "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行该不可逆操作'}, "
-                "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；用户确认后下一轮再提出写入提案。",
-                kind="write", state="needs_input", dispatch="not_dispatched", error_code="dangerous_unconfirmed",
-            )
+        danger_block = self._check_dangerous_operation(s, writes, operation, inputs, turn)
+        if danger_block is not None:
+            return danger_block
         orig_inputs = inputs
         dup_create = self._check_duplicate_verified_create(s, operation, inputs, turn=turn)
         if dup_create is not None:
@@ -1662,8 +1692,11 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
         spec_decorator = None
         binding = getattr(ctx, "ordinal_binding", None) if ctx is not None else None
         if binding is not None and getattr(binding, "status", "") == "missing_list":
-            owned = writes.owner_for_operation(operation)
-            definition = owned[1] if owned is not None else None
+            definition = (
+                writes.definition_for_operation(operation)
+                if hasattr(writes, "definition_for_operation")
+                else ((writes.owner_for_operation(operation) or (None, None))[1])
+            )
             ref_inputs = set(getattr(definition, "reference_inputs", ()) or ()) if definition is not None else set()
             is_non_create = (operation != "create_record" and not str(operation).endswith("_create"))
             if isinstance(inputs, dict) and (
@@ -1684,8 +1717,11 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
                     error_code="list_ordinal_missing",
                 )
         if binding is not None and getattr(binding, "status", "") == "bound" and binding.item is not None:
-            owned = writes.owner_for_operation(operation)
-            definition = owned[1] if owned is not None else None
+            definition = (
+                writes.definition_for_operation(operation)
+                if hasattr(writes, "definition_for_operation")
+                else ((writes.owner_for_operation(operation) or (None, None))[1])
+            )
             inputs = _override_write_inputs_for_ordinal(inputs, definition, binding, s, turn)
             spec_decorator = _ordinal_spec_decorator(binding, s, operation)
         compiled_fallback_key: tuple[str, str] | None = None
@@ -1808,7 +1844,8 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
             is_hub_route=is_yudao_hub_route,
             deferred_dom_tools=YUDAO_DEFERRED_DOM_TOOLS,
             suppress_system_operation_catalog=True,
-            resolve_unknown_skill=owner.resolve_unknown_skill,
+            operation_selector_hints=owner.operation_selector_hints,
+            write_domain_contracts=owner.write_domain_contracts,
             untraced_numbers=untraced_answer_numbers)
         super().__init__(profile=profile, **kwargs)
         ops_port = getattr(getattr(application, "ports", None), "operations", None)

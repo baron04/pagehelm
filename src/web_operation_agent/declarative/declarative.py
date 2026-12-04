@@ -240,11 +240,18 @@ class DeclarativeApplicationAdapter:
         else:
             write_names = frozenset(d.name for d in operations.tools.definitions) | frozenset(w.name for w in spec.write_specs)
             op_map = {**{name: ToolOperation(spec.entities[0].name, "read") for name in base_scopes if name not in write_names}, **{d.name: d.operation for d in operations.tools.definitions}}
+            op_reg = getattr(operations, "operation_registry", None)
+            op_provider = getattr(operations, "_operation_registry_provider", None)
+            use_op_spec = op_reg is not None or op_provider is not None
             self.business_tools = BusinessToolRuntime(
                 (), _DelegatedToolsAdapter(executor, operations.tools, write_names),
                 application_id=spec.application_id, required_scopes=base_scopes, mutation_journal=mutation_journal,
                 data_classifier=data, postcondition_verifier=postconditions, route_validator=routes,
-                skill_registry=operations.skills, require_skill_for_writes=True, operations=op_map,
+                skill_registry=(None if use_op_spec and not operations.skills.artifacts else operations.skills),
+                require_skill_for_writes=(not use_op_spec),
+                operation_registry=op_reg,
+                operation_registry_provider=op_provider,
+                operations=op_map,
             )
 
         reconcile_tools = (

@@ -13,7 +13,12 @@ from .forms import (ApplicationFormDescriptor, ApplicationFormField, Application
                     ApplicationFormTools, ApplicationFormValue, DESCRIBE_FORM_SCHEMA,
                     DESCRIBE_FORM_TOOL, FORM_TOOL_SCHEMAS, FORM_TOOLS, FormChoice,
                     NoApplicationForms, PREPARE_FORM_SCHEMA, PREPARE_FORM_TOOL)
-from .operation_selector import OperationSelection, find_operations, select_operations
+from .operation_selector import (
+    OperationSelection,
+    find_operations,
+    format_operation_selection,
+    select_operations,
+)
 from .operation_spec import OperationExclusionSpec, OperationRegistry, OperationSpec
 from .page_entries import (FIND_PAGE_ENTRIES_SCHEMA, FIND_PAGE_ENTRIES_TOOL,
                            PageEntry, PageEntryCatalog, PageEntryPort, PageEntryTools,

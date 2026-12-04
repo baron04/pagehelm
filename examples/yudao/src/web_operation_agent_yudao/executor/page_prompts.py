@@ -274,13 +274,13 @@ def structured_write_routing_rules(
     if ops_available:
         if direct_skill_operations and cap.compiled_api_writes and cap.has_compiled_create_update:
             lines.append(
-                "- 路 1（API 写入优先，严禁未请求预填时滑向网页表单）：当前编译写目录与专用 Skill 已覆盖的实体"
-                "（见末尾激活业务域契约、或用 search_api 查写入契约 / entity_rules 核对规则）"
-                "优先调用常驻编译写（create_record / update_record / toggle_record_status / assign_record_relations）"
-                "或专用操作 propose_operation(operation, inputs)（程序自动加载 Skill）；"
+                "- 路 1（API 写入优先，严禁未请求预填时滑向网页表单）：当前回合写入候选已覆盖的实体"
+                "（未命中可调用 find_operations 检索，或用 search_api / entity_rules 核对契约与规则）"
+                "优先调用专用操作 propose_operation(operation, inputs) 或常驻编译写"
+                "（create_record / update_record / toggle_record_status / assign_record_relations）；"
                 "缺失必填值或目标有同名歧义时调 finish(status='need_input') 追问，"
                 "修改备注除非明示追加否则按用户给定新文本写入，**在用户未明示草稿预填时严禁滑向网页表单预填冒充完成**；"
-                "若实体不在编译写目录中，或编译写预检返回字段未收录、校验规则/外键未绑定或结构不支持（非缺用户真实必填值、非同名歧义、非密码/支付围栏），**立即无缝回退改走下方路 3 原生表单预填（严禁因编译写契约不匹配直接拒绝或强行发起多余 need_input）**。"
+                "若实体不在已注册写入目录中，或编译写预检返回字段未收录、校验规则/外键未绑定或结构不支持（非缺用户真实必填值、非同名歧义、非密码/支付围栏），**立即无缝回退改走下方路 3 原生表单预填（严禁因编译写契约不匹配直接拒绝或强行发起多余 need_input）**。"
                 "若写入的目标金额或数量需由本轮已读原值按用户给定增减量算得，须先调 sql 算出结果留回执后再提案。"
                 "关联外键允许绑定本轮同账号已核实读取的目标实体记录（确切业务名称、父名称/第N期 或已读候选ID）；"
                 "非外键标量属性严禁跨记录借用；前置父记录（如回款计划、合同）缺失或无权时如实说明或追问，**严禁在未获请求时擅自代建前置实体（如登记回款时不得调 crm_receivable_plan_create）**；"
@@ -288,22 +288,23 @@ def structured_write_routing_rules(
             )
         elif direct_skill_operations and cap.compiled_api_writes:
             lines.append(
-                "- 路 1（专用 Skill + 轻量开关/关系直写走批准卡）：本部署仅对已安装的专用 Skill（propose_operation）"
-                "以及两态启停/上下架（toggle_record_status）、多对多关联分配（assign_record_relations）开放 API 直写；"
+                "- 路 1（专用操作 + 轻量开关/关系直写走批准卡）：本部署仅对已注册专用操作（propose_operation）"
+                "以及两态启停/上下架（toggle_record_status）、多对多关联分配（assign_record_relations）开放 API 直写"
+                "（未命中可调用 find_operations 检索）；"
                 "缺失必填值或目标有同名歧义时调 finish(status='need_input') 追问，"
-                "修改备注除非明示追加否则按用户给定新文本写入，**专用 Skill 已覆盖的操作在用户未明示草稿预填时严禁滑向网页表单**；"
+                "修改备注除非明示追加否则按用户给定新文本写入，**已注册专用操作覆盖的实体在用户未明示草稿预填时严禁滑向网页表单**；"
                 "若前置计划或父记录缺失/无权限，直接如实说明（cannot）或 need_input 追问，严禁擅自补建前置实体。"
             )
         elif direct_skill_operations:
             lines.append(
-                "- 路 1（已安装专用 Skill 操作走批准卡直写）：本部署仅对专用 Skill 操作开放 API 直写"
-                "（见末尾激活业务域契约中的 propose_operation 清单或用 search_api 查询）；"
+                "- 路 1（已注册专用操作走批准卡直写）：本部署仅对已注册专用操作开放 API 直写"
+                "（见当前回合写入候选，未命中可调用 find_operations 检索）；"
                 "凡命中专用操作的实体必须调用 propose_operation(operation, inputs)，缺失必填值或存在多候选时调 finish(status='need_input') 追问，"
-                "修改备注除非明示追加否则按用户给定新文本写入，**专用 Skill 已覆盖的实体在用户未明示草稿预填时严禁滑向网页表单**；"
+                "修改备注除非明示追加否则按用户给定新文本写入，**专用操作已覆盖的实体在用户未明示草稿预填时严禁滑向网页表单**；"
                 "若前置计划或父记录缺失/无权限，直接如实说明（cannot）或 need_input 追问，严禁擅自补建前置实体。"
             )
         else:
-            lines.append("- 路 1（Skill API 写入）：先 load_skill 再用已安装操作提案，经批准并回读。")
+            lines.append("- 路 1（API 写入）：使用已注册写入操作提出提案，经批准并回读。")
     if cap.inline_row_status_submit:
         lines.append(
             "- 路 2（单据审批与表格行内无表单按钮）：ERP 业务单据审批/反审批用 propose_operation('erp_document_status', ...)；"

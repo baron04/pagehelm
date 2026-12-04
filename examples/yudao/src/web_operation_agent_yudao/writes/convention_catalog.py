@@ -51,6 +51,36 @@ _WRITE_DIR_CACHE: OrderedDict[tuple[int, bool, bool], tuple[object, list[dict]]]
 _OP_REGISTRY_CACHE: OrderedDict[tuple[int, bool, bool], tuple[object, OperationRegistry]] = OrderedDict()
 
 
+_ENTITY_PREFIX_TO_DOMAIN: dict[str, str] = {
+    "crm": "crm",
+    "erp": "erp_wms",
+    "wms": "erp_wms",
+    "product": "mall_promotion",
+    "trade": "mall_promotion",
+    "promotion": "mall_promotion",
+    "member": "mall_promotion",
+    "statistics": "mall_promotion",
+    "fms": "fms_pay",
+    "pay": "fms_pay",
+    "hrm": "hrm",
+    "oa": "oa_bpm",
+    "bpm": "oa_bpm",
+    "pms": "oa_bpm",
+    "im": "oa_bpm",
+    "mes": "mes_iot",
+    "iot": "mes_iot",
+    "system": "system_infra",
+    "infra": "system_infra",
+    "ai": "system_infra",
+    "mp": "system_infra",
+}
+
+
+def _domain_for_entity(entity: str) -> str:
+    prefix = str(entity or "").strip().strip("/").split("/", 1)[0].casefold()
+    return _ENTITY_PREFIX_TO_DOMAIN.get(prefix, "system_infra" if prefix else "")
+
+
 def _danger_seckill_close(inputs: dict) -> str:
     return "关闭秒杀活动（不可逆）"
 
@@ -83,6 +113,9 @@ _YUDAO_VALUE_HINTS: dict[str, tuple[str, ...]] = {
     "erp_warehouse_update": ("仓储费与搬运费单位为元",),
     "erp_product_create": ("价格单位为元",),
     "erp_product_update": ("价格单位为元",),
+    "erp_purchase_order_create": ("单价与金额按元填写，税率填百分数",),
+    "erp_sale_order_create": ("单价与金额按元填写，税率填百分数",),
+    "erp_purchase_in_create": ("单价与金额按元填写，税率填百分数",),
     "product_brand_create": ("品牌图片仅填用户提供的既有地址",),
     "product_brand_update": ("品牌图片仅填用户提供的既有地址",),
 }
@@ -695,6 +728,7 @@ def build_yudao_operation_specs(
                 label=c.label,
                 kind="dedicated_create",
                 mode="propose_operation",
+                domain_id=_domain_for_entity(c.entity),
                 required=req,
                 relations=tuple(f"{r.input}->{r.entity}" for r in c.relations),
                 enum_sources=tuple(sorted((str(k), str(v)) for k, v in (c.dictionaries.items() if isinstance(c.dictionaries, dict) else c.dictionaries))),
@@ -713,6 +747,7 @@ def build_yudao_operation_specs(
                 label=c.label,
                 kind="dedicated_update",
                 mode="propose_operation",
+                domain_id=_domain_for_entity(c.entity),
                 required=("target", "changes"),
                 enum_sources=tuple(sorted((str(k), str(v)) for k, v in (c.dictionaries.items() if isinstance(c.dictionaries, dict) else c.dictionaries))),
                 preserved_fields=tuple(sorted(c.preserved)),
@@ -758,6 +793,7 @@ def build_yudao_operation_specs(
             label=label,
             kind="dedicated_special",
             mode="propose_operation",
+            domain_id=_domain_for_entity(entity),
             required=req,
             value_hints=_YUDAO_VALUE_HINTS.get(tname, ()),
             use_when=use_when,
@@ -773,6 +809,7 @@ def build_yudao_operation_specs(
         label="ERP 业务单据审批/反审批（" + "、".join(ERP_DOCUMENT_ENTITIES) + "）",
         kind="dedicated_status",
         mode="propose_operation",
+        domain_id="erp_wms",
         required=("document_type", "no", "action(审批|反审批)"),
         use_when=erp_use_when,
         not_for=erp_not_for,
@@ -791,6 +828,7 @@ def build_yudao_operation_specs(
             label=_merge_label(spec.label, op_tag, op_sum),
             kind="compiled_create",
             mode="direct",
+            domain_id=_domain_for_entity(ent),
             tag=op_tag,
             required=tuple(req),
             defaults=tuple(auto_defaults),
@@ -820,6 +858,7 @@ def build_yudao_operation_specs(
             label=_merge_label(f"{spec.label}{extra_lbl}", op_tag, op_sum),
             kind="compiled_aggregate_update",
             mode="direct",
+            domain_id=_domain_for_entity(ent),
             tag=op_tag,
             id_field=spec.id_field,
             collections=tuple(col.name for col in spec.collections),
@@ -846,6 +885,7 @@ def build_yudao_operation_specs(
             label=_merge_label(spec.label, op_tag, op_sum),
             kind="compiled_update",
             mode="direct",
+            domain_id=_domain_for_entity(ent),
             tag=op_tag,
             id_field=spec.id_field,
             field_labels=tuple(f"{f.label}({f.name})" if f.label else f.name for f in spec.fields[:20]),
@@ -865,6 +905,7 @@ def build_yudao_operation_specs(
             label=_merge_label(spec.label, op_tag, op_sum),
             kind="compiled_status",
             mode="direct",
+            domain_id=_domain_for_entity(ent),
             tag=op_tag,
             required=("target", "status"),
             atomicity=BACKEND_WRITE_ATOMICITY.get("toggle_record_status"),
@@ -877,6 +918,7 @@ def build_yudao_operation_specs(
             label=lbl,
             kind="compiled_relation",
             mode="direct",
+            domain_id=_domain_for_entity(ent),
             required=("target", "relation", "items"),
             relations=tuple(f"{r.relation_label}->{r.target_entity}" for r in rels),
             atomicity=BACKEND_WRITE_ATOMICITY.get("assign_record_relations"),
@@ -892,9 +934,10 @@ def build_yudao_operation_specs(
             reason=reason,
             kind="excluded_create",
             tag=op_tag,
+            domain_id=_domain_for_entity(ent),
         ))
     registry = OperationRegistry(tuple(specs), tuple(exclusions))
-    if isinstance(docs, dict) and docs.get("paths"):
+    if isinstance(docs, dict):
         dir_key = (id(docs), bool(source is not None), cat5_on)
         with _CACHE_LOCK:
             _OP_REGISTRY_CACHE[dir_key] = (docs, registry)

@@ -370,11 +370,18 @@ class WriteTurnTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.client = native.Client()
         self.data = native.Data(self.client)
-        tools, skills = native_tools(self.client, self.data), packaged_skills()
-        runtime = BusinessToolRuntime.from_registry(tools, application_id="yudao", skill_registry=skills,
-                                                    require_skill_for_writes=True)
+        from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
+        tools = native_tools(self.client, self.data)
+        op_registry = build_yudao_operation_specs()
+        resident_ops = frozenset({"create_record", "update_record", "toggle_record_status", "assign_record_relations"}) & {
+            d.name for d in tools.definitions
+        }
+        runtime = BusinessToolRuntime.from_registry(tools, application_id="yudao",
+                                                    require_skill_for_writes=False,
+                                                    operation_registry=op_registry)
         self.application = NS(descriptor=NS(application_id="yudao", origin="https://synthetic.test"), business_tools=runtime, ports=NS(
-            operations=RegisteredOperations(tools, skills, self.data.invalidate_reads),
+            operations=RegisteredOperations(tools, None, self.data.invalidate_reads,
+                                            operation_registry=op_registry, resident_operations=resident_ops),
             routes=NS(session_handoff_query_keys=frozenset())))
         self.person = Person()
 
@@ -399,8 +406,8 @@ class WriteTurnTests(unittest.TestCase):
         executor = ModelDrivenTurnExecutor.__new__(ModelDrivenTurnExecutor)
         executor.application, executor.skill_knowledge = self.application, knowledge
         executor.knowledge = ActorKnowledge(Client(), lambda: DOCS)
-        executor.model_steps, executor.verify, executor._carried_skills = 8, True, ()
-        executor._earlier_words = []
+        executor.model_steps, executor.verify = 8, True
+        executor._earlier_words, executor._prior_operations, executor._prior_read_entities = [], (), ()
         executor.channel = self.channel = Channel()
         executor._messages = [{"role": "system", "content": "s"},
                               {"role": "user", "content": (asked or self.ASKED) + "\n当前页面: /crm/contact"}]
@@ -444,9 +451,10 @@ class WriteTurnTests(unittest.TestCase):
                      "corrections": 0, "final": "", "skills": set()}
         return executor, state, executor._loop(state, self.ASKED, self.turn, verified=False)
 
-    LOAD = staticmethod(lambda: reply(call("load_skill", skill="crm-contact-update")))
+    LOAD = staticmethod(lambda: reply(call("find_operations", query="联系人")))
     UPDATE = staticmethod(lambda **changes: reply(call(
-        "crm_contact_update", target="林舟", changes=changes or {"mobile": "13800000002"})))
+        "propose_operation", operation="crm_contact_update",
+        inputs={"target": "林舟", "changes": changes or {"mobile": "13800000002"}})))
 
     def test_selected_prefill_uses_exact_offer_and_never_dispatches_mutation(self):
         seen = []
@@ -518,7 +526,6 @@ class WriteTurnTests(unittest.TestCase):
         executor.profile.mutation_prefill = Port()
         state = self.state()
         writes = SkillWrites(self.application, state.approvals)
-        writes.load("yudao.crm-contact-update", step=0)
         turn = {"skills": set(), "corrections": 0, "written": [], "writes": writes,
                 "final": ""}
         result = executor._propose(state, writes, "crm_contact_update",
@@ -537,28 +544,24 @@ class WriteTurnTests(unittest.TestCase):
         self.assertEqual([(method, path, body["mobile"]) for method, path, body in self.client.writes],
                          [("PUT", "crm/contact/update", "13800000002")])
         self.assertEqual(self.client.records[("crm/contact", 10)]["remark"], "保留备注")
-        # One card, with the change and what the update keeps, bound to the loaded Skill.
+        # One card, with the change and what the update keeps, bound to OperationSpec digest.
         self.assertEqual(len(self.person.shown), 1)
         shown = self.person.shown[0]
-        self.assertEqual(shown.skill_id, "yudao.crm-contact-update")
+        self.assertEqual(len(shown.operation_spec_digest), 64)
         self.assertIn(("change", "mobile", "13800000001 → 13800000002"),
                       [(d.kind, d.label, d.text) for d in shown.details])
         self.assertTrue(state.write_intent)
         self.assertEqual([(o["effect"], o["verified"]) for o in state.mutation_outcomes], [("修改CRM 联系人资料", True)])
-        # The Skill's text and then its operation's own schema reached the model.
-        loaded = next(m["content"] for m in executor._messages if m["role"] == "tool" and "已加载 Skill" in m["content"])
-        self.assertIn("修改联系人", loaded)
-        self.assertIn("references/disambiguation.md", loaded)
-        self.assertIn("crm_contact_update", loaded)
+        found_ops = next(m["content"] for m in executor._messages if m["role"] == "tool" and "crm_contact_update" in m["content"])
+        self.assertIn("propose_operation", found_ops)
         result = next(m["content"] for m in executor._messages if m["role"] == "tool" and m["content"].startswith("已执行并核对"))
         self.assertIn("13800000001 → 13800000002", result)
         # The application read the change back; nothing was typed on the page to read twice.
         self.assertEqual(self.checked, [])
         self.assertEqual(len(self.turn["written"]), 1)
         events = [event["event"] for event in state.ledger.events]
-        self.assertEqual([e for e in events if e.startswith(("business_", "skill_"))], [
-            "business_skill_loaded", *["business_skill_resource_loaded"] * 4,
-            "skill_effect_bound", "business_mutation_proposed",
+        self.assertEqual([e for e in events if e.startswith(("business_", "skill_", "operation_"))], [
+            "operation_spec_proposed", "skill_effect_bound", "business_mutation_proposed",
             "business_mutation_execution_started", "business_mutation_result"])
 
     def test_draft_only_request_never_reaches_approval_or_dispatch(self):
@@ -581,7 +584,6 @@ class WriteTurnTests(unittest.TestCase):
                 state = self.state()
                 state.message.text = request
                 writes = SkillWrites(self.application, state.approvals)
-                writes.load("yudao.crm-contact-creation", step=0)
                 turn = {"skills": set(), "corrections": 0, "written": []}
                 result = SlimTurnExecutor._propose(executor, state, writes, "crm_contact_create",
                                                    {"customer": "合成星河", "name": "顾溪"}, turn)
@@ -594,7 +596,6 @@ class WriteTurnTests(unittest.TestCase):
         state = self.state()
         state.message.text = request
         writes = SkillWrites(self.application, state.approvals)
-        writes.load("yudao.erp-customer-maintenance", step=0)
         turn = {"skills": set(), "corrections": 0, "written": []}
         result = SlimTurnExecutor._propose(executor, state, writes, "erp_customer_update",
                                            {"target": "恒达印务", "changes": {"email": "sales@hengda.example.test"}}, turn)
@@ -650,7 +651,7 @@ class WriteTurnTests(unittest.TestCase):
 
     def test_a_write_is_told_as_being_prepared_and_never_with_its_values(self):
         self.loop(self.LOAD(), self.UPDATE(), reply(call("finish", status="done", answer="已改")))
-        self.assertEqual(self.channel.steps(), ["正在选择操作方式", "正在准备这次更改"])
+        self.assertEqual(self.channel.steps(), ["正在查找可用的写入操作", "正在准备这次更改"])
         told = json.dumps([payload for _kind, payload, _turn in self.channel.published], ensure_ascii=False)
         self.assertNotIn("13800000002", told)
         self.assertIn('"tool": "crm_contact_update"', told)
@@ -678,20 +679,20 @@ class WriteTurnTests(unittest.TestCase):
             self.LOAD(), reply(call("finish", status="need_input", answer="要改成什么？")))
         first, second = (state.chat.offered[0], state.chat.offered[1])
         names = [tool["function"]["name"] for tool in first]
+        resident_names = [d.name for d in self.turn["writes"].resident_definitions()]
         self.assertEqual(names, [t["function"]["name"] for t in TOOLS[:-1]]
-                         + ["load_skill", "read_skill_resource", "finish"])
-        added = [tool for tool in second if tool["function"]["name"] not in names]
-        self.assertEqual([tool["function"]["name"] for tool in added], ["crm_contact_update"])
-        self.assertTrue(added[0]["function"]["description"].startswith("【写入提案】"))
-        self.assertEqual(added[0]["function"]["parameters"],
-                         self.application.ports.operations.tools.get("crm_contact_update").schema["function"]["parameters"])
+                         + ["propose_operation", "find_operations", *resident_names, "finish"])
+        self.assertEqual([tool["function"]["name"] for tool in second], names)
+        self.assertNotIn("load_skill", names)
+        self.assertNotIn("crm_contact_update", names)
         self.assertEqual(self.person.shown, [])
 
     def test_an_operation_named_before_its_skill_is_loaded_is_not_prepared(self):
         _executor, state, _text = self.loop(
-            self.UPDATE(), reply(call("finish", status="cannot", answer="没有办成")))
+            reply(call("propose_operation", operation="unknown_unregistered_op", inputs={})),
+            reply(call("finish", status="cannot", answer="没有办成")))
         told = next(m["content"] for m in _executor._messages if m["role"] == "tool")
-        self.assertIn('load_skill("crm-contact-update")', told)
+        self.assertIn("unknown_unregistered_op", told)
         self.assertEqual((self.person.shown, self.client.writes), ([], []))
 
     def test_a_declined_card_ends_the_turn_without_a_write(self):
@@ -739,7 +740,7 @@ class WriteTurnTests(unittest.TestCase):
                        call("crm_follow_up_create", entity="crm/customer", target="合成星河", type="电话",
                             content="已电话回访", nextTime="2026-10-20 10:00:00"))
         asked = "给客户合成星河写一条电话跟进：已电话回访，下次联系 10 月 20 日 10 点"
-        executor, state, text = self.loop(reply(call("load_skill", skill="crm-follow-up")), follow, asked=asked)
+        executor, state, text = self.loop(reply(call("find_operations", query="跟进记录")), follow, asked=asked)
         self.assertEqual(state.terminal_reason, "indeterminate_write")
         self.assertIn("不会重发", text)
         self.assertEqual(len(self.client.writes), 1)
@@ -748,28 +749,23 @@ class WriteTurnTests(unittest.TestCase):
     def test_without_skill_knowledge_the_same_operation_is_offered_and_no_skill_text_is_told(self):
         executor, state, text = self.loop(
             self.LOAD(), self.UPDATE(), reply(call("finish", status="done", answer="已修改")), knowledge=False)
-        loaded = next(m["content"] for m in executor._messages if m["role"] == "tool" and "已加载 Skill" in m["content"])
-        self.assertNotIn("修改联系人", loaded)
-        self.assertNotIn("references/", loaded)
-        self.assertIn("crm_contact_update", loaded)
+        found_ops = next(m["content"] for m in executor._messages if m["role"] == "tool" and "crm_contact_update" in m["content"])
+        self.assertNotIn("references/", found_ops)
+        self.assertIn("crm_contact_update", found_ops)
         self.assertEqual(len(self.client.writes), 1)
         self.assertNotIn("business_skill_resource_loaded", [event["event"] for event in state.ledger.events])
-        catalog = self.turn["writes"].catalog()
-        told = system_text(user="u", date="2026-10-13", tz="Asia/Shanghai", catalog=catalog, knowledge=False)
-        self.assertIn("- crm-contact-update：crm_contact_update 修改CRM 联系人资料", told)
-        self.assertNotIn("与修改 ERP 客户资料区分", told)
+        self.assertIn("operation_spec_proposed", [event["event"] for event in state.ledger.events])
 
     def test_writes_are_told_only_to_an_actor_who_is_offered_an_operation(self):
         plain = system_text(user="u", date="2026-10-13", tz="Asia/Shanghai")
         self.assertEqual(plain, SYSTEM.format(user="u",
             date="2026-10-13 周二；ISO周[2026-10-12,2026-10-19)；第4季度(Q4)", tz="Asia/Shanghai"))
-        catalog = SkillWrites(self.application, self.state().approvals).catalog()
-        self.assertEqual(len(catalog), 25)
-        told = system_text(user="u", date="2026-10-13", tz="Asia/Shanghai", catalog=catalog)
-        self.assertIn("你能做四类事", told)
-        self.assertIn("- crm-contact-update：", told)
-        self.assertLess(told.index("已安装的 Skill"), told.index("通用规则："))
-        self.assertEqual(SkillWrites(self.application, self.state(enabled=False).approvals).catalog(), ())
+        rw_writes = SkillWrites(self.application, self.state().approvals)
+        self.assertGreaterEqual(len(rw_writes.available_definitions()), 56)
+        self.assertIsNotNone(rw_writes.operation_registry())
+        ro_writes = SkillWrites(self.application, self.state(enabled=False).approvals)
+        self.assertEqual(ro_writes.available_definitions(), ())
+        self.assertIsNone(ro_writes.operation_registry())
 
     def run_turn(self, executor, state):
         with patch("web_operation_agent.execution.model_loop.MeasuredChat", lambda *a, **k: state.chat), \
@@ -856,35 +852,29 @@ class WriteTurnTests(unittest.TestCase):
 
     def test_the_next_turn_starts_with_the_skills_the_last_one_used_and_their_text(self):
         executor = self.whole()
-        first, text = self.take_turn(executor, "把联系人林舟的手机改成13800000002", self.LOAD(),
+        first, text = self.take_turn(executor, "把联系人林舟的手机改成13800000002",
+                                reply(call("propose_operation", operation="crm_contact_update",
+                                           inputs={"target": "林", "changes": {"mobile": "13800000002"}})),
                                 reply(call("finish", status="need_input", answer="确认要改成 13800000002 吗？")))
         self.assertEqual(text, "确认要改成 13800000002 吗？")
-        self.assertIn("已安装的 Skill", executor._messages[0]["content"])
-        self.assertNotIn("crm_contact_update", self.offered(first))
-        self.assertEqual(executor._carried_skills, ("yudao.crm-contact-update",))
-        # The answer to the question proposes at once: the Skill is loaded and told again,
+        self.assertIn("propose_operation", self.offered(first))
+        self.assertIn("find_operations", self.offered(first))
+        self.assertNotIn("load_skill", self.offered(first))
+        self.assertEqual(executor._prior_operations, ("crm_contact_update",))
+        # The next turn carries prior_operations into operation selection WITHOUT SKILL.md body injection,
         # and the value comes from what the person said a turn ago.
         second, text = self.take_turn(executor, "确认", self.UPDATE(),
                                  reply(call("finish", status="done", answer="已改为 13800000002")))
         self.assertEqual(text, "已改为 13800000002")
-        self.assertIn("crm_contact_update", self.offered(second))
         opening = second.chat.seen[0][-1]["content"]
-        self.assertTrue(opening.startswith("确认\n上一轮用到的 Skill"))
-        self.assertIn("修改联系人", opening)
-        self.assertLess(opening.index("已加载 Skill：crm-contact-update"), opening.index("当前页面:"))
+        self.assertNotIn("上一轮用到的 Skill", opening)
+        self.assertIn("crm_contact_update", opening)
         self.assertEqual(len(self.client.writes), 1)
-        self.assertIn("business_skill_loaded", [event["event"] for event in second.ledger.events])
-        # A turn that does not use them still has them; the turn after it does not.
-        for expected in (True, False):
-            later, _text = self.take_turn(executor, "谢谢", reply(call("finish", status="done", answer="好")))
-            self.assertEqual("crm_contact_update" in self.offered(later), expected)
-            self.assertEqual("上一轮用到的 Skill" in later.chat.seen[0][-1]["content"], expected)
-        self.assertEqual(executor._carried_skills, ())
-        # A new conversation starts without any.
-        executor._carried_skills = ("yudao.crm-contact-update",)
+        self.assertIn("operation_spec_proposed", [event["event"] for event in second.ledger.events])
+        # A new conversation starts without prior operations.
         executor.conversation_state.clear()
         fresh, _text = self.take_turn(executor, "你好", reply(call("finish", status="done", answer="好")))
-        self.assertNotIn("crm_contact_update", self.offered(fresh))
+        self.assertEqual(executor._prior_operations, ())
         self.assertEqual([m["role"] for m in fresh.chat.seen[0]], ["system", "user"])
 
     def test_a_value_from_an_earlier_turn_s_answer_is_not_the_person_s(self):

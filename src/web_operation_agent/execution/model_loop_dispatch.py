@@ -60,14 +60,6 @@ def _normalize_compiled_inputs(op_name: str, raw: object) -> object:
     return raw
 
 
-WRITE_TOOLS = [{"type": "function", "function": {"name": name, "description": description,
-    "parameters": {"type": "object", "properties": properties, "required": list(properties),
-                   "additionalProperties": False}}} for name, description, properties in (
-    ("load_skill", "加载当前 actor 可用的已安装 Skill 及其操作。", {"skill": {"type": "string", "maxLength": 200}}),
-    ("read_skill_resource", "读取已加载 Skill 的有界参考资料。", {"skill": {"type": "string", "maxLength": 200},
-                                                           "path": {"type": "string", "maxLength": 300}}))]
-
-
 def _safe_identity_error_reason(exc: BaseException) -> str:
     """Map typed identity/permission exceptions to bounded static telemetry codes."""
     msg = str(exc)
@@ -99,35 +91,21 @@ class ModelLoopDispatchMixin:
             return self._request_submit(s, args, turn)
         writes = turn.get("writes")
         if writes is not None:
-            if name == "load_skill":
-                skill_arg = str(args.get("skill") or "")
-                self._note(s, stage="tool", tool="load_skill", arguments={"skill": skill_arg})
-                precheck = self._precheck_load_skill(s, writes, skill_arg, turn)
-                if precheck is not None:
-                    return precheck
-                text = self._load_skill(s, writes, skill_arg, turn)
-                loaded = self._skill_id(writes, skill_arg) in turn["skills"]
-                if not loaded:
-                    resolver = getattr(getattr(self, "profile", None), "resolve_unknown_skill", None)
-                    if callable(resolver):
-                        resolved = resolver(skill_arg, s, turn)
-                        if resolved:
-                            return LoopToolResult(resolved, kind="metadata", state="completed")
-                return LoopToolResult(text, kind="metadata", state="completed" if loaded else "unavailable")
-            if name == "read_skill_resource":
-                self._note(s, stage="tool", tool="load_skill", arguments={"skill": args["skill"]})
-                return LoopToolResult(self._skill_resource(s, writes, args), kind="read")
-            if name == "propose_operation" and self.direct_skill_operations:
+            if name == "find_operations":
+                query_arg = str(args.get("query") or "")
+                self._note(s, stage="tool", tool="find_operations", arguments={"query": query_arg})
+                return self._find_operations(s, writes, query_arg, turn)
+            if name == "propose_operation":
                 op_name = str(args.get("operation") or "").strip()
                 raw_inputs = args.get("inputs")
                 op_inputs = _normalize_compiled_inputs(op_name, raw_inputs)
                 self._note(s, stage="tool", tool=op_name, mutation=True)
                 return self._propose(s, writes, op_name, op_inputs, turn)
-            if any(d.name == name for d in writes.definitions()):
+            if writes.definition_for_operation(name) is not None:
                 op_inputs = _normalize_compiled_inputs(name, args)
                 self._note(s, stage="tool", tool=name, mutation=True)
                 return self._propose(s, writes, name, op_inputs, turn)
-        procedure = next((p for p in self.profile.procedures if p.schema["function"]["name"] == name), None)
+        procedure = next((p for p in getattr(self.profile, "procedures", ()) if p.schema["function"]["name"] == name), None)
         if procedure is None:
             return LoopToolResult("当前应用没有提供这个工具。", state="unavailable", error_code="tool_unavailable")
         context = self._procedure_context(s, name, page_actions=procedure.kind == "page",
@@ -376,15 +354,15 @@ class ModelLoopDispatchMixin:
                 error_code="hub_route_deferred",
             )
         writes = turn.get("writes")
-        if name == "propose_operation" and self.direct_skill_operations and writes is not None:
+        if name == "propose_operation" and writes is not None:
             op_name = args.get("operation")
             op_inputs = args.get("inputs")
             if not isinstance(op_name, str) or not op_name.strip() or not isinstance(op_inputs, dict) or set(args) - {"operation", "inputs"}:
                 return LoopToolResult("工具参数有误：propose_operation 需要字符串 operation 与对象 inputs。",
                                       kind="write", state="refused", error_code="invalid_arguments")
             op_name = op_name.strip()
-            owned = writes.owner_for_operation(op_name)
-            if owned is None:
+            definition = writes.definition_for_operation(op_name)
+            if definition is None:
                 cap = resolve_write_route_capability(self.goal_port)
                 entity, compiled_tools = resolve_compiled_write_fallback(
                     op_name,
@@ -399,10 +377,11 @@ class ModelLoopDispatchMixin:
                         compiled_tools=compiled_tools,
                     ),
                     kind="write", state="unavailable", error_code="tool_unavailable")
-            skill, definition = owned
-            if skill.skill_id not in writes.loaded_ids:
-                writes.load(skill.skill_id, step=s.step)
-                turn["skills"].add(skill.skill_id)
+            if getattr(writes.runtime, "require_skill_for_writes", False):
+                owned = writes.owner_for_operation(op_name)
+                if owned is not None and owned[0].skill_id not in writes.loaded_ids:
+                    writes.load(owned[0].skill_id, step=s.step)
+                    turn["skills"].add(owned[0].skill_id)
             op_inputs = _normalize_compiled_inputs(op_name, op_inputs)
             precheck = self._precheck_propose(s, writes, op_name, op_inputs, turn)
             if precheck is not None:
@@ -418,26 +397,25 @@ class ModelLoopDispatchMixin:
         else:
             schema = next((item["function"]["parameters"] for item in self._tools(turn)
                            if item["function"]["name"] == name), None)
-            if schema is None and writes is not None and self.direct_skill_operations:
-                schema = next((item["function"]["parameters"] for item in WRITE_TOOLS
-                               if item["function"]["name"] == name), None)
             if schema is None:
-                owned = writes.owner_for_operation(name) if writes is not None else None
-                if owned is not None and self.direct_skill_operations:
-                    skill, definition = owned
-                    if skill.skill_id not in writes.loaded_ids:
-                        writes.load(skill.skill_id, step=s.step)
-                        turn["skills"].add(skill.skill_id)
+                definition = writes.definition_for_operation(name) if writes is not None else None
+                if definition is not None:
+                    if getattr(writes.runtime, "require_skill_for_writes", False):
+                        owned = writes.owner_for_operation(name)
+                        if owned is not None and owned[0].skill_id not in writes.loaded_ids:
+                            writes.load(owned[0].skill_id, step=s.step)
+                            turn["skills"].add(owned[0].skill_id)
                     schema = definition.schema["function"]["parameters"]
-                elif owned is not None:
-                    owner = owned[0].name
-                    return LoopToolResult(f'这个操作所属的 Skill 本轮还没有加载：先 load_skill("{owner}")，再调用它。',
-                                          kind="write", state="refused", error_code="skill_not_loaded")
                 else:
                     return LoopToolResult("当前应用没有提供这个工具。", state="unavailable",
                                           error_code="tool_unavailable")
             args = _normalize_compiled_inputs(name, args)
-            if writes is not None and writes.owner_for_operation(name) is not None:
+            if writes is not None and writes.definition_for_operation(name) is not None:
+                if getattr(writes.runtime, "require_skill_for_writes", False):
+                    owned = writes.owner_for_operation(name)
+                    if owned is not None and owned[0].skill_id not in writes.loaded_ids:
+                        writes.load(owned[0].skill_id, step=s.step)
+                        turn["skills"].add(owned[0].skill_id)
                 precheck = self._precheck_propose(s, writes, name, args, turn)
                 if precheck is not None:
                     return precheck
@@ -797,6 +775,18 @@ class ModelLoopDispatchMixin:
                              + (f" 页面随后: {self._query_line(s)}" if changed and name != "observe" else ""))
         changed_page = changed_page or (changed and name != "observe")
         unwritten = unwritten or (result.kind == "write" and result.state != "completed")
+        if result.discovered_entities:
+            disc = turn.setdefault("discovered_entities", [])
+            new_ents: list[str] = []
+            for ent in result.discovered_entities:
+                clean_ent = str(ent or "").strip().strip("/")
+                if clean_ent and clean_ent not in disc:
+                    disc.append(clean_ent)
+                    new_ents.append(clean_ent)
+            if new_ents:
+                disc_note = self._discovered_entity_write_note(s, turn.get("writes"), tuple(new_ents), turn)
+                if disc_note:
+                    text = text + disc_note
         text = self._tool_feedback(s, turn, name, result, text)
         answer = str(args.get("answer") or "").strip() if (name in ("goto", "highlight", "click")
                     or result.completion_command) else ""
