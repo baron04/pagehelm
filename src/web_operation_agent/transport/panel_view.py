@@ -772,5 +772,16 @@ def append_timeline_entry(entries: list[dict], entry: dict, observed_turn: set[s
             and previous["turn_id"] == entry["turn_id"]
             and entry["kind"] in {"progress", "action"}):
         entries[-1] = entry
-    else:
-        entries.append(entry)
+        return
+    if entry["kind"] == "action" and entry["text"] == "等待页面状态更新":
+        # `wait_for` publishes a transient settle progress line before each poll;
+        # ignore those transient lines so repeated waits still collapse to one bullet.
+        for earlier in reversed(entries):
+            if earlier["turn_id"] != entry["turn_id"]:
+                break
+            if earlier.get("transient"):
+                continue
+            if earlier["kind"] == "action" and earlier["text"] == entry["text"]:
+                return
+            break
+    entries.append(entry)

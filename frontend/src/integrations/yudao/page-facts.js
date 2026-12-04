@@ -63,6 +63,24 @@ const genericDetailRoute = route => /^\/([a-z0-9-]+(?:\/[a-z0-9-]+)*)\/detail\/(
 const SIMPLE_LOOKUP_PATH = /(?:\/|-)(?:simple-list|list-all-simple|simple)$/i
 const PERMISSION_TOAST_TEXT = /^(?:没有该操作权限|无权限|权限不足|请求出错[，,]?\s*请稍候重试\s*403)[!！。.\s]*$/
 const FORM_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,119}$/
+const OBS_UNSET = Symbol('obs_unset')
+let activeObsCache = null
+
+/** Run a synchronous read-only observation pass with per-pass VNode/route memoization. */
+export function withObservationCache(fn) {
+  if (activeObsCache) return fn()
+  activeObsCache = {
+    pageComponent: OBS_UNSET,
+    owned: new WeakMap(),
+    menu: new WeakMap(),
+    facts: new WeakMap(),
+  }
+  try {
+    return fn()
+  } finally {
+    activeObsCache = null
+  }
+}
 
 function carriedLayerBlocks(doc) {
   const layers = carriedLayers.get(doc)
@@ -282,13 +300,30 @@ export function createPageFacts({view = window, doc = document} = {}) {
     }
     return generation
   }
+  const factsCacheKey = {}
+  function obsSlot(gen) {
+    if (!activeObsCache) return null
+    let slot = activeObsCache.facts.get(factsCacheKey)
+    if (!slot || slot.gen !== gen) {
+      slot = {gen, blocker: OBS_UNSET, route: OBS_UNSET, pageList: OBS_UNSET}
+      activeObsCache.facts.set(factsCacheKey, slot)
+    }
+    return slot
+  }
   function pageList() {
+    const slot = obsSlot(generation)
+    if (slot && slot.pageList !== OBS_UNSET) return slot.pageList
     const tables = collectVisibleElTableData(doc, pageComponentForRoot)
-    if (!tables.length || tables.length > 8) return undefined
+    if (!tables.length || tables.length > 8) {
+      if (slot) slot.pageList = undefined
+      return undefined
+    }
     const totals = readElPaginationTotals(doc)
     // Two endpoints both rendered are ambiguous: report neither.
     const matching = Array.from(lists.values()).filter(list => list.rows && tables.some(data => rendersList(list, data, totals)))
-    return matching.length === 1 ? matching[0] : undefined
+    const found = matching.length === 1 ? matching[0] : undefined
+    if (slot) slot.pageList = found
+    return found
   }
   function begin(input, method = 'GET', readQuery) {
     if (disposed || String(method).toUpperCase() !== 'GET') return null
@@ -417,33 +452,39 @@ export function createPageFacts({view = window, doc = document} = {}) {
     return errors.some(el => !PERMISSION_TOAST_TEXT.test((el.textContent || '').trim()))
   }
   function readPageBlocker() {
-    current()
+    const gen = current()
     if (disposed) return true
-    if (carriedLayerBlocks(doc)) return true
+    const slot = obsSlot(gen)
+    if (slot && slot.blocker !== OBS_UNSET) return slot.blocker
+    const store = value => {
+      if (slot) slot.blocker = value
+      return value
+    }
+    if (carriedLayerBlocks(doc)) return store(true)
     const selected = Array.from(doc.querySelectorAll('[role="tab"][aria-selected="true"]'))
       .filter(e => isElVisible(e) && !e.closest('[role="dialog"],dialog'))
     const panel = selected[0]?.getAttribute('aria-controls') || ''
     const relevant = Array.from(reads.values()).filter(s => s.panel === '*' || !s.panel || s.panel === panel)
     const canExemptAux = primaryReady()
     const hasPending = relevant.some(s => s.pending)
-    if (relevant.some(s => s.conflicts || (s.failed && !(s.auxForbidden && (canExemptAux || hasPending))))) return true
+    if (relevant.some(s => s.conflicts || (s.failed && !(s.auxForbidden && (canExemptAux || hasPending))))) return store(true)
     const hasAuxFailure = ((canExemptAux || hasPending) && relevant.some(s => s.failed && s.auxForbidden))
       || (lastAuxForbiddenAt > 0 && Date.now() - lastAuxForbiddenAt < 4000)
-    if (hasBlockingElError(hasAuxFailure)) return true
-    if (hasPending) return 'pending'
-    if (!canExemptAux && relevant.some(s => s.failed && s.auxForbidden)) return true
+    if (hasBlockingElError(hasAuxFailure)) return store(true)
+    if (hasPending) return store('pending')
+    if (!canExemptAux && relevant.some(s => s.failed && s.auxForbidden)) return store(true)
     const loading = hasVisibleElLoading(doc)
-    if (!recordDetailRoute(route)) return loading ? 'pending' : false
+    if (!recordDetailRoute(route)) return store(loading ? 'pending' : false)
     const titles = Array.from(doc.querySelectorAll('.text-xl.font-bold')).filter(isElVisible)
     if (titles.length > 1 || record && titles.length === 1 && titles[0].textContent?.trim()
-        && titles[0].textContent.trim() !== record.name) return true
-    if (selected.length > 1) return true
+        && titles[0].textContent.trim() !== record.name) return store(true)
+    if (selected.length > 1) return store(true)
     // A route can render before its first GET or loading mask exists. Unknown
     // identity remains pending (bounded by the executor), never ready. Explicit
     // failed/conflicting reads and visible errors above still fail immediately.
-    if (loading || !record) return 'pending'
-    if (selected.length !== 1 || titles.length !== 1 || titles[0].textContent?.trim() !== record.name) return true
-    return false
+    if (loading || !record) return store('pending')
+    if (selected.length !== 1 || titles.length !== 1 || titles[0].textContent?.trim() !== record.name) return store(true)
+    return store(false)
   }
   function readPageRecordRoute() {
     current()
@@ -481,7 +522,13 @@ export function createPageFacts({view = window, doc = document} = {}) {
   }
   function readPageRoute() {
     if (disposed) return undefined
-    current()
+    const gen = current()
+    const slot = obsSlot(gen)
+    if (slot && slot.route !== OBS_UNSET) return slot.route
+    const store = value => {
+      if (slot) slot.route = value
+      return value
+    }
     try {
       const app = doc.querySelector('#app')?.__vue_app__
       const active = app?.config?.globalProperties?.$router?.currentRoute?.value
@@ -489,12 +536,12 @@ export function createPageFacts({view = window, doc = document} = {}) {
       // Simple parameter routes may identify the active record. A wildcard,
       // redirect or unsupported route expression cannot prove a destination.
       // The live proxy and its fullPath key below bind the concrete instance.
-      if (!matched || active.path !== route || matched.redirect || typeof matched.path !== 'string') return undefined
+      if (!matched || active.path !== route || matched.redirect || typeof matched.path !== 'string') return store(undefined)
       const segments = matched.path.split('/')
-      if (segments.some(segment => /[:()*?]/.test(segment) && !/^:[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) return undefined
+      if (segments.some(segment => /[:()*?]/.test(segment) && !/^:[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) return store(undefined)
       const pattern = segments.map(segment => segment.startsWith(':') ? '[^/]+'
         : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('/')
-      if (!new RegExp('^' + pattern + '$').test(route)) return undefined
+      if (!new RegExp('^' + pattern + '$').test(route)) return store(undefined)
       const instance = matchedPageInstance(app, active, matched)
       const component = matched.components?.default
       const name = item => item?.type?.name || item?.type?.__name || ''
@@ -504,14 +551,14 @@ export function createPageFacts({view = window, doc = document} = {}) {
           || instance.appContext?.app !== app || errorComponent(instance)
           // The reviewed AppView keys its destination by fullPath unless a
           // custom viewKey overrides it. An unrelated key cannot prove arrival.
-          || instance.vnode.key !== active.fullPath) return undefined
+          || instance.vnode.key !== active.fullPath) return store(undefined)
       let routerView, appView, ancestor = instance.parent
       for (let depth = 0; ancestor && depth < 24; depth++, ancestor = ancestor.parent) {
-        if (!isLiveComponent(ancestor) || errorComponent(ancestor)) return undefined
+        if (!isLiveComponent(ancestor) || errorComponent(ancestor)) return store(undefined)
         if (!routerView && name(ancestor) === 'RouterView') routerView = ancestor
         if (routerView && name(ancestor) === 'AppView') { appView = ancestor; break }
       }
-      if (!routerView || !appView) return undefined
+      if (!routerView || !appView) return store(undefined)
       // Search only the active VNode branch, never KeepAlive's cached instances.
       // Unknown/oversized trees fail closed, without retaining component state.
       const stack = [routerView.subTree], seen = new Set()
@@ -521,18 +568,18 @@ export function createPageFacts({view = window, doc = document} = {}) {
         if (!node || seen.has(node)) continue
         seen.add(node)
         if (node.component === instance) { found = true; break }
-        if (node.suspense?.pendingBranch) return undefined
+        if (node.suspense?.pendingBranch) return store(undefined)
         if (node.component) stack.push(node.component.subTree)
         if (Array.isArray(node.children)) {
-          if (node.children.length + stack.length > 64) return undefined
+          if (node.children.length + stack.length > 64) return store(undefined)
           stack.push(...node.children)
         }
       }
-      if (!found) return undefined
+      if (!found) return store(undefined)
       const roots = appView.subTree?.type === 'section' ? [appView.subTree]
         : Array.isArray(appView.subTree?.children) ? appView.subTree.children : []
       const sections = roots.filter(node => node?.type === 'section' && node.el?.isConnected && isElVisible(node.el))
-      if (sections.length !== 1) return undefined
+      if (sections.length !== 1) return store(undefined)
       const main = sections[0].el
       const render = [instance.subTree], rendered = new Set()
       // A list showing fifty or a hundred rows renders tens of thousands of nodes; at
@@ -547,20 +594,20 @@ export function createPageFacts({view = window, doc = document} = {}) {
         if (!node || rendered.has(node)) continue
         rendered.add(node)
         if (node.suspense?.pendingBranch || node.component &&
-            (!isLiveComponent(node.component) || errorComponent(node.component))) return undefined
+            (!isLiveComponent(node.component) || errorComponent(node.component))) return store(undefined)
         if (node.el?.nodeType === 1 && node.el.isConnected && main.contains(node.el) && isElVisible(node.el)) content = true
         if (node.component) {
           const compName = node.component.type?.name || node.component.type?.__name
           if (compName !== 'ElOption' && compName !== 'ElOptionGroup') render.push(node.component.subTree)
         }
         if (Array.isArray(node.children)) {
-          if (node.children.length + render.length > renderLimit) return undefined
+          if (node.children.length + render.length > renderLimit) return store(undefined)
           render.push(...node.children)
         }
       }
-      if (render.length || !content || hasVisibleElLoading(doc) || readPageBlocker()) return undefined
-      return route
-    } catch { return undefined }
+      if (render.length || !content || hasVisibleElLoading(doc) || readPageBlocker()) return store(undefined)
+      return store(route)
+    } catch { return store(undefined) }
   }
   function readPageFacets() {
     if (disposed || readPageBlocker() || !(appliedLedger || pageList()?.query)) return []
@@ -794,7 +841,17 @@ export function readElementNavigation(element) {
   const root = element.closest('li.el-menu-item,li.el-sub-menu')
   if (!root || root.classList.contains('is-disabled')) return undefined
   const app = document.getElementById('app')?.__vue_app__
-  const instance = findElMenuInstance(root, app?._container?._vnode)
+  let instance
+  if (activeObsCache) {
+    if (activeObsCache.menu.has(root)) {
+      instance = activeObsCache.menu.get(root)
+    } else {
+      instance = findElMenuInstance(root, app?._container?._vnode)
+      activeObsCache.menu.set(root, instance)
+    }
+  } else {
+    instance = findElMenuInstance(root, app?._container?._vnode)
+  }
   if (!instance) return undefined
   const kind = instance.type.name === 'ElSubMenu' ? 'branch' : 'page'
   const title = kind === 'branch' ? root.querySelector(':scope > .el-sub-menu__title') : root
@@ -819,20 +876,42 @@ export function readElementNavigation(element) {
 
 /** Current page component, excluding cached/deactivated route instances. */
 function currentPageComponent() {
+  if (activeObsCache && activeObsCache.pageComponent !== OBS_UNSET) {
+    return activeObsCache.pageComponent
+  }
   const app = document.getElementById('app')?.__vue_app__
   const active = app?.config?.globalProperties?.$router?.currentRoute?.value
   const matched = active?.matched?.at(-1), instance = matchedPageInstance(app, active, matched)
-  if (!matched || matched.redirect || active.path !== location.pathname ||
+  const resolved = (!matched || matched.redirect || active.path !== location.pathname ||
       !isLiveComponent(instance) ||
       instance.appContext?.app !== app || instance.type !== matched.components?.default ||
-      instance.vnode?.component !== instance || instance.vnode?.key !== active.fullPath) return undefined
-  return instance
+      instance.vnode?.component !== instance || instance.vnode?.key !== active.fullPath)
+    ? undefined
+    : instance
+  if (activeObsCache) activeObsCache.pageComponent = resolved
+  return resolved
 }
 
 /** Bind a real Element Plus component root to the active page's mounted VNode tree. */
 export function pageComponentForRoot(root, name, allowDialog = false) {
+  let perRoot, cacheKey
+  if (activeObsCache && root && typeof root === 'object') {
+    perRoot = activeObsCache.owned.get(root)
+    cacheKey = `${name}:${allowDialog ? 1 : 0}`
+    if (perRoot?.has(cacheKey)) return perRoot.get(cacheKey)
+  }
+  const store = value => {
+    if (activeObsCache && root && typeof root === 'object') {
+      if (!perRoot) {
+        perRoot = new Map()
+        activeObsCache.owned.set(root, perRoot)
+      }
+      perRoot.set(cacheKey, value)
+    }
+    return value
+  }
   const owner = currentPageComponent()
-  if (!owner) return undefined
+  if (!owner) return store(undefined)
   let ancestor = owner.parent, appView
   for (let depth = 0; ancestor && depth < 24; depth++, ancestor = ancestor.parent) {
     if ((ancestor.type?.name || ancestor.type?.__name) === 'AppView') { appView = ancestor; break }
@@ -841,8 +920,8 @@ export function pageComponentForRoot(root, name, allowDialog = false) {
     : Array.isArray(appView?.subTree?.children) ? appView.subTree.children : []
   const sections = roots.filter(node => node?.type === 'section' && node.el?.isConnected)
   if (sections.length !== 1 || !sections[0].el.contains(root)
-      && !(allowDialog && root.closest('[role="dialog"],dialog,.el-popover'))) return undefined
-  return findOwnedElComponent({owner, root, componentName: name, allowDialog})
+      && !(allowDialog && root.closest('[role="dialog"],dialog,.el-popover'))) return store(undefined)
+  return store(findOwnedElComponent({owner, root, componentName: name, allowDialog}))
 }
 
 /** Find the deepest live mounted Vue component whose subtree contains `element` and matches `predicate`. */
@@ -950,8 +1029,13 @@ function isPickerDialog(dialog) {
 }
 
 /** Local binding facts only; application effect review still owns action authority. */
-export function readElementPageControl(element) {
+export function readElementPageControl(element, options) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return undefined
+  if (options?.onlyKind === 'page_size') {
+    return element.closest('.el-pagination__sizes')
+      ? readElPaginationControl(element, pageComponentForRoot)
+      : undefined
+  }
   const dialog = element.closest('[role="dialog"],dialog')
   if (dialog) {
     if (isElPickerConfirmButton(element)) return {kind: 'picker_confirm'}

@@ -1045,6 +1045,33 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                                 bound_id=binding.item.record_id,
                                 bound_display=binding.item.display,
                             )
+            opening = str(args.get("open", "")).strip()
+            parsed_current = urlsplit(getattr(s.obs, "url", "") or "") if s.obs is not None else None
+            masked_now = (
+                any(
+                    str(getattr(e, "attrs", {}).get("form_scope", "")).startswith("dialog")
+                    or getattr(e, "role", "") == "dialog"
+                    for e in (getattr(s.obs, "elements", ()) or ())
+                )
+                if s.obs is not None
+                else False
+            )
+            if (
+                not opening
+                and parsed_current is not None
+                and parsed_current.path == path
+                and not parsed_current.query
+                and getattr(s.obs, "page_route", "") == path
+                and getattr(s.obs, "render_state", "") == "ready"
+                and not masked_now
+            ):
+                turn["page_action_completed"] = True
+                access = self._record_access(s, path)
+                return LoopToolResult(
+                    f"已打开。当前已在目标页面（{path}），无需重新跳转。" + access,
+                    kind="page",
+                    state="completed",
+                )
             failed = self._act(s, "goto", {"url": self.application.descriptor.origin + path}, navigating=True)
             if failed:
                 return failed
@@ -1065,7 +1092,6 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             access = self._record_access(s, path)
             handoffs = getattr(getattr(self, "knowledge", None), "handoffs", None)
             summary_note = _format_observation_summary(getattr(goto_receipt, "observation_summary", None), handoffs)
-            opening = str(args.get("open", "")).strip()
             if opening:
                 lines, _hints = _page_lines(s.obs)
                 shown = {m.group(2) for line in lines if (m := _DEPTH.match(line))}

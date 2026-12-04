@@ -540,4 +540,41 @@ describe('a confirmed write guard across document navigation', () => {
       if (phase === 'prepared') expect(result.status).toBe('rejected')
     }
   })
+
+  it('reuses a confirmed write-guard window with ample TTL for passive wait_for while preserving write_guard_held', async () => {
+    const now = Date.now()
+    const expiresAt = (now + 120_000) / 1000
+    const fetcher = vi.fn(async () => reply(200, {active: true, expires_at: expiresAt}))
+    vi.stubGlobal('fetch', fetcher)
+    const {runtime, executed, posts, action} = actingRuntime('/woa/page-guard')
+    const state = runtime as unknown as Record<string, unknown>
+    state.writeGuardUntil = now + 120_000
+    action.command = {command_id: 'a-1', action: 'wait_for', args: {ms: 150} as never, expect_navigation: false}
+    await runtime._handleAction(action as never)
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(executed).toEqual(['wait_for'])
+    const receipt = posts[1]?.body.receipt as Record<string, unknown>
+    expect(receipt.ok).toBe(true)
+    expect(receipt.write_guard_held).toBe(true)
+  })
+
+  it('opens a fresh write-guard window for wait_for when none is active or TTL is near expiry', async () => {
+    const now = Date.now()
+    const freshExpiry = (now + 120_000) / 1000
+    const fetcher = vi.fn(async () => reply(200, {active: true, expires_at: freshExpiry}))
+    vi.stubGlobal('fetch', fetcher)
+    for (const initialUntil of [0, now + 5_000]) {
+      fetcher.mockClear()
+      const {runtime, executed, posts, action} = actingRuntime('/woa/page-guard')
+      const state = runtime as unknown as Record<string, unknown>
+      state.writeGuardUntil = initialUntil
+      action.command = {command_id: 'a-1', action: 'wait_for', args: {ms: 150} as never, expect_navigation: false}
+      await runtime._handleAction(action as never)
+      expect(fetcher).toHaveBeenCalledOnce()
+      expect(executed).toEqual(['wait_for'])
+      const receipt = posts[1]?.body.receipt as Record<string, unknown>
+      expect(receipt.ok).toBe(true)
+      expect(receipt.write_guard_held).toBe(true)
+    }
+  })
 })

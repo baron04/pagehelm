@@ -25,7 +25,7 @@ import {waitForPageSettle, type SettleOptions, type SettleResult} from './pageSe
 import {
   boundedFacetCandidates, describeBrowserState, elementFingerprint, readBrowserState,
   type ActiveViewReader, type BrowserState, type ElementNavigationReader, type FacetApplier,
-  type FacetCandidateReader, type PageBlockerReader, type PageControllerApi,
+  type FacetCandidateReader, type ObservationCacheRunner, type PageBlockerReader, type PageControllerApi,
   type PageFacetReader, type PageOpener, type PageQueryReader, type PageReading,
   type PageRecordRouteReader, type PageRouteReader, type PageSnapshotReaders,
 } from './pageSnapshot'
@@ -36,7 +36,7 @@ export {formFieldMatches, type FormHandoffField, type FormSubmitTarget}
 export type {PageHighlight}
 export type {
   ActiveViewReader, BrowserState, ElementNavigationReader, FacetApplier,
-  FacetCandidateReader, PageBlockerReader, PageControllerApi, PageFacetReader,
+  FacetCandidateReader, ObservationCacheRunner, PageBlockerReader, PageControllerApi, PageFacetReader,
   PageOpener, PageQueryReader, PageRecordRouteReader, PageRouteReader,
 }
 
@@ -68,6 +68,7 @@ interface PageControllerModule {
   readConfirmBox?: (doc: Document) => unknown
   pressConfirmButton?: (label: string, doc: Document) => boolean
   readSubmitBusy?: (doc: Document) => boolean
+  withObservationCache?: ObservationCacheRunner
 }
 
 /** A loaded PageController and the lookup that resolves its indices to live elements. */
@@ -95,6 +96,7 @@ interface LoadedPageController {
   readConfirmBox?: (doc: Document) => unknown
   pressConfirmButton?: (label: string, doc: Document) => boolean
   readSubmitBusy?: (doc: Document) => boolean
+  withObservationCache?: ObservationCacheRunner
 }
 
 export class Page {
@@ -131,6 +133,7 @@ export class Page {
       readElementNavigation: this.readElementNavigation,
       readPageRead: this.readPageRead,
       readElementPageControl: this.readElementPageControl,
+      withObservationCache: this.observationCacheRunner,
       panelContainer: this.panelContainer,
     }
   }
@@ -154,6 +157,12 @@ export class Page {
       const state = this.readPageBlocker()
       return {blocked: state !== false && state !== 'pending', pending: state === 'pending'}
     } catch { return {blocked: true, pending: false} }
+  }
+
+  /** Whether the application's route reader (if configured) currently proves the active route. */
+  routeReady(): boolean {
+    if (!this.readPageRoute) return true
+    try { return Boolean(this.readPageRoute()) } catch { return false }
   }
 
   applyFacet(ref: unknown, active: unknown): Promise<unknown> {
@@ -191,6 +200,8 @@ export class Page {
   rowRecordReader: ElementReadFn | undefined
   /** The application's source acceptance; absent means no source is ever forwarded. */
   sourceAccepter: ((source: string, kind: 'form' | 'row') => boolean) | undefined
+  /** Optional synchronous read-only cache scope provided by the application's page module. */
+  observationCacheRunner: ObservationCacheRunner | undefined
 
   /** Why the last `formModel` read gave nothing, in a word the server can classify. */
   formUnreadable = ''
@@ -414,5 +425,7 @@ export async function loadPageController(moduleUrl: string | undefined,
     ...(typeof module.pressConfirmButton === 'function'
       ? {pressConfirmButton: module.pressConfirmButton} : {}),
     ...(typeof module.readSubmitBusy === 'function'
-      ? {readSubmitBusy: module.readSubmitBusy} : {})}
+      ? {readSubmitBusy: module.readSubmitBusy} : {}),
+    ...(typeof module.withObservationCache === 'function'
+      ? {withObservationCache: module.withObservationCache} : {})}
 }

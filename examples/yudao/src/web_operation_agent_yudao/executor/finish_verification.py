@@ -148,6 +148,76 @@ _WRITE_CLAIMED = re.compile(
 )
 _WRITE_HANDOFF_DISCLAIMER = re.compile(r"尚未提交|未提交|手动点击|预填")
 _QUESTION_PROMPT = re.compile(r"[?？]|什么|哪些|多少|几个|能否|能不能|是否|为什么|怎么|如何|查一下|查询|统计|列出")
+_PURE_OPEN_PAGE_RE = re.compile(
+    r"^(?:请|帮我|麻烦|我想|我要|给我|能不能帮我|可以帮我)?\s*"
+    r"(?:打开|进入|跳转到?|切到|切换到|定位到?|回到|前往|去到?)\s*"
+    r"(?:一下|下)?\s*([^\n]{2,40})$"
+)
+_NON_PURE_PAGE_OPEN_RE = re.compile(
+    r"筛选|过滤|调出|搜索|查询|查一下|统计|列出|"
+    r"新建|新增|创建|添加|编辑|修改|更新|删除|作废|审批|审核|提交|保存|预填|填写|办理|导出|"
+    r"详情|页签|标签页|弹窗|表单|第\s*\d+|#\d+|\d{2,}|状态为|属于|等于|大于|小于|本月|今天|今年|最近|"
+    r"[?？]|什么|哪些|多少|几个"
+)
+_PAGE_NOUN_SUFFIX_RE = re.compile(r"(?:管理页面|列表页|页面|列表|界面|菜单|视图|页)$")
+
+
+def _normalize_page_name(text: str) -> str:
+    clean = re.sub(r"[\s「」“”\"'‘’【】()（）]+", "", str(text or "")).lower()
+    stripped = _PAGE_NOUN_SUFFIX_RE.sub("", clean)
+    return stripped if len(stripped) >= 2 else clean
+
+
+def _already_on_requested_page(executor, s, prompt: str, facts: dict) -> bool:
+    """True only when a pure page-open request already matches the live ready route."""
+    if facts.get("home") or facts.get("masked"):
+        return False
+    obs = getattr(s, "obs", None)
+    if obs is None or getattr(obs, "render_state", "") != "ready":
+        return False
+    route = str(getattr(obs, "page_route", "") or "").strip()
+    url_path = urlsplit(getattr(obs, "url", "") or "").path
+    if not route or route != url_path or "/detail/" in route:
+        return False
+    said = _words(prompt or "").strip().rstrip("。！!，, ")
+    if not said or _NON_PURE_PAGE_OPEN_RE.search(said):
+        return False
+    match = _PURE_OPEN_PAGE_RE.match(said)
+    if not match:
+        return False
+    wanted = _normalize_page_name(match.group(1))
+    if len(wanted) < 2:
+        return False
+    labels: list[str] = []
+    knowledge = (
+        getattr(getattr(executor, "procedures", None), "knowledge", None)
+        or getattr(executor, "knowledge", None)
+    )
+    if knowledge is not None:
+        menu = getattr(knowledge, "_menu", None)
+        if not menu and callable(getattr(knowledge, "_load", None)):
+            try:
+                knowledge._load()
+                menu = getattr(knowledge, "_menu", None)
+            except Exception:
+                menu = None
+        for item in menu or ():
+            if isinstance(item, dict) and item.get("path") == route:
+                leaf = str(item.get("leaf") or "").strip()
+                if leaf:
+                    labels.append(leaf)
+                full_name = str(item.get("name") or "").strip()
+                if full_name:
+                    labels.append(full_name.split(">")[-1].strip())
+                    labels.append(full_name.replace(">", ""))
+    raw_title = str(getattr(obs, "title", "") or "").strip()
+    if raw_title:
+        labels.append(re.split(r"\s*[-|—]\s*", raw_title)[0].strip())
+    for label in labels:
+        norm = _normalize_page_name(label)
+        if len(norm) >= 2 and (wanted == norm or norm in wanted or wanted in norm):
+            return True
+    return False
 
 
 def _requires_page_delivery(prompt: str) -> bool:
@@ -746,6 +816,7 @@ def _finish_feedback(self, s, turn, args, *, super_finish_feedback=None):
                 facts = page_facts()
                 page_acted = not facts["home"] and (
                     bool(turn.get("page_action_completed"))
+                    or _already_on_requested_page(self, s, prompt_text, facts)
                     or any(getattr(r, "ok", False)
                            and getattr(r, "action", "") in {"goto", "click", "fill", "select", "highlight"}
                            for r in self._tool_receipts)
@@ -798,13 +869,18 @@ def _finish_feedback(self, s, turn, args, *, super_finish_feedback=None):
                 and not turn.get("written") and not turn.get("handoff")
                 and _requires_page_delivery(getattr(getattr(s, "message", None), "text", ""))):
             facts = page_facts()
+            prompt_text = getattr(getattr(s, "message", None), "text", "") or ""
             has_page_item = any(item.get("kind") == "page" and item.get("status") == "delivered"
                                 for item in args["items"])
             page_acted = (
                 not facts["home"]
                 and not facts["masked"]
-                and any(r.ok and r.action in {"goto", "click", "fill", "select"}
-                        for r in self._tool_receipts)
+                and (
+                    bool(turn.get("page_action_completed"))
+                    or _already_on_requested_page(self, s, prompt_text, facts)
+                    or any(r.ok and r.action in {"goto", "click", "fill", "select"}
+                           for r in self._tool_receipts)
+                )
             )
             if facts["home"] or (not has_page_item and not page_acted):
                 raise TurnReadError("delivery_page_obligation",

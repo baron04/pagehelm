@@ -52,7 +52,12 @@ export type ActiveViewReader = () => unknown
 export type PageRouteReader = () => unknown
 export type PageQueryReader = () => unknown
 /** Application-owned target facts, never authorization to click. */
-export type ElementNavigationReader = (element: ElementLike | null | undefined) => unknown
+export type ElementNavigationReader = (
+  element: ElementLike | null | undefined,
+  options?: {onlyKind?: string},
+) => unknown
+/** Optional synchronous read-only cache scope for a single observation pass. */
+export type ObservationCacheRunner = <T>(fn: () => T) => T
 
 /** What one observation of the page found, before the session numbers and wraps it. */
 export interface PageReading {
@@ -74,6 +79,7 @@ export interface PageSnapshotReaders {
   readonly readElementNavigation?: ElementNavigationReader | undefined
   readonly readPageRead?: PageQueryReader | undefined
   readonly readElementPageControl?: ElementNavigationReader | undefined
+  readonly withObservationCache?: ObservationCacheRunner | undefined
   readonly panelContainer?: HTMLElement | undefined
 }
 
@@ -172,12 +178,17 @@ async function readControllerBrowserState(
   const host = window as unknown as {getEventListenersForNode?: (node: Element) => Array<{type: string}>}
   const had = Object.prototype.hasOwnProperty.call(host, 'getEventListenersForNode')
   const earlier = host.getEventListenersForNode
+  const checked = new WeakMap<Element, boolean>()
   host.getEventListenersForNode = node => {
-    let named = false
-    try {
-      named = node instanceof HTMLElement &&
-        (readElementPageControl(node) as {kind?: unknown} | undefined)?.kind === 'page_size'
-    } catch { named = false }
+    let named = checked.get(node)
+    if (named === undefined) {
+      named = false
+      try {
+        named = node instanceof HTMLElement &&
+          (readElementPageControl(node, {onlyKind: 'page_size'}) as {kind?: unknown} | undefined)?.kind === 'page_size'
+      } catch { named = false }
+      checked.set(node, named)
+    }
     return named ? [{type: 'click'}] : typeof earlier === 'function' ? earlier(node) : []
   }
   try {
@@ -542,8 +553,46 @@ export function summarizeObservation(
   }
 }
 
+function memoizeElementReader(
+  reader: ElementNavigationReader | undefined,
+): ElementNavigationReader | undefined {
+  if (!reader) return undefined
+  const cache = new WeakMap<object, {ok: true; value: unknown} | {ok: false; error: unknown}>()
+  return (element, options) => {
+    if (options !== undefined || !element || typeof element !== 'object') {
+      return reader(element, options)
+    }
+    const cached = cache.get(element)
+    if (cached) {
+      if (cached.ok) return cached.value
+      throw cached.error
+    }
+    try {
+      const value = reader(element)
+      cache.set(element, {ok: true, value})
+      return value
+    } catch (error) {
+      cache.set(element, {ok: false, error})
+      throw error
+    }
+  }
+}
+
 /** The server's view of one reading, numbered with the epoch the session assigned it. */
 export function describeBrowserState(
+  deps: PageSnapshotReaders,
+  state: BrowserState,
+  epoch: number,
+): PageReading {
+  const run = deps.withObservationCache ?? (<T>(fn: () => T) => fn())
+  return run(() => describeBrowserStateOnce({
+    ...deps,
+    readElementPageControl: memoizeElementReader(deps.readElementPageControl),
+    readElementNavigation: memoizeElementReader(deps.readElementNavigation),
+  }, state, epoch))
+}
+
+function describeBrowserStateOnce(
   deps: PageSnapshotReaders,
   state: BrowserState,
   epoch: number,

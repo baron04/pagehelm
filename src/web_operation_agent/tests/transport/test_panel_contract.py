@@ -486,6 +486,28 @@ class Wave3PanelContractProjectionTests(unittest.TestCase):
             entry = project_event(_event("progress", {"state": fault_state, "message": "失败"}), at=22)
             self.assertEqual(entry["reason_category"], "fault")
 
+    def test_repeated_wait_for_collapses_across_transient_settle_steps(self):
+        entries = [
+            project_event(_action({"action": "goto", "args": {"url": "/crm/contract"}}, sequence=1), at=1),
+            project_event(_event("progress", {
+                "state": "step", "message": describe_step({"stage": "settle"}), "step": {"stage": "settle"},
+            }, sequence=2), at=2),
+            project_event(_action({"action": "wait_for", "args": {"ms": 400}}, sequence=3), at=3),
+            project_event(_event("progress", {
+                "state": "step", "message": describe_step({"stage": "settle"}), "step": {"stage": "settle"},
+            }, sequence=4), at=4),
+            project_event(_action({"action": "wait_for", "args": {"ms": 150}}, sequence=5), at=5),
+            project_event(_event("progress", {
+                "state": "step", "message": describe_step({"stage": "settle"}), "step": {"stage": "settle"},
+            }, sequence=6), at=6),
+            project_event(_action({"action": "wait_for", "args": {"ms": 150}}, sequence=7), at=7),
+        ]
+        collapsed = collapse_timeline([entry for entry in entries if entry is not None])
+        non_transient = [entry["text"] for entry in collapsed if not entry.get("transient")]
+        self.assertEqual(non_transient, ["打开页面", "等待页面状态更新"])
+        # The latest transient settle step still remains available while the turn is running.
+        self.assertTrue(collapsed[-1].get("transient"))
+
 
 if __name__ == "__main__":
     unittest.main()

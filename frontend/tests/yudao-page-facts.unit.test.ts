@@ -7,7 +7,7 @@ import {tryOpenAnswerInPlace} from '../src/runtime/answerNavigation'
 import {Page, type PageControllerApi} from '../src/runtime/page'
 import {createRedactor} from '../src/runtime/redaction'
 // @ts-expect-error Framework-free application module is served separately from the Runtime.
-import {createPageFacts, installPageFacts, disposeInstalledPageFacts, nativeRangeDateCell, nativeRangeDateStep, readElementPageControl, nativeControlElement, openPage, withTreeQueryControls, withUserStatusControls, readElementFormModel, restoreElementFormModel, sameFormStructure, boundRecord, boundInput, boundClick} from '../src/integrations/yudao/page-facts.js'
+import {createPageFacts, installPageFacts, disposeInstalledPageFacts, nativeRangeDateCell, nativeRangeDateStep, readElementPageControl, nativeControlElement, openPage, withTreeQueryControls, withUserStatusControls, readElementFormModel, restoreElementFormModel, sameFormStructure, boundRecord, boundInput, boundClick, withObservationCache} from '../src/integrations/yudao/page-facts.js'
 
 afterAll(() => disposeInstalledPageFacts())
 beforeEach(() => {
@@ -1830,5 +1830,29 @@ describe('native editor mode is current application state', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('short-circuits onlyKind=page_size outside pagination and scopes withObservationCache strictly to one synchronous pass', () => {
+    window.history.replaceState({}, '', '/crm/contract')
+    document.body.innerHTML = '<form class="el-form"><div class="el-form-item"><input id="q-input" /></div></form>'
+    const input = document.getElementById('q-input')!
+    expect(readElementPageControl(input, {onlyKind: 'page_size'})).toBeUndefined()
+
+    const facts = createPageFacts()
+    const loading = document.createElement('div')
+    loading.className = 'el-loading-mask'
+    loading.getBoundingClientRect = () => ({width: 100, height: 100} as DOMRect)
+    document.body.append(loading)
+
+    const inside = withObservationCache(() => {
+      const first = facts.readPageBlocker()
+      loading.remove()
+      // Same synchronous observation pass reuses cached result without rescanning DOM.
+      const second = facts.readPageBlocker()
+      return [first, second]
+    })
+    expect(inside).toEqual(['pending', 'pending'])
+    // After the synchronous scope exits, live DOM changes are observed immediately.
+    expect(facts.readPageBlocker()).toBe(false)
   })
 })

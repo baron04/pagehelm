@@ -45,6 +45,11 @@ const PASSIVE_ACTIONS = new Set(['observe', 'wait_for', 'scroll', 'form_model'])
 
 /** How long an application is given to open one of its own pages before it is loaded. */
 const APPLICATION_OPEN_MS = 8_000
+/** Minimum remaining write-guard TTL needed for passive `wait_for` to reuse an active window. */
+const WAIT_GUARD_REUSE_MARGIN_MS = 15_000
+/** Bounded settle budget for full-page `goto` navigations so initial view APIs can finish in one pass. */
+const GOTO_SETTLE_MAX_WAIT_MS = 4_500
+const GOTO_SETTLE_LONG_TAIL_MS = 3_000
 
 function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise
@@ -603,6 +608,13 @@ async function rejectWithoutWriteGuard(ctx: TurnControllerContext, action: Actio
   if (action.command.action === 'observe' || action.command.action === 'form_model') return false
   const path = ctx.config?.pageWriteGuard
   if (path === undefined || path === '') return false
+  // `wait_for` does not perform a new page interaction. When a previously confirmed window
+  // still covers this wait with ample margin, reuse it without another network round-trip
+  // while keeping `write_guard_held` intact for post-action verification.
+  if (action.command.action === 'wait_for') {
+    const waitMs = Math.min(Math.max(Number(action.command.args?.ms || 1000), 0), 10_000)
+    if (ctx.writeGuardUntil > Date.now() + waitMs + WAIT_GUARD_REUSE_MARGIN_MS) return false
+  }
   ctx.writeGuardUntil = 0
   const expiresAt = await openWriteGuard(path, fetch, ctx.guardWindow)
   if (expiresAt !== null) {
@@ -1027,11 +1039,18 @@ export function executePageCommand(ctx: TurnControllerContext, command: ActionCo
     throw new Error('bad_arguments: page facet changed before dispatch')
   }
   const agentEndpoint = ctx.config?.endpoint ? String(ctx.config.endpoint).replace(/\/$/, '') : ''
+  const isGoto = command.action === 'goto'
   return executeCommand(command, () => ctx.page, ctx.config ?? {},
     ctx.openPage ? url => ctx.openInApplication(url) : undefined, {
       panelContainer: ctx.panelContainer,
+      ...(isGoto ? {maxWaitMs: GOTO_SETTLE_MAX_WAIT_MS, longTailMs: GOTO_SETTLE_LONG_TAIL_MS} : {}),
       isBusy: () => {
-        try { return ctx.page.readiness().pending } catch { return false }
+        try {
+          const state = ctx.page.readiness()
+          if (state.blocked) return false
+          if (state.pending) return true
+          return isGoto && typeof ctx.page.routeReady === 'function' ? !ctx.page.routeReady() : false
+        } catch { return false }
       },
       ignoreUrl: (url: string) => Boolean(agentEndpoint && url.startsWith(agentEndpoint)) ||
         /\/woa\/|\/events(?:$|\?)/.test(url),

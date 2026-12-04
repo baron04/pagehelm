@@ -8,7 +8,7 @@ import {FormFillTracker} from '../src/runtime/formFillTracker'
 import {Page, type PageControllerApi} from '../src/runtime/page'
 import {hydrateScrollFacts, type ElementLike} from '../src/runtime/pageModel'
 import {beginPageSettleWatch, isSubstantiveMutation, waitForPageSettle} from '../src/runtime/pageSettle'
-import {describeBrowserState, summarizeObservation} from '../src/runtime/pageSnapshot'
+import {describeBrowserState, readBrowserState, summarizeObservation} from '../src/runtime/pageSnapshot'
 import {PanelHost, type PanelActions} from '../src/runtime/panelHost'
 import {createRedactor} from '../src/runtime/redaction'
 import {receipt} from '../src/runtime/results'
@@ -604,5 +604,69 @@ describe('hidden overlay ancestors and zero-rect browser dialogs', () => {
     overlay.style.display = 'block'
     const summaryVisible = summarizeObservation(null, afterObs, redactor, document)
     expect(summaryVisible.dialog_title).toBe('菜单搜索')
+  })
+})
+
+describe('observe() memoization and goto route-ready settle', () => {
+  it('memoizes per-element readers in describeBrowserState and passes onlyKind=page_size during readBrowserState', async () => {
+    const btn = document.createElement('button')
+    btn.textContent = '查询'
+    document.body.appendChild(btn)
+    const nodes = new Map<number, HTMLElement>([[1, btn]])
+    const controlCalls: Array<{el: unknown; opts: unknown}> = []
+    const navCalls: unknown[] = []
+    let cacheScopeCalls = 0
+    const readElementPageControl = vi.fn((el: unknown, opts?: {onlyKind?: string}) => {
+      controlCalls.push({el, opts})
+      return opts?.onlyKind === 'page_size' ? undefined : {kind: 'query', field: 'name'}
+    })
+    const readElementNavigation = vi.fn((el: unknown) => {
+      navCalls.push(el)
+      return undefined
+    })
+    const controller: PageControllerApi = {
+      ...mockController(),
+      selectorMap: nodes,
+      getBrowserState: vi.fn(async () => {
+        const hook = (window as unknown as {getEventListenersForNode?: (el: Element) => unknown[]}).getEventListenersForNode
+        hook?.(btn)
+        hook?.(btn)
+        return {url: location.href, title: '合同管理', content: '[1]<button>查询 />'}
+      }),
+    }
+    const deps = {
+      controller,
+      lookup: (_m: unknown, i: number) => nodes.get(i),
+      redactor,
+      readElementPageControl,
+      readElementNavigation,
+      withObservationCache: <T>(fn: () => T) => { cacheScopeCalls += 1; return fn() },
+    }
+    const state = await readBrowserState(deps)
+    expect(controlCalls).toHaveLength(1)
+    expect(controlCalls[0]?.opts).toEqual({onlyKind: 'page_size'})
+
+    controlCalls.length = 0
+    const reading = describeBrowserState(deps, state, 1)
+    expect(cacheScopeCalls).toBe(1)
+    expect(controlCalls).toHaveLength(1)
+    expect(navCalls).toHaveLength(1)
+    expect(reading.observation.elements[0]?.attrs.page_control).toBe('query')
+    btn.remove()
+  })
+
+  it('Page.routeReady reflects readPageRoute and defaults true when omitted', () => {
+    let route: string | undefined = undefined
+    const pageWithRoute = new Page(
+      mockController(), () => undefined, redactor,
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      () => route,
+    )
+    expect(pageWithRoute.routeReady()).toBe(false)
+    route = '/crm/contract'
+    expect(pageWithRoute.routeReady()).toBe(true)
+
+    const pageWithoutRoute = new Page(mockController(), () => undefined, redactor)
+    expect(pageWithoutRoute.routeReady()).toBe(true)
   })
 })

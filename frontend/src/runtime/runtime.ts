@@ -29,7 +29,7 @@ import {
 } from './leaseSync'
 import {
   Page, loadPageController, type ActiveViewReader, type ElementNavigationReader,
-  type FacetApplier, type FacetCandidateReader, type PageBlockerReader,
+  type FacetApplier, type FacetCandidateReader, type ObservationCacheRunner, type PageBlockerReader,
   type PageControllerApi, type PageFacetReader, type PageHighlight, type PageOpener,
   type PageQueryReader, type PageRecordRouteReader, type PageRouteReader,
 } from './page'
@@ -272,6 +272,7 @@ export class EmbeddedWebRuntime {
   confirmBoxReader: ((doc: Document) => unknown) | undefined
   confirmButtonPresser: ((label: string, doc: Document) => boolean) | undefined
   submitBusyReader: ((doc: Document) => boolean) | undefined
+  observationCacheRunner: ObservationCacheRunner | undefined
   panelEnabled = true
   panelContainer: HTMLDivElement | null = null
   panelHost: PanelHost | null = null
@@ -412,6 +413,7 @@ export class EmbeddedWebRuntime {
     page.formModelReader = this.readElementFormModel
     page.rowRecordReader = this.readElementRowRecord
     page.sourceAccepter = this.acceptReadSource
+    page.observationCacheRunner = this.observationCacheRunner
     this.heldPage = {controller: this.controller, lookup: this.getElementByIndex, page}
     return page
   }
@@ -461,8 +463,9 @@ export class EmbeddedWebRuntime {
       readElementNavigation, readPageRead, readElementPageControl, readElementFormModel,
       readElementControlLabel, readElementMultiSelectTags, readElementRowRecord, restoreElementFormModel,
       openPage, acceptReadSource, readConfirmBox: confirmBoxReader, pressConfirmButton: confirmButtonPresser,
-      readSubmitBusy: submitBusyReader} = await loadPageController(
+      readSubmitBusy: submitBusyReader, withObservationCache} = await loadPageController(
       this.config.pageControllerModule, this.panelContainer ? [this.panelContainer] : [])
+    this.observationCacheRunner = withObservationCache
     this.controller = controller
     this.getElementByIndex = lookup
     this.readPageFacets = readPageFacets

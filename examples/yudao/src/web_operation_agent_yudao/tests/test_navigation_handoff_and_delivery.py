@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for Yudao Wave 3 (ACC-05/13, ARC-04/06, UX-02/03/05)."""
+"""Unit tests for Yudao settled navigation, prefill handoff, restricted controls, and table delivery."""
 from __future__ import annotations
 
 import contextlib
@@ -57,7 +57,7 @@ def _op_context(scopes=("yudao.read", "yudao.write")) -> OperationContext:
                                    deadline_ms=now + 30000)
 
 
-class Wave3Acc05Tests(unittest.TestCase):
+class SettledNavigationTests(unittest.TestCase):
     def test_settled_click_select_goto_consumes_observation_and_summary_skips_settled(self):
         proc = YudaoLoopProcedures.__new__(YudaoLoopProcedures)
         proc.knowledge = NS(handoffs=SessionHandoffPolicy.extending(()))
@@ -96,8 +96,61 @@ class Wave3Acc05Tests(unittest.TestCase):
         self.assertEqual(state.obs.epoch, 2)
         self.assertIn("当前视图=已审核", res.feedback)
 
+    def test_goto_already_on_target_page_succeeds_without_dispatch_and_finish_accepts_same_page(self):
+        proc = YudaoLoopProcedures.__new__(YudaoLoopProcedures)
+        proc.knowledge = NS(
+            handoffs=SessionHandoffPolicy.extending(()),
+            _menu=[{"name": "CRM 系统 > 合同管理", "path": "/crm/contract", "leaf": "合同管理", "component": "crm/contract/index"}],
+        )
+        proc.goal_port = NS(review=None)
+        proc.application = NS(descriptor=NS(origin="http://synthetic.invalid"))
+        dispatched = []
+        contract_obs = PageObservation(
+            1, 3, "http://synthetic.invalid/crm/contract", "合同管理 - 芋道", [], [],
+            content="合同管理", render_state="ready", page_route="/crm/contract",
+        )
+        state = NS(
+            obs=contract_obs,
+            page=NS(execute=lambda action, args, navigating=False: dispatched.append((action, args)) or NS(state="completed", dispatch="acknowledged", error_code="", receipt=None)),
+            operation=_op_context(),
+            audit=lambda *a, **kw: None,
+            terminal_reason="",
+        )
+        turn = {"reads": [], "marked": "", "trace": [], "touched": []}
+        res = proc._tool(state, "goto", {"path": "/crm/contract"}, turn)
+        self.assertEqual(res.state, "completed")
+        self.assertEqual(dispatched, [])
+        self.assertTrue(turn.get("page_action_completed"))
+        self.assertIn("当前已在目标页面", res.feedback)
 
-class Wave3Acc13Ux03Ux05Tests(unittest.TestCase):
+        # Direct finish without calling goto also passes when already on the exact requested page.
+        executor = object.__new__(YudaoTurnExecutor)
+        executor.procedures = proc
+        executor.knowledge = proc.knowledge
+        executor.config = NS(disabled_actions=frozenset({"submit"}), max_user_answer_chars=4000)
+        executor._tool_receipts = []
+        done_args = {"status": "done", "answer": "当前已经在合同管理页面。"}
+        finish_state = NS(obs=contract_obs, ledger=Mock(), message=NS(text="打开合同管理页面"))
+        self.assertEqual("", executor._finish_feedback(finish_state, {}, done_args))
+
+        # Must still reject when on a DIFFERENT page or when the prompt asks to filter/调出.
+        other_obs = PageObservation(
+            1, 4, "http://synthetic.invalid/erp/sale/order", "销售订单", [], [],
+            content="销售订单", render_state="ready", page_route="/erp/sale/order",
+        )
+        wrong_page_state = NS(obs=other_obs, ledger=Mock(), message=NS(text="打开合同管理页面"))
+        self.assertEqual(
+            "delivery_page_obligation",
+            executor._finish_feedback(wrong_page_state, {}, done_args).code,
+        )
+        filter_state = NS(obs=contract_obs, ledger=Mock(), message=NS(text="在合同管理页面筛选本月待审批合同"))
+        self.assertEqual(
+            "delivery_page_obligation",
+            executor._finish_feedback(filter_state, {}, done_args).code,
+        )
+
+
+class PrefillHandoffAndRestrictedControlsTests(unittest.TestCase):
     def test_general_mappable_offer_prefill_and_handoff_facts_and_restricted_controls(self):
         class _Review:
             def permits(self, kind, path, control=""):
@@ -211,7 +264,7 @@ class Wave3Acc13Ux03Ux05Tests(unittest.TestCase):
         self.assertIn({"name": "API密钥密码"}, facts["pending_fields"])
 
 
-class Wave3Arc04Arc06Ux02Tests(unittest.TestCase):
+class TableDeliveryAndStructuredOptionsTests(unittest.TestCase):
     def test_turn_tables_q_handles_and_export_table_large_rows_and_finish_delivery(self):
         tables = TurnTables(BASELINE_SESSION_HANDOFFS)
         self.addCleanup(tables.close)

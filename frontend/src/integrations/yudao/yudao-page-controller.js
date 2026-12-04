@@ -26,6 +26,7 @@ import {
   withUserStatusControls,
   withObservedRowColumns,
   withObservedSurfaceDetails,
+  withObservationCache,
 } from './page-facts.js'
 import {boundClick, boundInput, boundRecord, readElementPageControl as ordinaryControl} from './page-facts.js'
 import {installOverlayOffset} from './form-surface.js'
@@ -278,7 +279,7 @@ export class PageController extends GenericPageController {
     // remain excluded here too, and restore them even if an extension fails.
     this.dispatchEvent(new Event('beforeUpdate'))
     try {
-      const next = withObservedSurfaceDetails(
+      const next = withObservationCache(() => withObservedSurfaceDetails(
         withObservedRowColumns(withUserStatusControls(this.selectorMap,
           withTreeQueryControls(this.selectorMap,
             annotateElDialogTableSelectionControls(this.selectorMap,
@@ -291,7 +292,7 @@ export class PageController extends GenericPageController {
                   document, {findComponent: pageComponentForRoot})),
               document))), document, this.selectorMap),
         document,
-      )
+      ))
       this.simplifiedHTML = next
       for (const line of next.split('\n')) {
         const mark = /^\s*\*?\[(\d+)\]</.exec(line)
@@ -415,14 +416,16 @@ export class PageController extends GenericPageController {
 export function getElementByIndex(selectorMap, index) {
   return nativeControlElement(controllerElement(selectorMap, index))
 }
-export function readElementPageControl(element) {
+export function readElementPageControl(element, options) {
+  if (options?.onlyKind === 'page_size') return ordinaryControl(element, options)
   const record = bindings && boundRecord(element)
-  return record ? {kind: 'record', ...record} : ordinaryControl(element)
+  return record ? {kind: 'record', ...record} : ordinaryControl(element, options)
 }
 export function readElementControlLabel(element) {
   return readElControlLabel(element, {findComponent: pageComponentForRoot})
 }
 export {readElMultiSelectTags as readElementMultiSelectTags}
 export {readPageBlocker, readPageRecordRoute, readPageRoute, readPageQuery, readPageRead,
-  readElementNavigation, readElementFormModel, restoreElementFormModel, readElementRowRecord, openPage} from './page-facts.js'
+  readElementNavigation, readElementFormModel, restoreElementFormModel, readElementRowRecord, openPage,
+  withObservationCache} from './page-facts.js'
 export {acceptReadSource, installOverlayOffset, readConfirmBox, pressConfirmButton, readSubmitBusy} from './form-surface.js'

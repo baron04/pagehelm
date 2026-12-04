@@ -249,7 +249,7 @@ export function beginPageSettleWatch(options: SettleOptions = {}): PageSettleWat
         ]
         const net = countRecentInFlightRequests(timestamps, current, longTailMs)
         maxIgnoredLongTail = Math.max(maxIgnoredLongTail, net.ignoredLongTail)
-        const busy = Boolean(options.isBusy?.())
+        const busy = net.recent === 0 && Boolean(options.isBusy?.())
         const quietElapsed = lastMutationAt === 0
           ? elapsed >= quietMs
           : Math.max(current - lastMutationAt, wallCurrent - wallLastMutationAt) >= quietMs
