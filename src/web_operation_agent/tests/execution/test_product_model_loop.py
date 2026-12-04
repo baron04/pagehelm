@@ -1613,8 +1613,6 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
                 test_case.assertTrue(msg.get("reasoning_content"))
 
     def test_off_on_off_on_sequence_maintains_reasoning_anchor_and_strips_on_off_steps(self):
-        import os
-
         step_results = [
             LoopToolResult("bad args", kind="read", state="refused", error_code="invalid_arguments"),
             LoopToolResult("ok row", kind="read", state="completed"),
@@ -1629,14 +1627,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             reply(call("finish", status="done", answer="ok")),  # step 5 (off cooldown)
         ]
         fx, calls = self._fixture(replies, lambda *_a: step_results.pop(0))
-        env = {
-            "WOA_SELECTIVE_THINKING": "true",
-            "WOA_SELECTIVE_THINKING_EFFORT": "low",
-            "WOA_SELECTIVE_THINKING_MAX_CALLS": "2",
-            "WOA_SELECTIVE_THINKING_MAX_TOKENS": "2048",
-        }
-        with patch.dict(os.environ, env, clear=False):
-            ans = fx.run("check query")
+        ans = fx.run("check query")
         self.assertEqual(ans, "ok")
         self.assertEqual(len(calls), 5)
 
@@ -1676,8 +1667,6 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         self.assertEqual(len(anchor_events), 2)
 
     def test_step1_plan_needs_no_synthetic_anchor_and_respects_budget_and_cooldown(self):
-        import os
-
         replies = [
             {**reply(call("probe")), "reasoning_content": "step1-thought"},
             reply(call("probe")),  # step 2 in cooldown even after failure
@@ -1690,8 +1679,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             LoopToolResult("ok", kind="read", state="completed"),
         ]
         fx, calls = self._fixture(replies, lambda *_a: results.pop(0), step1_reason="step1_plan")
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            fx.run("hub query")
+        fx.run("hub query")
         # Step 1 ends with real user message -> NO synthetic anchor inserted
         self.assertEqual(
             calls[0]["options"],
@@ -1728,13 +1716,10 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         self.assertEqual(calls_on[0]["max_tokens"], 2048)
 
     def test_genuine_stagnation_and_pre_finish_review_cooldown_bypass(self):
-        import os
-
         # 1. Healthy 6-step read loop must NOT trigger stagnation
         replies_healthy = [reply(call("probe")) for _ in range(6)] + [reply(call("finish", status="done", answer="ok"))]
         fx_h, calls_h = self._fixture(replies_healthy, lambda *_a: LoopToolResult("ok", kind="read", state="completed"))
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_h.run("normal query"), "ok")
+        self.assertEqual(fx_h.run("normal query"), "ok")
         self.assertEqual([e for e in fx_h.events if e[0] == "selective_thinking_enabled" and e[1].get("reason") == "stagnation"], [])
         self.assertTrue(all(c["options"] is None for c in calls_h))
 
@@ -1742,8 +1727,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         replies_stag = [reply(call("probe")) for _ in range(6)] + [reply(call("finish", status="done", answer="ok"))]
         fx_s, calls_s = self._fixture(replies_stag, lambda *_a: LoopToolResult("ok", kind="read", state="completed"))
         fx_s.turn["empty_reads"] = {"/api/a": 2}
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_s.run("stalled query"), "ok")
+        self.assertEqual(fx_s.run("stalled query"), "ok")
         self.assertEqual([e for e in fx_s.events if e[0] == "selective_thinking_enabled"], [])
         self.assertTrue(all(c["options"] is None for c in calls_s))
 
@@ -1757,8 +1741,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             return LoopToolResult("bounced", kind="read", state="completed")
 
         fx_p, calls_p = self._fixture(replies_pf, _handler_set_pre_finish, step1_reason="step1_plan")
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_p.run("hub query"), "ok2")
+        self.assertEqual(fx_p.run("hub query"), "ok2")
         self.assertEqual(
             [e[1]["reason"] for e in fx_p.events if e[0] == "selective_thinking_enabled"],
             ["step1_plan", "pre_finish_review"],
@@ -1775,8 +1758,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             return LoopToolResult("bounced", kind="read", state="completed")
 
         fx_op, calls_op = self._fixture(replies_off_pf, _handler_off_pf)
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_op.run("simple query"), "ok3")
+        self.assertEqual(fx_op.run("simple query"), "ok3")
         self.assertEqual(
             [e[1]["reason"] for e in fx_op.events if e[0] == "selective_thinking_enabled"],
             ["pre_finish_review"],
@@ -1792,8 +1774,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
         ]
         fx_sr, calls_sr = self._fixture(replies_sr, lambda *_a: LoopToolResult("ok", kind="read", state="completed"))
         fx_sr._selective_thinking_step_reason = lambda _s, _p, _t, *, taken: "read_synthesis" if taken == 2 else ""
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_sr.run("multi-table read"), "ok4")
+        self.assertEqual(fx_sr.run("multi-table read"), "ok4")
         self.assertEqual(
             [e[1]["reason"] for e in fx_sr.events if e[0] == "selective_thinking_enabled"],
             ["read_synthesis"],
@@ -1819,8 +1800,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
                 return "sibling_disambiguation"
             return ""
         fx_sib._selective_thinking_step_reason = _sib_reason
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_sib.run("sib after recovery"), "ok5")
+        self.assertEqual(fx_sib.run("sib after recovery"), "ok5")
         self.assertEqual(
             [e[1]["reason"] for e in fx_sib.events if e[0] == "selective_thinking_enabled"],
             ["recovery", "sibling_disambiguation"],
@@ -1838,16 +1818,13 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             reply(call("finish", status="done", answer="ok6")),
         ]
         fx_b2b, _calls_b2b = self._fixture(replies_b2b, lambda *_a: b2b_results.pop(0))
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_b2b.run("back-to-back fail"), "ok6")
+        self.assertEqual(fx_b2b.run("back-to-back fail"), "ok6")
         self.assertEqual(
             [e[1]["reason"] for e in fx_b2b.events if e[0] == "selective_thinking_enabled"],
             ["recovery"],
         )
 
     def test_non_recoverable_policy_write_and_format_rejections_do_not_trigger_recovery(self):
-        import os
-
         # Non-recoverable policy/write/unavailable results + plain _finish_feedback format bounces stay OFF;
         # genuine page unverified and read refused (invalid_arguments) trigger recovery.
         non_rec_results = [
@@ -1872,8 +1849,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
                 return "请按默认顺序重排。"
             return ""
         fx_nr._finish_feedback = _plain_bounce
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_nr.run("policy test"), "ok-nr")
+        self.assertEqual(fx_nr.run("policy test"), "ok-nr")
         self.assertEqual([e for e in fx_nr.events if e[0] == "selective_thinking_enabled"], [])
         self.assertTrue(all(c["options"] is None for c in calls_nr))
 
@@ -1883,8 +1859,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             {**reply(call("finish", status="done", answer="ok-pg")), "reasoning_content": "recover-page"},
         ]
         fx_pg, calls_pg = self._fixture(replies_pg, lambda *_a: LoopToolResult("miss", kind="page", state="unverified"))
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_pg.run("page test"), "ok-pg")
+        self.assertEqual(fx_pg.run("page test"), "ok-pg")
         self.assertEqual(
             [e[1]["reason"] for e in fx_pg.events if e[0] == "selective_thinking_enabled"],
             ["recovery"],
@@ -1907,8 +1882,7 @@ class SelectiveThinkingProtocolTests(unittest.TestCase):
             return LoopToolResult("ok", kind="read", state="completed")
 
         fx_oo, calls_oo = self._fixture(replies_oo, _oo_handler)
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(fx_oo.run("off-on-on"), "ok-oo")
+        self.assertEqual(fx_oo.run("off-on-on"), "ok-oo")
         self.assertEqual(
             [e[1]["reason"] for e in fx_oo.events if e[0] == "selective_thinking_enabled"],
             ["recovery", "pre_finish_review"],

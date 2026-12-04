@@ -1,10 +1,8 @@
-"""Unit tests for scoped page-module context, compiled-writes modes, and reasoning plumbing."""
+"""Unit tests for scoped page-module context, compiled-write routing, and reasoning plumbing."""
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
 from web_operation_agent.business.compiled_writes import compiled_write_tool_definitions
 from web_operation_agent.business.convention_writes import (
@@ -905,8 +903,6 @@ class ScopedModuleContextTests(unittest.TestCase):
         self.assertTrue(_business_handoff_ready(voucher_obs, voucher_obs.elements[1], "填一张记账凭证", list_target=False))
 
     def test_clean_flat_prompt_uses_on_demand_search_and_seamless_fallback(self):
-        import os
-        from unittest.mock import patch
         from web_operation_agent_yudao.executor.domain_toolpacks import active_domain_contract_block
         from web_operation_agent_yudao.executor.page_prompts import (
             YUDAO_WRITE_ROUTE_CAPABILITY,
@@ -914,24 +910,23 @@ class ScopedModuleContextTests(unittest.TestCase):
             structured_write_routing_rules,
         )
 
-        with patch.dict(os.environ, {"WOA_COMPILED_WRITES_MODE": "clean_flat"}):
-            rules = structured_write_routing_rules(
-                YUDAO_WRITE_ROUTE_CAPABILITY, ops_available=True, direct_skill_operations=True,
-            )
-            self.assertIn("立即无缝回退", rules)
-            applied = apply_write_route_capability(
-                "仅用写工具或表单",
-                YUDAO_WRITE_ROUTE_CAPABILITY,
-                native_submit=True,
-                direct_skill_operations=True,
-                ops_available=True,
-            )
-            self.assertIn("立即无缝回退", applied)
-            docs = _sample_openapi()
-            block = active_domain_contract_block(pinned_domains=("erp_wms",), docs=docs, prompt="创建仓库")
-            self.assertIn("search_api", block)
-            self.assertIn("wms/warehouse", block)
-            self.assertNotIn("create_record[", block)
+        rules = structured_write_routing_rules(
+            YUDAO_WRITE_ROUTE_CAPABILITY, ops_available=True, direct_skill_operations=True,
+        )
+        self.assertIn("立即无缝回退", rules)
+        applied = apply_write_route_capability(
+            "仅用写工具或表单",
+            YUDAO_WRITE_ROUTE_CAPABILITY,
+            native_submit=True,
+            direct_skill_operations=True,
+            ops_available=True,
+        )
+        self.assertIn("立即无缝回退", applied)
+        docs = _sample_openapi()
+        block = active_domain_contract_block(pinned_domains=("erp_wms",), docs=docs, prompt="创建仓库")
+        self.assertIn("search_api", block)
+        self.assertIn("wms/warehouse", block)
+        self.assertNotIn("create_record[", block)
 
 
 if __name__ == "__main__":

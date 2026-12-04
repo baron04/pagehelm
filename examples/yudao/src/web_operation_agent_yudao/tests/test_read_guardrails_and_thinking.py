@@ -1,10 +1,8 @@
 """Unit tests for Yudao deterministic read guardrails, metadata hints, and selective thinking hooks."""
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
 
 from web_operation_agent.schemas.browser import PageObservation
 from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
@@ -651,11 +649,10 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
 
         # 1. Raw fen output ("满 1000 元减 100 元" or "¥1000") bounces once via money_fen_not_converted
         turn_bad = {"read_tables_used": True, "_st_used": 0}
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            fb = loop._finish_feedback(s, turn_bad, {"status": "done", "answer": "满 1000 元可用，减免 100 元。"})
-            self.assertNotEqual(fb, "")
-            self.assertEqual(fb.code, "money_fen_not_converted")
-            self.assertTrue(turn_bad.get("_st_pre_finish_review"))
+        fb = loop._finish_feedback(s, turn_bad, {"status": "done", "answer": "满 1000 元可用，减免 100 元。"})
+        self.assertNotEqual(fb, "")
+        self.assertEqual(fb.code, "money_fen_not_converted")
+        self.assertTrue(turn_bad.get("_st_pre_finish_review"))
 
         turn_yen = {"read_tables_used": True, "_st_used": 0}
         self.assertEqual(
@@ -706,8 +703,7 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
                        sibling_meta={"scores": (), "doc_nos": (), "clocks": ("createTime", "updateTime")})
         tables_clk.add(path="erp/order/page", params={}, rows=[{"id": 1}], total=1, complete=True,
                        sibling_meta={"scores": (), "doc_nos": (), "clocks": ("orderTime",)})
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            self.assertEqual(loop_clk._finish_feedback(s_clk, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共 1 条。"}), "")
+        self.assertEqual(loop_clk._finish_feedback(s_clk, {"read_tables_used": True, "_st_used": 0}, {"status": "done", "answer": "共 1 条。"}), "")
 
     def test_t12b_fen_decimal_and_10x_100x_scale_plus_unfiltered_status_review(self):
         # A1: raw fen with .00 or 10x/100x SQL scale conflict bounces once; accurate SQL yuan & 100-row sum pass.
@@ -751,15 +747,14 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         q_sum = tables_a1.query(sql_sum)
         turn_a1 = {"read_tables_used": True}
         procs_a1._post_sql_guard_notes(tables_a1, sql_sum, q_sum, policy_turn=turn_a1)
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            fb_bad = loop_a1._finish_feedback(s_a1, turn_a1, {"status": "done", "answer": "共 10 笔，合计 3375.00 元。"})
-            self.assertNotEqual(fb_bad, "")
-            self.assertEqual(fb_bad.code, "money_fen_not_converted")
-            self.assertIn("337.50", fb_bad.message)
-            # Second time (bounced once) or correct answer does not block
-            turn_ok = {"read_tables_used": True}
-            procs_a1._post_sql_guard_notes(tables_a1, sql_sum, q_sum, policy_turn=turn_ok)
-            self.assertEqual(loop_a1._finish_feedback(s_a1, turn_ok, {"status": "done", "answer": "共 10 笔，合计 337.50 元。"}), "")
+        fb_bad = loop_a1._finish_feedback(s_a1, turn_a1, {"status": "done", "answer": "共 10 笔，合计 3375.00 元。"})
+        self.assertNotEqual(fb_bad, "")
+        self.assertEqual(fb_bad.code, "money_fen_not_converted")
+        self.assertIn("337.50", fb_bad.message)
+        # Second time (bounced once) or correct answer does not block
+        turn_ok = {"read_tables_used": True}
+        procs_a1._post_sql_guard_notes(tables_a1, sql_sum, q_sum, policy_turn=turn_ok)
+        self.assertEqual(loop_a1._finish_feedback(s_a1, turn_ok, {"status": "done", "answer": "共 10 笔，合计 337.50 元。"}), "")
 
         # A2: explicit status modifier without status filter in call_api params or SQL triggers semantic_column_review once
         docs_cand = {
@@ -802,16 +797,15 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         )
         know_cand.call_api("/admin-api/hrm/recruit/candidate/page", {"education": 4}, row_sink=tables_a2.add)
         turn_a2 = {"read_tables_used": True}
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            fb_st = loop_a2._finish_feedback(s_a2, turn_a2, {"status": "done", "answer": "共 2 人。"})
-            self.assertNotEqual(fb_st, "")
-            self.assertEqual(fb_st.code, "semantic_column_review")
-            # Now run SQL with WHERE status = 1 -> clean pass
-            sql_st = "SELECT COUNT(*) AS cnt FROM t1 WHERE status = 1"
-            q_st = tables_a2.query(sql_st)
-            turn_a2_ok = {"read_tables_used": True}
-            procs_a2._post_sql_guard_notes(tables_a2, sql_st, q_st, policy_turn=turn_a2_ok)
-            self.assertEqual(loop_a2._finish_feedback(s_a2, turn_a2_ok, {"status": "done", "answer": "共 1 人。"}), "")
+        fb_st = loop_a2._finish_feedback(s_a2, turn_a2, {"status": "done", "answer": "共 2 人。"})
+        self.assertNotEqual(fb_st, "")
+        self.assertEqual(fb_st.code, "semantic_column_review")
+        # Now run SQL with WHERE status = 1 -> clean pass
+        sql_st = "SELECT COUNT(*) AS cnt FROM t1 WHERE status = 1"
+        q_st = tables_a2.query(sql_st)
+        turn_a2_ok = {"read_tables_used": True}
+        procs_a2._post_sql_guard_notes(tables_a2, sql_st, q_st, policy_turn=turn_a2_ok)
+        self.assertEqual(loop_a2._finish_feedback(s_a2, turn_a2_ok, {"status": "done", "answer": "共 1 人。"}), "")
 
         # Passing status in API params or asking for 全部状态 skips review cleanly
         loop_all, _p_all, s_all, tables_all, _ca, _ea = _make_loop("查询全部状态的大专候选人有多少人", know=know_cand)
@@ -871,34 +865,32 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         know_ord.call_api("/admin-api/trade/order/page", {}, row_sink=t_h2.add)
         t_h2.query("SELECT COUNT(*) AS cnt, SUM(payPrice)/100.0 AS 实付总额 FROM t1")
         loop_h2, _ph2, s_h2, _th2, _ch2, _eh2 = _make_loop("查订单实付总额", know=know_ord)
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            fb_h2 = loop_h2._check_read_guardrails(
-                s_h2,
-                {"read_tables_used": True},
-                {"status": "done", "answer": "共 10 笔，合计 **3375.00** 元（每笔均为 **33.75** 元）。"},
-                _ch2,
-                t_h2,
-            )
-            self.assertIsNotNone(fb_h2)
-            self.assertEqual(fb_h2.code, "money_fen_not_converted")
-            self.assertIn("337.50", fb_h2.message)
+        fb_h2 = loop_h2._check_read_guardrails(
+            s_h2,
+            {"read_tables_used": True},
+            {"status": "done", "answer": "共 10 笔，合计 **3375.00** 元（每笔均为 **33.75** 元）。"},
+            _ch2,
+            t_h2,
+        )
+        self.assertIsNotNone(fb_h2)
+        self.assertEqual(fb_h2.code, "money_fen_not_converted")
+        self.assertIn("337.50", fb_h2.message)
 
         # 5) Chinese count alias (`付款笔数 = 10`) in a /100 SQL query must NOT false-positive as 10x money
         t_cnt = TurnTables()
         know_ord.call_api("/admin-api/trade/order/page", {}, row_sink=t_cnt.add)
         t_cnt.query("SELECT COUNT(*) AS 付款笔数, SUM(payPrice)/100.0 AS 实付总额 FROM t1")
         loop_cnt, _pcnt, s_cnt, _tcnt, _ccnt, _ecnt = _make_loop("查订单付款笔数和实付总额", know=know_ord)
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "false"}, clear=False):
-            self.assertEqual(
-                loop_cnt._check_read_guardrails(
-                    s_cnt,
-                    {"read_tables_used": True},
-                    {"status": "done", "answer": "满 100 元可用，共 10 笔，实付 337.50 元。"},
-                    _ccnt,
-                    t_cnt,
-                ),
-                None,
-            )
+        self.assertEqual(
+            loop_cnt._check_read_guardrails(
+                s_cnt,
+                {"read_tables_used": True},
+                {"status": "done", "answer": "满 100 元可用，共 10 笔，实付 337.50 元。"},
+                _ccnt,
+                t_cnt,
+            ),
+            None,
+        )
 
     def test_unqueried_sibling_table_and_duplicate_sql_stoploss(self):
         from web_operation_agent.execution.harness import ModelTurnState
@@ -919,22 +911,21 @@ class ReadGuardrailsAndThinkingTests(unittest.TestCase):
         turn_zero = ModelTurnState()
         turn_zero["read_tables_used"] = True
         turn_zero["_st_used"] = 0
-        with patch.dict(os.environ, {"WOA_SELECTIVE_THINKING": "true", "WOA_SELECTIVE_THINKING_MAX_CALLS": "2"}, clear=False):
-            fb_sib = loop_sib._finish_feedback(
-                s_sib,
-                turn_zero,
-                {"status": "done", "answer": "本月华南周转仓采购入库共有 0 笔，总数量为 0。"},
-            )
-            self.assertNotEqual(fb_sib, "")
-            self.assertEqual(fb_sib.code, "unqueried_sibling_table")
-            self.assertTrue(turn_zero.get("unqueried_sib_bounced"))
-            self.assertTrue(turn_zero.get("_st_pre_finish_review"))
-            self.assertTrue(any(k == "read_guard_fired" and kw.get("guard") == "unqueried_sibling_table" for k, kw in events_sib))
-            # One-shot: second attempt passes through without looping
-            self.assertEqual(
-                loop_sib._finish_feedback(s_sib, turn_zero, {"status": "done", "answer": "本月华南周转仓采购入库共有 0 笔。"}),
-                "",
-            )
+        fb_sib = loop_sib._finish_feedback(
+            s_sib,
+            turn_zero,
+            {"status": "done", "answer": "本月华南周转仓采购入库共有 0 笔，总数量为 0。"},
+        )
+        self.assertNotEqual(fb_sib, "")
+        self.assertEqual(fb_sib.code, "unqueried_sibling_table")
+        self.assertTrue(turn_zero.get("unqueried_sib_bounced"))
+        self.assertTrue(turn_zero.get("_st_pre_finish_review"))
+        self.assertTrue(any(k == "read_guard_fired" and kw.get("guard") == "unqueried_sibling_table" for k, kw in events_sib))
+        # One-shot: second attempt passes through without looping
+        self.assertEqual(
+            loop_sib._finish_feedback(s_sib, turn_zero, {"status": "done", "answer": "本月华南周转仓采购入库共有 0 笔。"}),
+            "",
+        )
 
         # Does not fire once t2_sib has been queried via sql
         tables_sib.query("SELECT COUNT(*) AS cnt, SUM(count) AS qty FROM t2_sib")
