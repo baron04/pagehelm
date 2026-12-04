@@ -1056,6 +1056,18 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 if s.obs is not None
                 else False
             )
+            page_read_now = getattr(s.obs, "page_read", None) if s.obs is not None else None
+            page_query_now = getattr(s.obs, "page_query", None) if s.obs is not None else None
+            has_active_filters = bool(getattr(s.obs, "page_facets", None)) or (
+                isinstance(page_read_now, dict) and int(page_read_now.get("page") or 1) > 1
+            ) or (
+                isinstance(page_query_now, dict)
+                and isinstance(page_query_now.get("parameters"), dict)
+                and any(
+                    k not in {"pageNo", "pageSize"} and str(v or "").strip()
+                    for k, v in page_query_now["parameters"].items()
+                )
+            )
             if (
                 not opening
                 and parsed_current is not None
@@ -1064,6 +1076,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 and getattr(s.obs, "page_route", "") == path
                 and getattr(s.obs, "render_state", "") == "ready"
                 and not masked_now
+                and not has_active_filters
             ):
                 turn["page_action_completed"] = True
                 access = self._record_access(s, path)

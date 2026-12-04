@@ -148,6 +148,61 @@ class SettledNavigationTests(unittest.TestCase):
             "delivery_page_obligation",
             executor._finish_feedback(filter_state, {}, done_args).code,
         )
+        # Trailing/compound intent, wrong child page sharing parent prefix, stale URL query,
+        # and active list filters must all still enforce delivery_page_obligation / real goto.
+        for prompt in ("打开合同管理页面看下最新的", "打开合同管理页面，按金额排序", "切换到合同管理页面点一下重置"):
+            self.assertEqual(
+                "delivery_page_obligation",
+                executor._finish_feedback(NS(obs=contract_obs, ledger=Mock(), message=NS(text=prompt)), {}, done_args).code,
+            )
+        pool_obs = PageObservation(
+            1, 5, "http://synthetic.invalid/crm/customer/pool", "公海客户", [], [],
+            content="公海客户", render_state="ready", page_route="/crm/customer/pool",
+        )
+        proc.knowledge._menu.append({
+            "name": "客户管理 > 公海客户", "path": "/crm/customer/pool",
+            "leaf": "公海客户", "component": "crm/customer/pool/index",
+        })
+        self.assertEqual(
+            "delivery_page_obligation",
+            executor._finish_feedback(NS(obs=pool_obs, ledger=Mock(), message=NS(text="打开客户管理页面")), {}, done_args).code,
+        )
+        queried_obs = PageObservation(
+            1, 6, "http://synthetic.invalid/crm/contract?status=2", "合同管理", [], [],
+            content="合同管理", render_state="ready", page_route="/crm/contract",
+        )
+        self.assertEqual(
+            "delivery_page_obligation",
+            executor._finish_feedback(NS(obs=queried_obs, ledger=Mock(), message=NS(text="打开合同管理页面")), {}, done_args).code,
+        )
+        filtered_obs = PageObservation(
+            1, 7, "http://synthetic.invalid/crm/contract", "合同管理", [], [],
+            content="合同管理", render_state="ready", page_route="/crm/contract",
+            page_query={"path": "/admin-api/crm/contract/page", "parameters": {"status": "2"}},
+        )
+        self.assertEqual(
+            "delivery_page_obligation",
+            executor._finish_feedback(NS(obs=filtered_obs, ledger=Mock(), message=NS(text="打开合同管理页面")), {}, done_args).code,
+        )
+        filtered_state = NS(
+            obs=filtered_obs,
+            page=NS(
+                action_observations=lambda: (),
+                execute=lambda action, args, navigating=False: dispatched.append((action, args)) or NS(
+                    state="completed", dispatch="acknowledged", error_code="",
+                    receipt=ActionReceipt(
+                        1, "cmd-reset-goto", "goto", args, True, observation=contract_obs,
+                        observation_summary={"url_changed": False, "epoch_changed": True},
+                    ),
+                ),
+            ),
+            operation=_op_context(),
+            audit=lambda *a, **kw: None,
+            terminal_reason="",
+        )
+        proc._tool(filtered_state, "goto", {"path": "/crm/contract"}, {"reads": [], "marked": "", "trace": [], "touched": []})
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0][0], "goto")
 
 
 class PrefillHandoffAndRestrictedControlsTests(unittest.TestCase):

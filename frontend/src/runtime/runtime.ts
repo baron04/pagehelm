@@ -143,7 +143,7 @@ function transportContextOf(runtime: EmbeddedWebRuntime): TransportClientContext
     raise: (error, fallback) => runtime._raise(error, fallback),
     post: (path, body, options) => runtime._post(path, body, options),
     timeline: query => runtime._timeline(query),
-    refreshTimeline: () => runtime._refreshTimeline(),
+    refreshTimeline: options => runtime._refreshTimeline(options),
     handleEvent: event => runtime._handleEvent(event),
     sendResult: result => runtime._sendResult(result),
     observe: (causedByActionId, signal) => runtime.observe(causedByActionId, signal),
@@ -741,8 +741,8 @@ export class EmbeddedWebRuntime {
     return this.client.timeline<Parameters<PanelHost['applyTimeline']>[0]>(query)
   }
 
-  _refreshTimeline(): Promise<void> {
-    return refreshTimelineLoop(transportContextOf(this))
+  _refreshTimeline(options?: {allowStopped?: boolean}): Promise<void> {
+    return refreshTimelineLoop(transportContextOf(this), options)
   }
 
   _loadOlder(before: string): Promise<void> {

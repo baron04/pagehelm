@@ -33,7 +33,7 @@ export interface TransportClientContext {
   raise(error: unknown, fallback?: string): TransportVerdict
   post<T = JsonObject>(path: string, body: unknown, options?: {includeLease?: boolean; signal?: AbortSignal}): Promise<T>
   timeline(query?: {after?: string; before?: string}): Promise<Parameters<PanelHost['applyTimeline']>[0]>
-  refreshTimeline(): Promise<void>
+  refreshTimeline(options?: {allowStopped?: boolean}): Promise<void>
   handleEvent(event: WireEvent): Promise<void>
   sendResult(result: ActionResultEnvelope): Promise<void>
   observe(causedByActionId?: string, signal?: AbortSignal): Promise<ObservationEnvelope>
@@ -91,17 +91,35 @@ export function raiseTransportError(
   return verdict
 }
 
-export async function refreshTimelineLoop(ctx: TransportClientContext): Promise<void> {
-  if (ctx.timelineRefresh) return ctx.timelineRefresh
+export async function refreshTimelineLoop(
+  ctx: TransportClientContext,
+  options?: {allowStopped?: boolean},
+): Promise<void> {
+  const allowStopped = options?.allowStopped === true
+  if (ctx.timelineRefresh) {
+    if (!allowStopped) return ctx.timelineRefresh
+    // Wait for any in-flight live refresh (which may bail on `ctx.stopped`) before
+    // draining the final timeline state for a stopped session.
+    await ctx.timelineRefresh.catch(() => {})
+  }
   const refresh = async () => {
     const host = ctx.panelHost
     if (!host) return
     let more = true
-    while (more && !ctx.stopped && ctx.panelHost === host) {
+    while (more && (allowStopped || !ctx.stopped) && ctx.panelHost === host) {
       const version = host.timelineVersion
       const page = await ctx.timeline({after: ctx.panelCursor})
-      if (ctx.stopped || ctx.panelHost !== host
-          || !host.applyTimeline(page, {version})) return
+      if ((!allowStopped && ctx.stopped) || ctx.panelHost !== host) return
+      if (!host.applyTimeline(page, {version})) {
+        // A concurrent conversation reset (`clearTimeline()`) bumped `timelineVersion`
+        // while this request was in flight; retry against the new version so callers
+        // that joined this refresh still populate the reset timeline.
+        if (host.timelineVersion !== version && (allowStopped || !ctx.stopped) && ctx.panelHost === host) {
+          followUpTimelineState.delete(host)
+          continue
+        }
+        return
+      }
       const cursor = String(page?.cursor || '')
       more = Boolean(page?.has_newer) && cursor !== ctx.panelCursor
       ctx.panelCursor = cursor || ctx.panelCursor
@@ -157,8 +175,8 @@ export async function runEventLoop(ctx: TransportClientContext): Promise<void> {
   }
 }
 
-/** Latest SSE event id received while a timeline refresh is already in flight. */
-const followUpTimelineCursor = new WeakMap<PanelHost, string>()
+/** Latest SSE batch state received while a timeline refresh is already in flight. */
+const followUpTimelineState = new WeakMap<PanelHost, {cursor: string; dirty: boolean}>()
 const followUpArmed = new WeakSet<Promise<void>>()
 
 function scheduleTimelineRefresh(ctx: TransportClientContext, latestEventId: string): void {
@@ -168,16 +186,21 @@ function scheduleTimelineRefresh(ctx: TransportClientContext, latestEventId: str
     detach('timeline refresh', ctx.refreshTimeline().catch(() => {}))
     return
   }
-  if (host && latestEventId) {
-    followUpTimelineCursor.set(host, latestEventId)
+  if (host) {
+    const prev = followUpTimelineState.get(host)
+    followUpTimelineState.set(host, {
+      cursor: latestEventId || prev?.cursor || '',
+      dirty: true,
+    })
   }
   if (followUpArmed.has(inflight)) return
   followUpArmed.add(inflight)
   detach('timeline refresh follow-up', inflight.catch(() => {}).then(() => {
     if (ctx.stopped || !host || ctx.panelHost !== host) return undefined
-    const wanted = followUpTimelineCursor.get(host) || ''
-    followUpTimelineCursor.delete(host)
-    if (wanted && ctx.panelCursor !== wanted) {
+    const pending = followUpTimelineState.get(host)
+    followUpTimelineState.delete(host)
+    if (!pending?.dirty) return undefined
+    if (!pending.cursor || ctx.panelCursor !== pending.cursor) {
       return ctx.refreshTimeline().catch(() => {})
     }
     return undefined
@@ -211,7 +234,7 @@ export async function consumeEventStream(
       }
     }
     if (ctx.stopped) {
-      await ctx.refreshTimeline().catch(() => {})
+      await ctx.refreshTimeline({allowStopped: true}).catch(() => {})
       continue
     }
     if (batch.length) {

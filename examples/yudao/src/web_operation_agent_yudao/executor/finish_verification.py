@@ -154,18 +154,41 @@ _PURE_OPEN_PAGE_RE = re.compile(
     r"(?:一下|下)?\s*([^\n]{2,40})$"
 )
 _NON_PURE_PAGE_OPEN_RE = re.compile(
-    r"筛选|过滤|调出|搜索|查询|查一下|统计|列出|"
+    r"[，,、；;]|(?:并且?|然后|接着|之后|顺便|同时|再去?|再帮我|还要|以及)|"
+    r"筛选|过滤|调出|搜索|查询|查一下|查看|看下|看看|统计|列出|排序|重置|翻页|翻到|下一页|上一页|展开|点击|"
     r"新建|新增|创建|添加|编辑|修改|更新|删除|作废|审批|审核|提交|保存|预填|填写|办理|导出|"
     r"详情|页签|标签页|弹窗|表单|第\s*\d+|#\d+|\d{2,}|状态为|属于|等于|大于|小于|本月|今天|今年|最近|"
     r"[?？]|什么|哪些|多少|几个"
 )
-_PAGE_NOUN_SUFFIX_RE = re.compile(r"(?:管理页面|列表页|页面|列表|界面|菜单|视图|页)$")
+_PAGE_NOUN_SUFFIX_RE = re.compile(r"(?:列表页|页面|列表|界面|菜单|视图|页)$")
 
 
 def _normalize_page_name(text: str) -> str:
     clean = re.sub(r"[\s「」“”\"'‘’【】()（）]+", "", str(text or "")).lower()
     stripped = _PAGE_NOUN_SUFFIX_RE.sub("", clean)
     return stripped if len(stripped) >= 2 else clean
+
+
+def _has_active_list_filters(obs) -> bool:
+    """True when the live observation shows active list filters, facets, or page > 1."""
+    if getattr(obs, "page_facets", None):
+        return True
+    page_read = getattr(obs, "page_read", None)
+    if isinstance(page_read, dict):
+        try:
+            if int(page_read.get("page") or 1) > 1:
+                return True
+        except (TypeError, ValueError):
+            return True
+    page_query = getattr(obs, "page_query", None)
+    if isinstance(page_query, dict):
+        params = page_query.get("parameters")
+        if isinstance(params, dict) and any(
+            k not in {"pageNo", "pageSize"} and str(v or "").strip()
+            for k, v in params.items()
+        ):
+            return True
+    return False
 
 
 def _already_on_requested_page(executor, s, prompt: str, facts: dict) -> bool:
@@ -176,10 +199,12 @@ def _already_on_requested_page(executor, s, prompt: str, facts: dict) -> bool:
     if obs is None or getattr(obs, "render_state", "") != "ready":
         return False
     route = str(getattr(obs, "page_route", "") or "").strip()
-    url_path = urlsplit(getattr(obs, "url", "") or "").path
-    if not route or route != url_path or "/detail/" in route:
+    parsed = urlsplit(getattr(obs, "url", "") or "")
+    if not route or route != parsed.path or parsed.query or "/detail/" in route:
         return False
-    said = _words(prompt or "").strip().rstrip("。！!，, ")
+    if _has_active_list_filters(obs):
+        return False
+    said = _words(prompt or "").strip().rstrip("。！! ")
     if not said or _NON_PURE_PAGE_OPEN_RE.search(said):
         return False
     match = _PURE_OPEN_PAGE_RE.match(said)
@@ -215,7 +240,7 @@ def _already_on_requested_page(executor, s, prompt: str, facts: dict) -> bool:
         labels.append(re.split(r"\s*[-|—]\s*", raw_title)[0].strip())
     for label in labels:
         norm = _normalize_page_name(label)
-        if len(norm) >= 2 and (wanted == norm or norm in wanted or wanted in norm):
+        if len(norm) >= 2 and wanted == norm:
             return True
     return False
 

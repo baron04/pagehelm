@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest'
 import {sseBatches} from '../src/runtime/transport'
-import {consumeEventStream, type TransportClientContext} from '../src/runtime/transportClient'
+import {consumeEventStream, refreshTimelineLoop, type TransportClientContext} from '../src/runtime/transportClient'
 import type {PanelHost} from '../src/runtime/panelHost'
 
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
@@ -111,6 +111,118 @@ describe('consumeEventStream schedules non-blocking timeline refreshes', () => {
 
     await consumeEventStream(ctx, streamOf(['id: e9\ndata: {"kind":"terminal","payload":{}}\n\n']))
     expect(ctx.refreshTimeline).toHaveBeenCalledOnce()
+    expect(ctx.refreshTimeline).toHaveBeenCalledWith({allowStopped: true})
     expect(stoppedRefreshDone).toBe(true)
+  })
+
+  it('drains final timeline entries when terminal stop arrives while an async refresh is in flight', async () => {
+    let releaseFirst!: () => void
+    const firstFetch = new Promise<void>(resolve => { releaseFirst = resolve })
+    const applied: string[] = []
+    const host = {
+      timelineVersion: 1,
+      applyTimeline: vi.fn((page: {cursor?: string}) => {
+        applied.push(String(page.cursor || ''))
+        return true
+      }),
+    } as unknown as PanelHost
+    let timelineCalls = 0
+    const ctx = {
+      stored: {lastEventId: '', cachedResult: null, inFlight: null},
+      panelHost: host,
+      panelCursor: '',
+      timelineRefresh: null as Promise<void> | null,
+      stopped: false,
+      save: vi.fn(),
+      timeline: vi.fn(async () => {
+        timelineCalls += 1
+        if (timelineCalls === 1) {
+          await firstFetch
+          return {entries: [], cursor: 'e10', has_newer: false}
+        }
+        return {entries: [], cursor: 'e11', has_newer: false}
+      }),
+      handleEvent: vi.fn(async (event: {kind: string}) => {
+        if (event.kind === 'terminal') ctx.stopped = true
+      }),
+      refreshTimeline: (options?: {allowStopped?: boolean}) => refreshTimelineLoop(ctx, options),
+    } as unknown as TransportClientContext
+
+    const done = consumeEventStream(ctx, streamOf([
+      'id: e10\ndata: {"kind":"progress","payload":{"state":"finished"}}\n\n',
+      'id: e11\ndata: {"kind":"terminal","payload":{}}\n\n',
+    ]))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    releaseFirst()
+    await done
+    expect(applied).toEqual(['e11'])
+    expect(ctx.panelCursor).toBe('e11')
+  })
+
+  it('retries refreshTimelineLoop when timelineVersion bumps mid-flight (newConversation race)', async () => {
+    let releaseFirst!: () => void
+    const firstFetch = new Promise<void>(resolve => { releaseFirst = resolve })
+    const host = {
+      timelineVersion: 1,
+      applyTimeline: vi.fn((_page: unknown, opts?: {version?: number}) => opts?.version === host.timelineVersion),
+    } as unknown as PanelHost
+    let calls = 0
+    const ctx = {
+      panelHost: host,
+      panelCursor: '',
+      timelineRefresh: null as Promise<void> | null,
+      stopped: false,
+      timeline: vi.fn(async () => {
+        calls += 1
+        if (calls === 1) {
+          await firstFetch
+          return {entries: [], cursor: 'old', has_newer: false}
+        }
+        return {entries: [], cursor: 'fresh', has_newer: false}
+      }),
+    } as unknown as TransportClientContext
+
+    const first = refreshTimelineLoop(ctx)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    // Simulate newConversation clearing timeline and bumping version while first refresh is in flight.
+    ;(host as unknown as {timelineVersion: number}).timelineVersion = 2
+    const joined = refreshTimelineLoop(ctx)
+    releaseFirst()
+    await Promise.all([first, joined])
+    expect(calls).toBe(2)
+    expect(ctx.panelCursor).toBe('fresh')
+  })
+
+  it('triggers a follow-up catch-up refresh even when an interleaved SSE batch omits frame id', async () => {
+    let releaseFirst!: () => void
+    const firstRefresh = new Promise<void>(resolve => { releaseFirst = resolve })
+    const host = {} as PanelHost
+    let refreshCount = 0
+    const ctx = {
+      stored: {lastEventId: '', cachedResult: null, inFlight: null},
+      panelHost: host,
+      panelCursor: '',
+      timelineRefresh: null as Promise<void> | null,
+      stopped: false,
+      save: vi.fn(),
+      handleEvent: vi.fn(async () => {}),
+      refreshTimeline: vi.fn(async () => {
+        refreshCount += 1
+        if (refreshCount === 1) {
+          ctx.timelineRefresh = firstRefresh
+          await firstRefresh
+          ctx.panelCursor = 'e1'
+          ctx.timelineRefresh = null
+        }
+      }),
+    } as unknown as TransportClientContext
+
+    await consumeEventStream(ctx, streamOf([
+      'id: e1\ndata: {"kind":"progress","payload":{}}\n\n',
+      'id:\ndata: {"kind":"progress","payload":{}}\n\n',
+    ]))
+    releaseFirst()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(refreshCount).toBe(2)
   })
 })
