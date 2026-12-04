@@ -157,11 +157,39 @@ export async function runEventLoop(ctx: TransportClientContext): Promise<void> {
   }
 }
 
+/** Latest SSE event id received while a timeline refresh is already in flight. */
+const followUpTimelineCursor = new WeakMap<PanelHost, string>()
+const followUpArmed = new WeakSet<Promise<void>>()
+
+function scheduleTimelineRefresh(ctx: TransportClientContext, latestEventId: string): void {
+  const host = ctx.panelHost
+  const inflight = ctx.timelineRefresh
+  if (!inflight) {
+    detach('timeline refresh', ctx.refreshTimeline().catch(() => {}))
+    return
+  }
+  if (host && latestEventId) {
+    followUpTimelineCursor.set(host, latestEventId)
+  }
+  if (followUpArmed.has(inflight)) return
+  followUpArmed.add(inflight)
+  detach('timeline refresh follow-up', inflight.catch(() => {}).then(() => {
+    if (ctx.stopped || !host || ctx.panelHost !== host) return undefined
+    const wanted = followUpTimelineCursor.get(host) || ''
+    followUpTimelineCursor.delete(host)
+    if (wanted && ctx.panelCursor !== wanted) {
+      return ctx.refreshTimeline().catch(() => {})
+    }
+    return undefined
+  }))
+}
+
 export async function consumeEventStream(
   ctx: TransportClientContext,
   stream: ReadableStream<Uint8Array>,
 ): Promise<void> {
   for await (const batch of sseBatches(stream, () => ctx.stopped)) {
+    let lastEventId = ''
     for (const frame of batch) {
       // Frames that were parsed before a stop may still sit in the current batch. Do not
       // handle them, and above all never `_save` after a terminal stop: the session's
@@ -173,6 +201,7 @@ export async function consumeEventStream(
       await ctx.handleEvent(event)
       if (ctx.stopped) break
       ctx.stored.lastEventId = frame.id
+      lastEventId = frame.id
       ctx.save()
       if (event.kind === 'action') {
         const actionId = event.payload.action_id
@@ -181,9 +210,15 @@ export async function consumeEventStream(
         ctx.save()
       }
     }
-    // One projection fetch per delivered batch, not per event: the panel renders the
-    // server's timeline, so it has to come from the server.
-    await ctx.refreshTimeline().catch(() => {})
+    if (ctx.stopped) {
+      await ctx.refreshTimeline().catch(() => {})
+      continue
+    }
+    if (batch.length) {
+      // One projection fetch per non-empty batch, triggered asynchronously so the next
+      // SSE delivery or action dispatch is never stalled behind a `/timeline` round-trip.
+      scheduleTimelineRefresh(ctx, lastEventId)
+    }
   }
 }
 
