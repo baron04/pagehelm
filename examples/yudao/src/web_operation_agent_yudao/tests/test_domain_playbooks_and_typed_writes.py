@@ -19,7 +19,7 @@ from web_operation_agent.business.errors import (
 )
 from web_operation_agent.goal.index import ApplicationIndex, IndexEntity, IndexRule
 from web_operation_agent.state.identity import OperationContext, PrincipalContext
-from web_operation_agent_yudao.rules.skill_packages import domain_playbooks, packaged_skills
+from web_operation_agent_yudao.executor.domain_toolpacks import YUDAO_DOMAIN_PACKS
 from web_operation_agent_yudao.executor.slim_loop import (
      SlimTurnExecutor,
     TABLE_READ_RULES,
@@ -28,6 +28,7 @@ from web_operation_agent_yudao.executor.slim_loop import (
     _requires_page_delivery,
     system_text,
 )
+from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
 from web_operation_agent_yudao.writes.writes import native_tools
 
 
@@ -107,35 +108,18 @@ def _ctx():
 
 
 class Phase47Step2Tests(unittest.TestCase):
-    def test_eight_domain_playbooks_exist_reference_only_real_tools_and_degrade_safely(self):
-        books = domain_playbooks()
-        self.assertEqual(set(books), {
-            "crm-sales", "erp-trade-stock", "erp-finance", "mall-catalog-promo",
-            "mall-trade-aftersale", "hrm-org-salary", "fms-accounting", "oa-bpm-system",
-        })
+    def test_domain_packs_and_operation_specs_reference_only_real_tools(self):
+        self.assertGreaterEqual(len(YUDAO_DOMAIN_PACKS), 8)
         client = FakeClient()
         registry = native_tools(client, FakeGoalData(client), runtime_dictionary=False)
         real_ops = {t.name for t in registry.definitions}
-        for domain, text in books.items():
-            # Every snake_case write-tool token mentioned in backticks must exist in native_tools!
-            mentioned_ops = set(re.findall(r"`([a-z]+_[a-z0-9_]+)`", text)) - {
-                "document_type", "entity_rules", "search_api", "load_domain_guide", "call_api",
-            }
-            unknown = mentioned_ops - real_ops
-            self.assertEqual(unknown, set(), f"{domain} references non-existent write ops: {unknown}")
-            self.assertNotIn("hrm/recruit-post", text)
-        self.assertIn("元（yuan）", books["crm-sales"])
-        self.assertNotIn("单位均为**分", books["crm-sales"])
-        self.assertIn("hrm/recruit/post", books["hrm-org-salary"])
-        self.assertIn("hrm/salary/employee-info", books["hrm-org-salary"])
+        op_registry = build_yudao_operation_specs()
+        self.assertGreater(len(op_registry.specs), 50)
+        declared_ops = {spec.name for spec in op_registry.specs}
+        self.assertEqual(declared_ops - real_ops, set())
         self.assertIn("entity_rules", TABLE_READ_RULES)
         self.assertIn("switch_domain", TABLE_READ_RULES)
         self.assertNotIn("load_domain_guide", TABLE_READ_RULES)
-
-        # Missing directory degrades to {} instead of raising FileNotFoundError
-        with patch("importlib.resources.files") as mock_files:
-            mock_files.return_value.joinpath.return_value.is_dir.return_value = False
-            self.assertEqual(domain_playbooks(), {})
 
     def test_entity_rules_truncation_filter_miss_and_compiled_rules_prompt_boundary(self):
         procedures = object.__new__(YudaoLoopProcedures)
@@ -183,8 +167,8 @@ class Phase47Step2Tests(unittest.TestCase):
         })
         goal_data = FakeGoalData(client)
         registry = native_tools(client, goal_data, runtime_dictionary=False)
-        skills = packaged_skills()
-        self.assertTrue({op for s in skills.artifacts for op in s.write_operations} <= {t.name for t in registry.definitions})
+        op_registry = build_yudao_operation_specs()
+        self.assertTrue({s.name for s in op_registry.specs} <= {t.name for t in registry.definitions})
 
         ctx = _ctx()
         # 1. Missing / substring-only no raises BusinessToolReferenceError with candidates
@@ -251,6 +235,8 @@ class Phase47Step2Tests(unittest.TestCase):
 
         executor = object.__new__(SlimTurnExecutor)
         executor._earlier_words = []
+        op_registry = build_yudao_operation_specs()
+        executor.operations = NS(spec_for_operation=lambda op, context=None: op_registry.get(op))
         events = []
         state = NS(
             step=1,

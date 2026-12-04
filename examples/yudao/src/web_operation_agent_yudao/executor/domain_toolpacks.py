@@ -177,12 +177,6 @@ def is_yudao_hub_route(obs) -> bool:
     return norm in {"/", "/index"}
 
 
-def _entry_domain(entry: dict) -> str:
-    if entry.get("tool") == "erp_document_status":
-        return "erp_wms"
-    return domain_for_entity(str(entry.get("entity") or ""))
-
-
 def _terms_from_query(query: str) -> tuple[list[str], str]:
     raw_tokens = [t.strip().casefold() for t in re.split(r"[\s,，、/_\-]+", str(query or "")) if t.strip()]
     subject_tokens = [t for t in raw_tokens if t not in _WRITE_VERB_TOKENS and len(t) >= 2]
@@ -322,7 +316,7 @@ def search_write_directory(
 
 
 def format_write_entry_line(entry: dict) -> str:
-    """Format one single-line `[写入契约]` entry for search_api or load_skill hints."""
+    """Format one single-line `[写入契约]` entry for search_api write hints."""
     kind = str(entry.get("kind") or "")
     tool = str(entry.get("tool") or "")
     entity = str(entry.get("entity") or "")
@@ -373,111 +367,6 @@ def format_write_entry_line(entry: dict) -> str:
         rels = ", ".join(entry.get("relations") or ())
         return f"[写入契约] assign_record_relations(entity=\"{entity}\", target=..., relation=..., items=[...]) — {rels or label}"
     return f"[写入契约] {tool} ({entity}) — {label}"
-
-
-def _compact_domain_writes(
-    domain_id: str,
-    *,
-    docs: dict | None = None,
-    source=None,
-    ui=None,
-    prompt: str = "",
-) -> str:
-    entries = [e for e in build_yudao_write_directory(docs=docs, source=source, ui=ui) if _entry_domain(e) == domain_id]
-    if not entries:
-        return ""
-    dedicated = [e for e in entries if e["mode"] == "propose_operation"]
-    creates = [e for e in entries if e["kind"] == "compiled_create"]
-    updates = [e for e in entries if e["kind"] in {"compiled_aggregate_update", "compiled_update"}]
-    statuses = [e for e in entries if e["kind"] == "compiled_status"]
-    relations = [e for e in entries if e["kind"] == "compiled_relation"]
-    excluded = [e for e in entries if e["kind"] == "excluded_create"]
-
-    prompt_cf = str(prompt or "").casefold()
-    segments: list[str] = []
-    if dedicated:
-        ded_tools = []
-        for e in dedicated:
-            if e["tool"] == "erp_document_status":
-                ded_tools.append("erp_document_status(document_type,no,action=审批|反审批)")
-            else:
-                ded_tools.append(e["tool"])
-        segments.append("propose_operation[" + "、".join(dict.fromkeys(ded_tools)) + "]")
-
-    def _matches_prompt(entry: dict) -> bool:
-        if not prompt_cf:
-            return False
-        if entry["entity"].casefold() in prompt_cf:
-            return True
-        for seg in _stripped_label_segments(entry):
-            if len(seg) >= 2 and seg in prompt_cf:
-                return True
-        lbl_cf = str(entry.get("label") or "").casefold()
-        return any(bg in lbl_cf for bg in _cjk_bigrams(prompt_cf))
-
-    def _format_item(e: dict, *, show_req: bool) -> str:
-        ent = e["entity"]
-        id_note = f"[id={e['id_field']}]" if e.get("id_field") and e["id_field"] != "id" else ""
-        col_note = "+lines" if e.get("collections") else ""
-        if show_req and e.get("required"):
-            return f"{ent}{id_note}{col_note}({','.join(e['required'][:6])})"
-        return f"{ent}{id_note}{col_note}"
-
-    def _summarize_list(tag: str, items: list[dict], *, show_req: bool = False) -> None:
-        if not items:
-            return
-        prioritized: list[dict] = []
-        seen_ents: set[str] = set()
-        for e in items:
-            if _matches_prompt(e) and e["entity"] not in seen_ents:
-                seen_ents.add(e["entity"])
-                prioritized.append(e)
-        for e in items:
-            if e.get("kind") == "compiled_aggregate_update" and e["entity"] not in seen_ents:
-                seen_ents.add(e["entity"])
-                prioritized.append(e)
-        if prioritized:
-            shown = "、".join(_format_item(e, show_req=show_req) for e in prioritized[:4])
-            segments.append(f"{tag}(命中:{shown}；全域共{len(items)}项，按需调search_api查精确实体)")
-        else:
-            segments.append(f"{tag}(全域共{len(items)}项；按需调search_api查精确实体)")
-
-    _summarize_list("create_record", creates, show_req=True)
-    _summarize_list("update_record", updates, show_req=False)
-    if statuses:
-        _summarize_list("toggle_record_status", statuses, show_req=False)
-    if relations:
-        rel_items = [f"{e['entity']}({','.join(e['relations'][:2])})" for e in relations[:8]]
-        segments.append("assign_record_relations[" + "、".join(rel_items) + "]")
-    if excluded:
-        segments.append("禁API新建[" + "、".join(e["entity"] for e in excluded) + "]")
-    return "；".join(segments)
-
-
-def resolve_yudao_domain_fuzzy(token: str) -> DomainToolpack | None:
-    """Resolve exact domain_id/alias or dashed/prefixed pseudo-skill token (e.g. 'hrm-salary')."""
-    direct = resolve_domain_pack(YUDAO_DOMAIN_PACKS, token)
-    if direct is not None:
-        return direct
-    raw = str(token or "").strip().casefold()
-    if not raw:
-        return None
-    parts = [p for p in re.split(r"[\s,，、/_\-]+", raw) if p]
-    for p in parts:
-        mapped = _PREFIX_TO_DOMAIN.get(p)
-        if mapped:
-            hit = resolve_domain_pack(YUDAO_DOMAIN_PACKS, mapped)
-            if hit is not None:
-                return hit
-        hit = resolve_domain_pack(YUDAO_DOMAIN_PACKS, p)
-        if hit is not None:
-            return hit
-    best: tuple[int, DomainToolpack] | None = None
-    for pack in YUDAO_DOMAIN_PACKS:
-        score = sum(len(a) for a in (pack.domain_id, pack.label, *pack.aliases) if len(a) >= 2 and a.casefold() in raw)
-        if score > 0 and (best is None or score > best[0]):
-            best = (score, pack)
-    return best[1] if best is not None else None
 
 
 def _effective_write_contract_text(pack: DomainToolpack) -> str:
@@ -581,6 +470,5 @@ __all__ = [
     "format_write_entry_line",
     "is_yudao_hub_route",
     "resolve_domain_pack",
-    "resolve_yudao_domain_fuzzy",
     "search_write_directory",
 ]

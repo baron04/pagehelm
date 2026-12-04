@@ -41,7 +41,7 @@ from web_operation_agent_yudao.executor.page_prompts import (
 from web_operation_agent_yudao.goal_compat.goal import YudaoGoalData
 from web_operation_agent_yudao.goal_compat.page_goals import NativePageGoalPort
 from web_operation_agent_yudao.host.application import YudaoApplication
-from web_operation_agent_yudao.rules.skill_packages import packaged_skills
+from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
 from web_operation_agent_yudao.writes.convention_writes import (
     YUDAO_WRITE_ROUTE_CAPABILITY,
     YudaoConventionWritePort,
@@ -376,10 +376,9 @@ class ScopedModuleContextTests(unittest.TestCase):
         docs = _sample_openapi()
         client = _StubClient()
 
-        # 1. Fixed clean_flat capability: curated Skill operations + statically vetted flat compiled writes.
+        # 1. Fixed clean_flat capability: curated OperationSpec dedicated operations + statically vetted flat compiled writes.
         self.assertEqual(get_yudao_write_route_capability(), YUDAO_WRITE_ROUTE_CAPABILITY)
-        self.assertEqual(len(packaged_skills(include_convention_mutation=False).artifacts), 24)
-        self.assertIn("convention-record-mutation", {s.name for s in packaged_skills().artifacts})
+        self.assertEqual(len(build_yudao_operation_specs().dedicated_specs()), 56)
 
         skills_only_cap = WriteRouteCapability(
             compiled_api_writes=False,
@@ -765,39 +764,30 @@ class ScopedModuleContextTests(unittest.TestCase):
         from web_operation_agent_yudao.executor.domain_toolpacks import YUDAO_DOMAIN_PACKS, format_domain_contract
         from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
 
-        # 1. Opt 1: _precheck_load_skill intercepts ambiguous /index create BEFORE loading Skill schema
+        # 1. Opt 1: _precheck_propose intercepts ambiguous /index create BEFORE schema validation
         loop = object.__new__(YudaoTurnExecutor)
         loop._earlier_words = ()
         loop.goal_port = SimpleNamespace(data=None)
         loop.knowledge = SimpleNamespace(turn_targets=None)
-        fake_writes = SimpleNamespace(
-            catalog=lambda: [(
-                SimpleNamespace(
-                    skill_id="erp-warehouse-maintenance",
-                    name="erp-warehouse-maintenance",
-                    write_operations=("erp_warehouse_create", "erp_warehouse_update"),
-                ),
-                (SimpleNamespace(name="erp_warehouse_create"), SimpleNamespace(name="erp_warehouse_update")),
-            )]
-        )
+        fake_writes = SimpleNamespace()
         s_hub = SimpleNamespace(
             obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=()),
             message=SimpleNamespace(text="帮我新建一个仓库，名称叫「华南仓」，排序 10"),
             ledger=SimpleNamespace(append=lambda *a, **kw: None),
         )
-        blocked = loop._precheck_load_skill(s_hub, fake_writes, "erp-warehouse-maintenance", {})
+        blocked = loop._precheck_propose(s_hub, fake_writes, "erp_warehouse_create", {"name": "华南仓"}, {})
         self.assertIsInstance(blocked, LoopToolResult)
         self.assertEqual(blocked.state, "needs_input")
         self.assertEqual(blocked.error_code, "cross_module_ambiguous")
         self.assertEqual(len(blocked.input_options), 2)
 
-        # Explicit ERP cue proceeds cleanly without blocking load_skill
+        # Explicit ERP cue proceeds cleanly without blocking
         s_explicit = SimpleNamespace(
             obs=SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=()),
             message=SimpleNamespace(text="帮我新建一个 ERP 仓库「华南仓」"),
             ledger=SimpleNamespace(append=lambda *a, **kw: None),
         )
-        self.assertIsNone(loop._precheck_load_skill(s_explicit, fake_writes, "erp-warehouse-maintenance", {}))
+        self.assertIsNone(loop._precheck_propose(s_explicit, fake_writes, "erp_warehouse_create", {"name": "华南仓"}, {}))
 
         # 2. Opt 3: _ordinal_wrong_row_target catches mismatched native edit form record_id
         loop._ctx = lambda: SimpleNamespace(

@@ -890,49 +890,6 @@ class YudaoDataProceduresMixin:
             return ""
         return "/".join(parts[:-1])
 
-    def resolve_unknown_skill(self, skill_name: str, s, turn: dict) -> str | None:
-        """Activate matching business domain & write directory entries on fuzzy domain skill loads."""
-        if not self._writes_active(getattr(s, "operation", None)):
-            return None
-        from .domain_toolpacks import (
-            format_domain_contract,
-            format_write_entry_line,
-            resolve_yudao_domain_fuzzy,
-            search_write_directory,
-        )
-
-        pack = resolve_yudao_domain_fuzzy(skill_name)
-        docs, source, ui = self._compiled_catalog_inputs()
-        hits = search_write_directory(skill_name, docs=docs, source=source, ui=ui, limit=5)
-        if pack is None and not hits:
-            return None
-        lines: list[str] = []
-        if pack is not None:
-            for holder in (turn, self._ctx().executor_turn):
-                if isinstance(holder, MutableMapping):
-                    pinned = holder.setdefault("pinned_domains", [])
-                    if pack.domain_id not in pinned:
-                        pinned.append(pack.domain_id)
-            lines.append(
-                f"「{skill_name}」不是单个专用 Skill；已为你自动激活业务域【{pack.label}】，请直接调用常驻工具 "
-                "create_record / update_record / toggle_record_status / assign_record_relations 或专用操作 propose_operation："
-            )
-            lines.append(
-                format_domain_contract(
-                    pack,
-                    writes_enabled=True,
-                    prompt=self._ctx().current_request or "",
-                    docs=docs,
-                    source=source,
-                    ui=ui,
-                )
-            )
-        else:
-            lines.append(f"「{skill_name}」对应已编译写契约如下，请直接调用对应写入工具：")
-        for entry in hits:
-            lines.append(format_write_entry_line(entry))
-        return "\n".join(lines)
-
     def prepare(self, prompt, context):
         bound = self._bound_reads(self.goal_port.data, context.operation, context.page.checkpoint)
         fms_note = ""
@@ -1084,10 +1041,6 @@ class YudaoDataProceduresMixin:
 
     def prepare_read(self, name: str, arguments: dict, *, observation=None, operation=None):
         """Pure-read worker preparation; never mutates `TurnTables`, `ActorKnowledge`, or `SlimTurnContext`."""
-        if name == "load_domain_guide":
-            from ..rules.skill_packages import domain_playbooks
-            domain = str(arguments.get("domain") or "").strip()
-            return {"domain": domain, "guide": domain_playbooks().get(domain)}
         with self._worker_read_scope(operation):
             if name == "search_api":
                 from .page_module_context import extract_clean_route

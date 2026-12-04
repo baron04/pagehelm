@@ -341,10 +341,7 @@ class Phase51ContractTests(unittest.TestCase):
         )
         channel = _Channel(page_url=self.app.origin + "/contacts", principal=principal, decision="approved")
         goal_port = ContactsModelGoalPort(adapter, updates=True)
-        base_profile = contacts_profile(adapter, goal_port)
-        from dataclasses import replace as _dc_replace
-
-        profile = _dc_replace(base_profile, resolve_unknown_skill=lambda raw, _s, _t: f"domain-fallback:{raw}")
+        profile = contacts_profile(adapter, goal_port)
         chat = _ScriptedChat([
             _tool_reply(("find_operations", {"query": "create_contact"})),
             _tool_reply(("load_skill", {"skill": "contacts-domain"})),

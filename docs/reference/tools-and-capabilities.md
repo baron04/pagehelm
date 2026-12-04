@@ -36,15 +36,17 @@ Internal actions (`handoff_form`, `reveal`, `form_model`, `form_submit`) are dis
 - **`compute(operation, dataset_ref, ...)`:** Executes `Decimal` operations (`filter`, `count`, `sum`, `min`, `max`, `argmin`, `argmax`) over server-held evidence datasets.
 - **`sql` and `date_range` (`TurnTables`):** Runs a single read-only `SELECT` or `WITH` query over per-turn in-memory SQLite tables and delivers rows via `finish(table_ref=...)`.
 
-### Clarification, Capability Discovery, Skills, and Submit Tools
+### Clarification, Operation Discovery, Writes, and Submit Tools
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
 | `ask_user` | `question`, `response_kind`, `choice_ids` | Pauses for missing required input or disambiguation; user reply is task input, not write approval |
 | `withdraw_request` | `{}` | Cleanly withdraws a pending clarification when the operator cancels |
 | `check_capability` | `{}` | Inspects installed write capabilities before reporting a capability gap on mutation requests |
-| `load_skill` | `skill_id` | Loads a packaged `SKILL.md` procedure on demand; grants no tools or permissions |
-| `enter_skill_app` / `open_skill_route` | `skill_id`, `bindings?` | Opens a server-verified read-only module or detail route declared by a Skill |
+| `find_operations` | `query` | Looks up same-actor `OperationSpec` declarations and compact parameter contracts on demand (hidden in `WOA_READ_ONLY`, read-only, and draft-only turns) |
+| `propose_operation` | `operation`, `inputs` | Proposes a dedicated typed write through `WritePipeline` approval, single-flight dispatch, and same-actor readback (resident compiled writes such as `update_record` / `create_record` / `toggle_record_status` remain direct tools) |
+| `load_skill` | `skill_id` | Legacy `AgentTurnExecutor` tool: loads a packaged `SKILL.md` procedure on demand; grants no tools or permissions |
+| `enter_skill_app` / `open_skill_route` | `skill_id`, `bindings?` | Legacy `AgentTurnExecutor` tools: open a server-verified read-only module or detail route declared by a Skill |
 | `request_submit` | `index` | Invokes `WritePipeline.run_submit_pipeline`: reads the form/row action, checks provenance, displays approval card, clicks once after approval, and reads back (page forms downgrade to prefill handover by default when `allow_form_submit=False`) |
 
 ### Optional `SourceTree` Retrieval Tools
@@ -87,7 +89,7 @@ When an optional capability is omitted from `port.capabilities()`, core ignores 
 
 Before delivering final answers or advancing side effects, the runtime executes code-level checks over `TurnTrace` and evidence receipts:
 
-### Core Checks (`CORE_CHECK_SPECS`, 7 checks)
+### Core Checks (`CORE_CHECK_SPECS`, 8 checks)
 
 | Check | Purpose |
 | --- | --- |
@@ -98,8 +100,9 @@ Before delivering final answers or advancing side effects, the runtime executes 
 | `failed_read_repeated` | Stops identical failing read arguments from repeating in the same turn |
 | `same_step_stalled` | Detects loops where the page fingerprint does not change |
 | `model_answer_not_delivered` | Ensures completed turns always emit a displayable delivery |
+| `dangerous_unconfirmed` | Blocks operations matching `OperationSpec.dangerous_when` until the operator explicitly confirms in an earlier turn |
 
-### Adapter Extension Checks (15-check reference example)
+### Adapter Extension Checks (Reference Example)
 
-- **Read/write & draft discipline:** `read_only_question`, `draft_only`, `dangerous_unconfirmed`, `unrequested_draft_field`, `draft_handoff_required`
+- **Read/write & draft discipline:** `read_only_question`, `draft_only`, `unrequested_draft_field`, `draft_handoff_required` (plus adapter-specific `dangerous_unconfirmed` guidance)
 - **Delivery completeness & UI consistency:** `delivery_sensitive`, `delivery_missing_receipt`, `delivery_foreign_receipt`, `delivery_page_handoff`, `delivery_page_home`, `delivery_dialog_missing`, `delivery_page_masked`, `delivery_write_unverified`, `delivery_page_obligation`, `delivery_incomplete`

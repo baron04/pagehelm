@@ -90,21 +90,35 @@ class SkillCitations(unittest.TestCase):
         """Shipped Markdown packages parse without importing an application.
 
         Read as files, never imported: the core suite must still run with no application
-        distribution installed, which is the boundary `check_core_boundary.py` guards. From
-        an installed wheel there are no examples to read and this has nothing to say.
+        distribution installed, which is the boundary `check_core_boundary.py` guards.
+        Any shipped example SKILL.md is validated when present, alongside a synthetic
+        package verifying the legacy `SkillArtifact.load()` contract directly.
         """
-        root = Path(__file__).resolve().parents[4] / "examples"
-        if not root.is_dir():
-            self.skipTest("running outside the checkout; no example artifacts to read")
         from web_operation_agent.skills import SkillArtifact
-        artifacts = [path for path in root.rglob("SKILL.md")
-                     if "skills" in path.parts and "build" not in path.parts]
-        self.assertTrue(artifacts, "no packaged example Skills found")
-        for path in artifacts:
-            with self.subTest(path=str(path.relative_to(root))):
-                namespace = path.relative_to(root).parts[0]
-                skill = SkillArtifact.load(path.parent, namespace=namespace)
-                self.assertTrue(skill.body.strip())
+        root = Path(__file__).resolve().parents[4] / "examples"
+        if root.is_dir():
+            artifacts = [path for path in root.rglob("SKILL.md")
+                         if "skills" in path.parts and "build" not in path.parts]
+            for path in artifacts:
+                with self.subTest(path=str(path.relative_to(root))):
+                    namespace = path.relative_to(root).parts[0]
+                    skill = SkillArtifact.load(path.parent, namespace=namespace)
+                    self.assertTrue(skill.body.strip())
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "sample-op"
+            (pkg / "agents").mkdir(parents=True)
+            (pkg / "SKILL.md").write_text(
+                "---\nname: sample-op\ndescription: Sample legacy Skill package.\n---\n\nFollow the verified flow.\n",
+                encoding="utf-8",
+            )
+            (pkg / "agents" / "woa.toml").write_text(
+                'schema_version = 1\nscope_entities = ["item"]\nwrite_operations = ["create_item"]\n',
+                encoding="utf-8",
+            )
+            skill = SkillArtifact.load(pkg, namespace="synthetic")
+            self.assertEqual(skill.name, "sample-op")
+            self.assertEqual(skill.write_operations, ("create_item",))
+            self.assertTrue(skill.body.strip())
 
 
 class BusinessRuntimeValidation(unittest.TestCase):

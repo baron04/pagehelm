@@ -42,6 +42,8 @@ from web_operation_agent.business.mutation import SQLiteMutationJournal
 from web_operation_agent.state.store import SQLiteSessionStore
 from web_operation_agent.state.quota import SQLiteProviderQuota
 from web_operation_agent.business.operations import reconcile
+from web_operation_agent.business.operation_spec import OperationRegistry
+from web_operation_agent.business.operation_selector import select_operations
 from web_operation_agent.planning.sourcetree import SourceTree
 from web_operation_agent.execution.turn_tables import TurnTables
 
@@ -49,7 +51,7 @@ installed = Path(web_operation_agent.__file__).resolve()
 assert Path(sys.prefix).resolve() in installed.parents, installed
 assert Path(os.environ["WOA_CHECKOUT"]).resolve() not in installed.parents, installed
 assert SQLiteMutationJournal and SQLiteSessionStore and SQLiteProviderQuota
-assert reconcile and SourceTree
+assert reconcile and OperationRegistry and select_operations and SourceTree
 assert TurnTables
 # The framework ships no application and no example. Any of these resolving here would mean
 # the core wheel is carrying something a framework has no business carrying.
@@ -72,14 +74,14 @@ from web_operation_agent_yudao.reads.client import YudaoAccount
 from web_operation_agent_yudao.host.native_server import YudaoHost
 from web_operation_agent_yudao.conventions import REFERENCE_CONVENTIONS
 from web_operation_agent_yudao.rules.repository import repository_source
-from web_operation_agent_yudao.rules.skill_packages import domain_playbooks
+from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
 from importlib.resources import files
 app = YudaoApplication("http://127.0.0.1:48080", YudaoAccount("synthetic", "synthetic"), {})
 assert app.business_tools.tool_names == frozenset({
     "discover_entities", "describe_entity", "query_entity_records",
     "resolve_record_reference", "find_page_entries", "resolve_goal_candidates"})
 assert app.business_tools.mutation_tool_names == frozenset()
-assert len(domain_playbooks()) == 8
+assert len(build_yudao_operation_specs().specs) > 50
 assert REFERENCE_CONVENTIONS.is_file() and YudaoHost
 assert files("web_operation_agent_yudao").joinpath("policies/repository.json").is_file()
 assert not repository_source(None, "").runtime_source

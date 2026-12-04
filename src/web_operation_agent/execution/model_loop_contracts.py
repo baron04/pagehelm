@@ -144,7 +144,6 @@ class ModelLoopProfile:
     is_hub_route: Callable[[PageObservation], bool] | None = None
     deferred_dom_tools: frozenset[str] = frozenset()
     suppress_system_operation_catalog: bool = False
-    resolve_unknown_skill: Callable[[str, Any, dict], str | None] | None = None
     operation_selector_hints: Callable[[], tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]] | None = None
     write_domain_contracts: Callable[[tuple[str, ...], dict], str] | None = None
     #: Optional closing reading of a finished answer against the turn's own sources,

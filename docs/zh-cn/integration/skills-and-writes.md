@@ -1,13 +1,22 @@
 ---
-title: Skill 与类型化写入
-description: 编写 SKILL.md 与 agents/woa.toml 业务规程包，实现两阶段 prepare/execute 写入、ConventionWritePort 对称更新与 SubmitPort 表单交接。
+title: 写操作声明、Skill 与类型化写入
+description: 声明 OperationSpec 注册表、两阶段 prepare/execute 写入、ConventionWritePort 对称更新、SubmitPort 表单交接与传统 SKILL.md 规程包。
 ---
 
-在 PageHelm 中，Skill 负责描述组织级的业务操作规程与作用域声明，**本身不具备执行或写入权限**。所有实际数据变更都必须绑定到适配器实现的类型化写入接口，并经过 `WritePipeline` 审批与核验（流程细节见 [写入安全与隐私边界](../security/verified-writes.md)）。
+在 PageHelm 中，写操作声明与 Skill 负责描述作用域、参数契约、口径规则与安全条件，**本身不具备执行或写入权限**。所有实际数据变更都必须绑定到适配器实现的类型化写入接口，并经过 `WritePipeline` 审批与核验（流程细节见 [写入安全与隐私边界](../security/verified-writes.md)）。
 
-## 一、Skill 包结构与加载校验
+## 一、声明式写操作注册（`OperationSpec` / `OperationRegistry`）
 
-加载 Skill 目录时，`src/web_operation_agent/skills/artifacts.py` 会将其构建为不可变内容寻址快照（`SkillArtifact`），运行期不允许动态改写文件或沿软链接越界读取。
+面向 `ModelDrivenTurnExecutor` 与声明式 SDK（`require_skill_for_writes=False`），适配器通过单一真相来源的 `OperationRegistry`（`src/web_operation_agent/business/operation_spec.py`）统一声明专用与常驻写操作，不再重复维护多份 Markdown 规程：
+
+- **`OperationSpec`**：不可变写操作声明，包含 `name`、`entity`、`label`、`kind`（如 `"dedicated"`、`"compiled_create"`、`"compiled_update"`、`"compiled_status"`）、`mode`（`"propose_operation"` 或 `"direct"`）、`domain_id`、`entities`/`related_entities`、`required`/`relations`/`defaults`，简明 `preconditions`/`validation_rules`/`side_effects`/`use_when`/`not_for` 规则说明，可选 `dangerous_when` 危险确认谓词（在生成审批提案前由核心 `dangerous_unconfirmed` 门禁统一拦截），以及确定性的 `spec_sha256` 摘要。
+- **`OperationExclusionSpec`**：显式登记不提供直接 API 创建/修改的实体及原因（例如复杂主子表或含上传控件的表单，自动引导走预填交接）。
+- **按轮选路与按需检索**：回合开始时，核心 `select_operations()`（`src/web_operation_agent/business/operation_selector.py`）根据用户请求和当前上下文实体筛选相关 `OperationSpec`，注入紧凑完整参数签名（`format_contract_line()`）。回合中途切换目标对象时，模型可调用 `find_operations(query)` 按需检索当前操作员可见的写操作声明，并通过 `propose_operation(operation, inputs)` 发起专用写提案（`update_record`、`create_record`、`toggle_record_status` 等常驻编译写保持直调工具）。
+- **摘要绑定与防篡改（fail-closed）**：`BusinessToolRuntime` 在 `prepare_mutation` 阶段将 `OperationSpec.spec_sha256` 绑定到 `BusinessMutationProposal.operation_spec_digest`（参与 `content_digest` 计算），并在 `execute_mutation` 派发前重新校验实时注册表中的规格摘要。
+
+### 传统 Skill 规程包（`SKILL.md` / `agents/woa.toml`）
+
+传统 `AgentTurnExecutor` 宿主（`require_skill_for_writes=True`）仍兼容不可变内容寻址快照（`SkillArtifact`，`src/web_operation_agent/skills/artifacts.py`），运行期不允许动态改写文件或沿软链接越界读取：
 
 ```text
 skills/<kebab-case-name>/
@@ -22,7 +31,7 @@ skills/<kebab-case-name>/
 
 - **体积与文件上限**：单文件 `<= 64 KiB`（`MAX_FILE_BYTES = 65536`）、整包 `<= 512 KiB`（`MAX_PACKAGE_BYTES = 524288`）、最多 `64` 个文件；仅允许安全扩展名（`.md`, `.txt`, `.csv`, `.json`, `.toml`, `.yaml`, `.yml`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.svg`），拒绝软链接、反斜杠与路径穿越。
 - **`SKILL.md` YAML 头**：不超过 `8 KiB`，禁止 YAML 锚点、别名与自定义 Tag；仅允许 `name`、`description`、`license`、`compatibility`、`metadata`、`allowed-tools` 六个键。`name` 须符合 `[a-z0-9]+(?:-[a-z0-9]+)*` 且与目录名一致（`allowed-tools` 仅作提示，不授予实际权限）。
-- **正文五段约定（参考 `examples/yudao/`）**：
+- **正文五段约定**：
   1. **适用目标**：说明该 Skill 负责的实体创建或维护场景。
   2. **相邻目标**：点明容易混淆但不属于本 Skill 的业务对象。
   3. **所需用户信息**：必填字段、缺失时必须追问的规则，以及需保留原文的字段。

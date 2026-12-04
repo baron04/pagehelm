@@ -1,4 +1,4 @@
-"""Compiled Java/UI source rules, repository source, playbooks, and Skill packages."""
+"""Compiled Java/UI source rules and repository source."""
 from __future__ import annotations
 
 import importlib
@@ -8,8 +8,6 @@ _EXPORTS = {
     "ListView": ".ui_source",
     "UiSource": ".ui_source",
     "YudaoSource": ".source",
-    "domain_playbooks": ".skill_packages",
-    "packaged_skills": ".skill_packages",
     "repository_source": ".repository",
     "repository_tree": ".repository",
 }

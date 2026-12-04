@@ -1,3 +1,0 @@
-schema_version = 1
-write_operations = ["system_dept_create", "system_dept_update", "system_user_update"]
-scope_entities = ["system/dept", "system/user", "system/post"]

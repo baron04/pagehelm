@@ -34,8 +34,8 @@ PageHelm is divided into three layers: the **first-party browser Runtime** (`ass
 | Application Adapter & Domain Skills
 |  - Identity / Entity / Page / Form ports (declarative SDK:
 |    web_operation_agent.declarative)
-|  - Optional CompiledWrites, ConventionWritePort / SubmitPort
-|  - Optional allowlisted SourceTree, domain_playbooks, and SKILL.md
+|  - Optional OperationRegistry, CompiledWrites, ConventionWritePort / SubmitPort
+|  - Optional allowlisted SourceTree, domain packs, and legacy SKILL.md packs
 +-----------------------------------------------------------------------+
 ```
 

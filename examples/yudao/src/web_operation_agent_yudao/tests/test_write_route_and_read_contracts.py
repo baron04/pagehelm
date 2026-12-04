@@ -21,7 +21,6 @@ from web_operation_agent_yudao.goal_compat.page_goals import NativePageGoalPort
 from web_operation_agent_yudao.reads.filter_semantics import FilterSemantics
 from web_operation_agent.execution.turn_tables import TurnTables
 from web_operation_agent_yudao.rules.java_scan import parse_resp_vo_code_bindings
-from web_operation_agent_yudao.rules.skill_packages import domain_playbooks
 from web_operation_agent_yudao.rules.ui_source import _derived_columns, _literal_column_labels
 from web_operation_agent_yudao.writes.convention_writes import YUDAO_WRITE_ROUTE_CAPABILITY
 
@@ -232,7 +231,6 @@ class Phase50CtrlBaseTests(unittest.TestCase):
         self.assertIn("系统当前日历月=2026-11", note)
         self.assertIn("当前会计期=2026-03（year=2026，period=3）", note)
         self.assertIn("2026-03", vals)
-        self.assertNotIn("（成交）", domain_playbooks().get("crm-sales", ""))
 
         # _note_sql_receipt_values accepts t1_sib results
         from web_operation_agent.execution.value_source import SourceLedger

@@ -297,14 +297,16 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         self.assertFalse(_business_handoff_ready(list_obs, voucher_btn, "保存", list_target=False))
 
     def test_system_notice_update_symmetry_registered_in_skill_and_contracts(self):
-        from web_operation_agent_yudao.rules.skill_packages import packaged_skills
+        from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
         from web_operation_agent_yudao.writes.write_definitions import BACKEND_WRITE_ATOMICITY, RECORD_OPERATIONS
 
         self.assertIn("system_notice_update", RECORD_OPERATIONS)
         self.assertIn("system_notice_update", BACKEND_WRITE_ATOMICITY)
-        reg = packaged_skills(include_convention_mutation=False)
-        notice_skill = next(s for s in reg.artifacts if s.name == "system-notice-maintenance")
-        self.assertEqual(notice_skill.write_operations, ("system_notice_create", "system_notice_update"))
+        reg = build_yudao_operation_specs()
+        self.assertEqual(
+            {s.name for s in reg.for_entity("system/notice")},
+            {"system_notice_create", "system_notice_update"},
+        )
 
     def test_edit_form_ambiguity_guard_blocks_handoff_before_highlighting_submit(self):
         loop = object.__new__(YudaoTurnExecutor)

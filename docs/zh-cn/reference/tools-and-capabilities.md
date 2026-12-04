@@ -36,15 +36,17 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 - **`compute(operation, dataset_ref, ...)`**：在服务端已读取数据集上执行 `Decimal` 运算（`filter`、`count`、`sum`、`min`、`max`、`argmin`、`argmax`）。
 - **`sql` 与 `date_range`（`TurnTables`）**：在绑定内存 SQLite 表的适配器上执行单条只读 `SELECT` / `WITH` 查询，随后通过 `finish(table_ref=...)` 渲染 `<DataTable>`。
 
-### 追问、能力发现、Skill 与表单提交工具
+### 追问、写操作发现、写入提案与表单提交工具
 
 | 工具名 | 参数 | 说明 |
 | --- | --- | --- |
 | `ask_user` | `question`、`response_kind`、`choice_ids` | 缺少必填条件或存在目标歧义时暂停追问；用户回复只作任务输入，不等同写审批 |
 | `withdraw_request` | `{}` | 操作员取消请求时撤回待定追问 |
 | `check_capability` | `{}` | 涉及数据修改但当前无可用写工具时，检查主体已装写入能力后再说明限制 |
-| `load_skill` | `skill_id` | 按需加载 `SKILL.md` 领域规程；本身不授予工具或权限 |
-| `enter_skill_app` / `open_skill_route` | `skill_id`、`bindings?` | 按核验后的 Skill 只读路由进入模块或详情页 |
+| `find_operations` | `query` | 按需检索当前操作员可见的 `OperationSpec` 写操作声明与紧凑参数契约（在 `WOA_READ_ONLY`、只读问句或仅预填草稿回合隐藏） |
+| `propose_operation` | `operation`、`inputs` | 经 `WritePipeline` 审批、互斥派发与同账号回读核验发起专用类型化写提案（`update_record` / `create_record` / `toggle_record_status` 等常驻编译写保持直调工具） |
+| `load_skill` | `skill_id` | 传统 `AgentTurnExecutor` 工具：按需加载 `SKILL.md` 领域规程；本身不授予工具或权限 |
+| `enter_skill_app` / `open_skill_route` | `skill_id`、`bindings?` | 传统 `AgentTurnExecutor` 工具：按核验后的 Skill 只读路由进入模块或详情页 |
 | `request_submit` | `index` | 触发 `WritePipeline.run_submit_pipeline`：读取表单或行内动作、校验值来源、展示审批卡，批准后点击一次并回读（页面表单默认 `allow_form_submit=False`，自动降级为预填交接） |
 
 ### 按需启用的 `SourceTree` 源码检索工具
@@ -87,7 +89,7 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 
 向操作员输出最终结果或推进副作用前，系统根据 `TurnTrace` 与证据链执行代码级检查：
 
-### 核心级检查（`CORE_CHECK_SPECS`，7 项）
+### 核心级检查（`CORE_CHECK_SPECS`，8 项）
 
 | 检查项 | 检查目标 |
 | --- | --- |
@@ -98,8 +100,9 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 | `failed_read_repeated` | 阻止相同失败参数在同一轮内重复调用 |
 | `same_step_stalled` | 识别页面指纹无变化的停滞循环 |
 | `model_answer_not_delivered` | 确保正常结束的回合一定产出可展示的交付内容 |
+| `dangerous_unconfirmed` | 命中 `OperationSpec.dangerous_when` 的不可逆或逆向动作须在前一轮获得操作员明确确认后才允许发起提案 |
 
-### 适配器扩展检查（参考适配器 15 项示例）
+### 适配器扩展检查（参考适配器示例）
 
-- **读写边界与草稿纪律**：`read_only_question`、`draft_only`、`dangerous_unconfirmed`、`unrequested_draft_field`、`draft_handoff_required`
+- **读写边界与草稿纪律**：`read_only_question`、`draft_only`、`unrequested_draft_field`、`draft_handoff_required`（以及适配器侧定制的 `dangerous_unconfirmed` 引导文案）
 - **交付完整性与界面一致性**：`delivery_sensitive`、`delivery_missing_receipt`、`delivery_foreign_receipt`、`delivery_page_handoff`、`delivery_page_home`、`delivery_dialog_missing`、`delivery_page_masked`、`delivery_write_unverified`、`delivery_page_obligation`、`delivery_incomplete`

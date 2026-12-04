@@ -1600,37 +1600,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
     def _with_not_executed(self, s, turn, answer):
         return self._clean_answer(super()._with_not_executed(s, turn, answer))
 
-    def _precheck_load_skill(self, s, writes, skill_name: str, turn: dict) -> LoopToolResult | None:
-        if writes is None or not str(skill_name or "").strip():
-            return None
-        token = str(skill_name).strip()
-        ops: list[str] = []
-        catalog = getattr(writes, "catalog", None)
-        if callable(catalog):
-            for skill, defs in catalog():
-                def_names = [getattr(d, "name", "") for d in (defs or ()) if getattr(d, "name", "")]
-                if token in (skill.name, skill.skill_id) or token in def_names:
-                    ops = def_names or list(getattr(skill, "write_operations", ()) or ())
-                    break
-        if not ops and hasattr(writes, "owner_for_operation"):
-            if writes.owner_for_operation(token) is not None:
-                ops = [token]
-        if not ops:
-            return None
-        ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
-        req = str((ctx.current_request if ctx is not None else "") or getattr(getattr(s, "message", None), "text", "") or "")
-        is_create_req = bool(re.search(r"新建|新增|创建|添加|建立|发布|录[一]?[张条份笔]|登记", req))
-        prioritized = (
-            [op for op in ops if op.endswith("_create")]
-            if is_create_req and any(op.endswith("_create") for op in ops)
-            else ops
-        )
-        for op in prioritized:
-            amb = self._check_hub_write_ambiguity(s, op, {}, turn=turn)
-            if amb is not None:
-                return amb
-        return None
-
     def _precheck_propose(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
         dup_create = self._check_duplicate_verified_create(s, operation, inputs, turn=turn)
         if dup_create is not None:

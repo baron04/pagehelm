@@ -131,18 +131,6 @@ TOOLS = [
         ["status", "answer"]),
 ]
 
-#: Offered only in a turn whose deployment enables business writes. The operations of a
-#: loaded Skill join them as tools of their own, with the installed input schemas.
-WRITE_TOOLS = [
-    _tool("load_skill", "加载一个已安装的 Skill：返回它的做法说明，并让它的写入操作成为可以调用的工具。"
-          "只在用户要求办理它覆盖的事情时加载。", {
-        "skill": {"type": "string", "description": "Skill 的名字，取自“已安装的 Skill”清单"}}, ["skill"]),
-    _tool("read_skill_resource", "读取已加载 Skill 里一份没有随说明给出的参考资料。", {
-        "skill": {"type": "string"}, "path": {"type": "string", "description": "如 references/x.md"}},
-        ["skill", "path"]),
-]
-#: What a Skill's instructions and references may add to the conversation when it is loaded.
-_SKILL_CHARS = 8_000
 #: Proposals a turn may have refused before anyone was asked; then it stops proposing.
 _WRITE_CORRECTIONS = 3
 _OPERATION_NOTE = "【写入提案】先给用户看批准卡片，用户批准后程序执行一次并回读核对；不批准就不执行。"
