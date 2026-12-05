@@ -7,12 +7,8 @@ import unittest
 from web_operation_agent.execution.action_admission import (
     ActionAdmission, ActionAdmissionRefused, ActionEffect, ActionPermit, ActionResultPending)
 from web_operation_agent.execution.product import AgentTurnConfig
-from web_operation_agent.execution.session import ServerAgentSession, TaskSpec
 from web_operation_agent.schemas import ActionReceipt, ElementRef, PageObservation
-from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent.tests.goal.test_data_read_tools import context
-from web_operation_agent.tests.support.execution import _Browser, _Chat, _Control
-from web_operation_agent.tests.support.route_fixture import FIXTURE_ROUTE_PORT
 from web_operation_agent.transport.protocol import _remote_args_echo
 
 
@@ -228,130 +224,7 @@ class ActionAdmissionTests(unittest.TestCase):
                 AgentTurnConfig(**config)
 
 
-class GuardedBrowser(_Browser):
-    navigated = True
-
-    def execute(self, action, args=None, expect_navigation=False):
-        receipt = super().execute(action, args, expect_navigation=expect_navigation)
-        receipt.write_guard_held = True
-        receipt.url_after = receipt.observation.url
-        receipt.navigated = self.navigated
-        return receipt
 
 
-class EffectLoopTests(unittest.TestCase):
-    def execute(self, policy, calls, after=None, navigated=True, before=None,
-                prompt="Use the page controls", **kwargs):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        browser = GuardedBrowser([before or page(), after or page(2, selected=True), page(3, selected=True)])
-        browser.navigated = navigated
-        chat = _Chat(calls)
-        session = ServerAgentSession(task=TaskSpec("task", prompt), chat=chat,
-            browser=browser, control=_Control([[] for _ in range(8)]),
-            ledger=SessionLedger(Path(directory.name) / "audit", "run"),
-            disabled_actions=frozenset(), action_policy=policy, page_write_guard=True,
-            principal=context(application="fixture.app").principal,
-            session_id="session", turn_id="turn", application_routes=FIXTURE_ROUTE_PORT,
-            **kwargs)
-        session.entry_observation = browser.pages[0]
-        result = session.run()
-        return result, session, browser, chat
-
-    def test_newly_admitted_disabled_action_returns_to_same_agent(self):
-        result, session, browser, chat = self.execute(Policy(), [
-            ("click", {"ref": "e1"}), ("finish", {"done": False, "why": "stop"})])
-        self.assertEqual(["click"], [n for n, _ in browser.done])
-        self.assertEqual(1, len(session.ledger.of_kind("action_effect_verified")))
-        self.assertEqual(2, len(chat.seen))
-        tools = {t["function"]["name"] for t in session.tool_schemas()}
-        self.assertIn("fill", tools)
-        self.assertNotIn("submit", tools)
-
-    def test_unsafe_effect_is_refused_without_browser_dispatch(self):
-        _, session, browser, _ = self.execute(Policy(ActionEffect.PERSISTENT), [
-            ("fill", {"ref": "e2", "value": "private synthetic"}),
-            ("finish", {"done": False, "why": "stop"})])
-        self.assertEqual(["observe"], [n for n, _ in browser.done])
-        self.assertEqual("unsafe_effect", session.ledger.of_kind("action_effect_refused")[0]["error_code"])
-
-    def test_verified_identical_rows_still_record_a_completed_read_interaction(self):
-        policy = Policy()
-        policy.verify = lambda permit, intent, receipt, *, observation, **kw: bool(
-            observation.page_read and observation.page_read["revision"] == 2)
-        after = replace(page(2), page_read={"path": "/api/records", "query_digest": "a" * 64,
-            "query_fields": {}, "revision": 2, "page": 2, "page_size": 10, "rows": 10, "total": 20})
-        _, session, browser, _ = self.execute(policy, [
-            ("click", {"ref": "e1"}), ("finish", {"done": False, "why": "stop"})], after=after, navigated=False)
-        self.assertEqual(["click"], [n for n, _ in browser.done])
-        self.assertEqual({"kind": "page_interaction", "action": "click", "url": after.url},
-                         session._answer_action_receipt)
-        self.assertEqual(1, len(session.ledger.of_kind("action_effect_verified")))
-
-    def test_unverified_acknowledged_action_is_not_repeated_or_reported_complete(self):
-        result, session, browser, chat = self.execute(Policy(), [
-            ("click", {"ref": "e1"}), ("click", {"ref": "e1"})], after=page(2))
-        self.assertEqual("agent_refused", result.terminal_reason)
-        self.assertEqual(["click"], [n for n, _ in browser.done])
-        self.assertEqual(1, len(chat.seen))
-        self.assertTrue(session.ledger.of_kind("action_effect_refused")[0]["dispatched"])
-
-    def test_cancel_during_admission_prevents_dispatch_and_next_model_call(self):
-        stopped = [False]
-        policy = Policy()
-        original = policy.admit
-        def admit(*args, **kwargs):
-            result = original(*args, **kwargs)
-            stopped[0] = True
-            return result
-        policy.admit = admit
-        result, _, browser, chat = self.execute(policy, [("click", {"ref": "e1"})],
-                                                cancelled=lambda: stopped[0])
-        self.assertEqual("user_cancelled", result.terminal_reason)
-        self.assertEqual([], browser.done)
-        self.assertEqual(1, len(chat.seen))
-
-    def test_pending_result_returns_to_same_agent_without_repeating_the_action(self):
-        result, session, browser, chat = self.execute(Policy(), [
-            ("click", {"ref": "e1"}), ("click", {"ref": "e1"}),
-            ("finish", {"done": True}), ("observe", {}),
-            ("finish", {"done": True})], after=replace(page(2), render_state="pending"))
-        self.assertEqual("agent_finished", result.terminal_reason)
-        self.assertEqual(["click", "observe"], [n for n, _ in browser.done])
-        self.assertEqual(1, len(session.ledger.of_kind("action_effect_pending")))
-        self.assertEqual(1, len(session.ledger.of_kind("action_effect_verified")))
-        self.assertEqual(2, len(session.ledger.of_kind("pending_action_tool_refused")))
-        self.assertIsNone(session._pending_action)
-        self.assertEqual(5, len(chat.seen))
-
-    def test_pending_result_can_end_unable_and_cannot_claim_success(self):
-        result, session, browser, _ = self.execute(Policy(), [
-            ("click", {"ref": "e1"}), ("finish", {"done": False, "why": "cannot verify"})],
-            after=replace(page(2), render_state="pending"))
-        self.assertEqual("agent_refused", result.terminal_reason)
-        self.assertEqual(["click"], [n for n, _ in browser.done])
-        self.assertEqual([], session.ledger.of_kind("action_effect_verified"))
-
-    def test_failed_async_postcondition_ends_without_another_click(self):
-        policy = Policy()
-        policy.verify = lambda *a, **k: False
-        result, session, browser, chat = self.execute(policy, [
-            ("click", {"ref": "e1"}), ("observe", {}), ("click", {"ref": "e1"})],
-            after=replace(page(2), render_state="pending"))
-        self.assertEqual("agent_refused", result.terminal_reason)
-        self.assertEqual(["click", "observe"], [n for n, _ in browser.done])
-        self.assertEqual(2, len(chat.seen))
-        self.assertEqual([], session.ledger.of_kind("action_effect_verified"))
-
-    def test_application_pending_on_ready_page_cannot_record_an_arrival(self):
-        policy = Policy()
-        def pending(*args, **kwargs):
-            raise ActionResultPending()
-        policy.verify = pending
-        result, session, browser, _ = self.execute(policy, [
-            ("goto", {"url": "/list"}), ("finish", {"done": True}),
-            ("finish", {"done": False, "why": "cannot verify"})])
-        self.assertEqual("agent_refused", result.terminal_reason)
-        self.assertIsNone(session._answer_action_receipt)
-        self.assertEqual(["goto"], [n for n, _ in browser.done])
-        self.assertEqual(1, len(session.ledger.of_kind("pending_action_tool_refused")))
+if __name__ == "__main__":
+    unittest.main()

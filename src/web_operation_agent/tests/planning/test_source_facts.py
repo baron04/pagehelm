@@ -13,8 +13,8 @@ from web_operation_agent.answer.conclusion import ConclusionRefused
 from web_operation_agent.answer.evidence import (Origin, QueryEvidence, SourceEvidence,
                                                   SourceHistoryEvidence, TurnEvidence)
 from web_operation_agent.composition.sources import SourceCapability
-from web_operation_agent.execution.knowledge_tools import lookup_source, lookup_source_history
-from web_operation_agent.execution.session import LabApparatus, ServerAgentSession, TaskSpec
+from web_operation_agent.execution.model_sources import TurnSources
+from web_operation_agent.privacy import SessionHandoffPolicy
 from web_operation_agent.planning.source_facts import (CompiledSourceLookup, SourceFact,
                                                        SourceFactIndex, SourceHit,
                                                        SourceLookup, _fit, fact_index,
@@ -22,9 +22,7 @@ from web_operation_agent.planning.source_facts import (CompiledSourceLookup, Sou
 from web_operation_agent.planning.source_history import SourceHistoryHit
 from web_operation_agent.schemas import EvidenceRef, SourceMap, SourceRelation
 from web_operation_agent.state.ledger import SessionLedger
-from web_operation_agent.tests.support.execution import _Browser, _Chat, _Control, _obs
 from web_operation_agent.tests.support.planning import _map
-from web_operation_agent.tests.support.route_fixture import FIXTURE_ROUTE_PORT
 
 
 def _with_guard(source_map: SourceMap) -> SourceMap:
@@ -290,55 +288,56 @@ class SourceAnswerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source_map = _with_guard(_map(root))
-            base = dict(
-                application_routes=FIXTURE_ROUTE_PORT,
-                task=TaskSpec("T", "Who changed the refusal?"),
-                lab=LabApparatus(arm="P"), chat=_Chat([]), browser=_Browser([_obs(1)]),
-                control=_Control([]), ledger=SessionLedger(root / "history.jsonl", "history"))
-            session = ServerAgentSession(**base, source=SourceCapability(
-                source_map=source_map, runtime_source=True,
-                history=_FixedHistory(source_map.release)))
-            result = lookup_source_history(
-                session, "blame", path="rules.py", start_line=3, end_line=3)
-            self.assertTrue(result.startswith("history#1 [blame]"))
-            self.assertIsInstance(session.evidence.get("history#1"), SourceHistoryEvidence)
+            tools = TurnSources(
+                SourceCapability(
+                    source_map=source_map, runtime_source=True,
+                    history=_FixedHistory(source_map.release),
+                ),
+                SessionHandoffPolicy.extending(()),
+                SessionLedger(root / "history.jsonl", "history"),
+            )
+            result = tools.execute(
+                "lookup_source_history",
+                {"kind": "blame", "path": "rules.py", "start_line": 3, "end_line": 3},
+            )
+            self.assertIn("history#1 ", result.feedback)
+            self.assertIsInstance(tools.evidence.get("history#1"), SourceHistoryEvidence)
 
-            unavailable = ServerAgentSession(**{**base,
-                "ledger": SessionLedger(root / "unavailable.jsonl", "unavailable")},
-                source=SourceCapability(source_map=source_map, runtime_source=True,
-                                        history_unavailable_reason="no .git in image"))
-            self.assertEqual(
-                "Source history unavailable: no .git in image",
-                lookup_source_history(unavailable, "commits", path="rules.py"))
+            unavailable = TurnSources(
+                SourceCapability(
+                    source_map=source_map, runtime_source=True,
+                    history_unavailable_reason="no .git in image",
+                ),
+                SessionHandoffPolicy.extending(()),
+                SessionLedger(root / "unavailable.jsonl", "unavailable"),
+            )
+            unavail_res = unavailable.execute(
+                "lookup_source_history", {"kind": "commits", "path": "rules.py"}
+            )
+            self.assertEqual(unavail_res.state, "unavailable")
+            self.assertEqual(unavail_res.error_code, "source_history_unavailable")
 
     def test_runtime_lookup_mints_one_stable_reference_for_exact_source_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source_map = _with_guard(_map(root))
-            session = ServerAgentSession(
-                application_routes=FIXTURE_ROUTE_PORT,
-                task=TaskSpec("T", "Why can a tray not be sprouted twice?"),
-                lab=LabApparatus(arm="P"), chat=_Chat([]),
-                browser=_Browser([_obs(1)]), control=_Control([]),
-                ledger=SessionLedger(root / "source.jsonl", "source"),
-                source=SourceCapability(source_map=source_map, runtime_source=True))
-            session.served_webapps = {"glasshouse"}
-
-            first = lookup_source(session, "already sprouting tray", _obs(1))
-            first_ids = tuple(ref for ref in session.evidence.ids()
+            tools = TurnSources(
+                SourceCapability(source_map=source_map, runtime_source=True),
+                SessionHandoffPolicy.extending(()),
+                SessionLedger(root / "source.jsonl", "source"),
+            )
+            first = tools.execute("lookup_source", {"query": "already sprouting tray"})
+            first_ids = tuple(ref for ref in tools.evidence.ids()
                               if ref.startswith("source#"))
-            second = lookup_source(session, "already sprouting tray", _obs(1))
+            second = tools.execute("lookup_source", {"query": "already sprouting tray"})
 
-        self.assertTrue(first.lines[0].startswith("source#1 ["))
-        self.assertTrue(second.lines[0].startswith("source#1 ["))
-        self.assertEqual(tuple(ref for ref in session.evidence.ids()
+        self.assertIn("source#1 ", first.feedback)
+        self.assertIn("source#1 ", second.feedback)
+        self.assertEqual(tuple(ref for ref in tools.evidence.ids()
                                if ref.startswith("source#")), first_ids)
-        held = session.evidence.get("source#1")
+        held = tools.evidence.get("source#1")
         self.assertEqual(held.release, source_map.release)
-        self.assertEqual(held.sha256, first.refs[held.citation].sha256)
-        self.assertTrue(session.evidence.has_source_evidence())
-        self.assertFalse(session._answers.answer_mode)
-        self.assertGreaterEqual(first.stats["facts_shown"], 1)
+        self.assertTrue(tools.evidence.has_source_evidence())
 
 
 if __name__ == "__main__":

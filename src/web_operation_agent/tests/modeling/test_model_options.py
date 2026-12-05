@@ -12,7 +12,6 @@ from unittest.mock import patch
 from web_operation_agent.modeling import client as M
 from web_operation_agent.modeling.reasoning import (
     ReasoningScenario, REASONING_FIELDS, request_options, scenario_options)
-from web_operation_agent.tests.support.session_fixture import SessionFixture
 
 
 class Policy(unittest.TestCase):
@@ -766,70 +765,6 @@ class ReasoningScenarios(unittest.TestCase):
             request_options("gpt-5.4", "https://api.openai.com/v1", default_sr),
             {"reasoning_effort": "low"},
         )
-class WhatTheAgentIsToldAfterAWrite(unittest.TestCase):
-    """After a write is permitted, the agent may stop and verify instead of submitting again."""
-
-    def _rendered(self, state):
-        from web_operation_agent.execution.session import ServerAgentSession, _render_observation
-        from web_operation_agent.schemas import (SCHEMA_VERSIONS, ActionReceipt, ElementRef,
-                                                 PageObservation)
-        obs = PageObservation(schema_version=SCHEMA_VERSIONS["PageObservation"], epoch=1,
-                              url="http://app/x", title="T", landmarks=[],
-                              elements=[ElementRef("e1", "link", "L", "a", 1)], messages=[])
-        rec = ActionReceipt(schema_version=SCHEMA_VERSIONS["ActionReceipt"], command_id="c",
-                            action="click", args_echo={}, ok=True, url_before="a",
-                            url_after="b", navigated=True)
-        fixture = SessionFixture()
-        try:
-            return fixture.session()._render(obs, rec, "", {"state": state})
-        finally:
-            fixture.close()
-
-    def test_a_permitted_write_offers_the_choice_of_stopping(self):
-        from web_operation_agent.execution.grounding import WRITE_PERMITTED
-        text = self._rendered(WRITE_PERMITTED)
-        self.assertIn("call finish", text)
-
-    def test_it_no_longer_states_the_write_as_a_fact(self):
-        """A consumed permit must not be described as a saved application change."""
-        from web_operation_agent.execution.grounding import WRITE_PERMITTED
-        low = self._rendered(WRITE_PERMITTED).lower()
-        self.assertNotIn("wrote to the application", low)
-        self.assertIn("does not establish that it was sent or saved", low)
-
-    def test_a_refused_write_is_not_invited_to_finish(self):
-        from web_operation_agent.execution.grounding import WRITE_REFUSED
-        text = self._rendered(WRITE_REFUSED)
-        self.assertIn("That request was not forwarded", text)
-        self.assertNotIn("call finish", text)
-
-
-class SessionRecoveryIsVisible(unittest.TestCase):
-    def test_the_action_ledger_carries_it_per_action(self):
-        from dataclasses import replace
-        from web_operation_agent.tests.support.execution import (
-            _Browser, _Chat, _Control, _obs, _session,
-        )
-
-        class ReloginBrowser(_Browser):
-            def execute(self, action, args=None, expect_navigation=False):
-                return replace(super().execute(action, args, expect_navigation),
-                               relogin=True)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            session = _session(
-                tmp,
-                _Chat([("click", {"ref": "e1"}),
-                       ("finish", {"done": False, "why": "done"})]),
-                ReloginBrowser([_obs(1), _obs(2)]),
-                _Control([[], [], []]),
-            )
-            session.run()
-            rows = [json.loads(line) for line in (Path(tmp) / "l.jsonl").read_text().splitlines()]
-
-        action = next(row for row in rows
-                      if row.get("event") == "action_receipt" and row.get("tool") == "click")
-        self.assertTrue(action["relogin"])
 
 
 if __name__ == "__main__":

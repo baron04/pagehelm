@@ -14,8 +14,8 @@ from web_operation_agent.privacy import (
     has_unredacted_session_handoff,
     redact_sensitive_assignments,
     redact_session_handoffs,
+    safe_tool_arguments as _safe,
 )
-from web_operation_agent.execution.session import _safe
 
 
 SHARED_REDACTION_CASES = json.loads(

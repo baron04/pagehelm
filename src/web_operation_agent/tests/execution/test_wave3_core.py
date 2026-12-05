@@ -1,35 +1,19 @@
 """Comprehensive unit tests for Wave 3 core execution, business, and UX contracts."""
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import replace
-import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
 
 from web_operation_agent.business.approvals import MutationApproval
-from web_operation_agent.business.write_pipeline import WritePipeline
-from web_operation_agent.execution import form_tools, harness as harness_mod, turn as turn_mod
-from web_operation_agent.execution.draft_handoff import handoff_draft
 from web_operation_agent.execution.harness import (
     HarnessTurnContext,
     ModelTurnState,
     TurnHarness,
 )
-from web_operation_agent.execution.model_loop import (
-    CORE_CHECK_SPECS,
-    ModelDrivenTurnExecutor,
-)
-from web_operation_agent.execution.model_loop_contracts import (
-    LoopToolResult,
-    PageActionOutcome,
-    VerificationResult,
-)
+from web_operation_agent.execution.model_loop_contracts import LoopToolResult
 from web_operation_agent.execution.native_submit import NativeSubmitMixin
-from web_operation_agent.execution.product import AgentTurnConfig, AgentTurnStatus
 from web_operation_agent.execution.receipt import TurnReceipt
 from web_operation_agent.execution.submit_contract import FormData, SubmitConventions
 from web_operation_agent.execution.turn_trace import TurnTrace
@@ -41,12 +25,9 @@ from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent.tests.execution.test_product_model_loop import (
     LoopFixture,
     call,
-    page,
     reply,
 )
-from web_operation_agent.tests.goal.test_data_read_tools import context as test_context
 from web_operation_agent.transport.panel_view import project_event
-from web_operation_agent.transport.protocol import _remote_args_echo
 
 
 def _obs_with_controls(epoch: int = 1, *, route: str = "/records", scope: str = "dialog-1") -> PageObservation:

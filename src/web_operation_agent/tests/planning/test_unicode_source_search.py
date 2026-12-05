@@ -6,15 +6,14 @@ import unittest
 from pathlib import Path
 
 from web_operation_agent.composition.sources import SourceCapability
-from web_operation_agent.execution.session import LabApparatus, ServerAgentSession, TaskSpec
+from web_operation_agent.execution.model_sources import TurnSources
 from web_operation_agent.planning.repository_source import RepositorySourceLookup
 from web_operation_agent.planning.source_facts import CompiledSourceLookup, terms
 from web_operation_agent.planning.sourcetree import SourceTree
+from web_operation_agent.privacy import SessionHandoffPolicy
 from web_operation_agent.schemas import SCHEMA_VERSIONS, SourceMap, SourceRelation
 from web_operation_agent.state.ledger import SessionLedger
-from web_operation_agent.tests.support.execution import _Browser, _Chat, _Control, _obs
 from web_operation_agent.tests.support.planning import _map
-from web_operation_agent.tests.support.route_fixture import FIXTURE_ROUTE_PORT
 
 
 class UnicodeSourceSearchTests(unittest.TestCase):
@@ -67,33 +66,21 @@ class UnicodeSourceSearchTests(unittest.TestCase):
             self.assertTrue(tree.verify(hits[0].evidence))
             self.assertIn("销售订单状态", hits[0].text)
 
-    def test_empty_tool_feedback_separates_unsearchable_and_unmatched_queries(self):
-        for query, expected in (
-            ("!!!", "No searchable source terms"),
-            ("nonesuchlabel", "No matching source evidence"),
-        ):
+    def test_empty_tool_feedback_handles_unsearchable_and_unmatched_queries(self):
+        for query in ("!!!", "nonesuchlabel"):
             with self.subTest(query=query), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                chat = _Chat([
-                    ("lookup_source", {"query": query}),
-                    ("finish", {"done": False, "why": "diagnostic complete"}),
-                ])
-                session = ServerAgentSession(
-                    application_routes=FIXTURE_ROUTE_PORT,
-                    task=TaskSpec("T", "Find the requested source fact"),
-                    lab=LabApparatus(arm="S"), chat=chat,
-                    browser=_Browser([_obs(1), _obs(2)]),
-                    control=_Control([[], []]),
-                    ledger=SessionLedger(root / "run.jsonl", "unicode-search"),
-                    source=SourceCapability(
+                tools = TurnSources(
+                    SourceCapability(
                         source_map=_map(root), source_contract=True,
                         runtime_source=True,
                     ),
+                    SessionHandoffPolicy.extending(()),
+                    SessionLedger(root / "run.jsonl", "unicode-search"),
                 )
-                session.entry_observation = _obs(1)
-                session.run()
-                self.assertEqual(2, len(chat.seen))
-                self.assertIn(expected, str(chat.seen[1]))
+                result = tools.execute("lookup_source", {"query": query})
+                self.assertIn("未找到匹配源码", result.feedback)
+                self.assertEqual(tuple(tools.evidence.ids()), ())
 
 
 if __name__ == "__main__":

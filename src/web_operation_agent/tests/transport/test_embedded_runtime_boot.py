@@ -1,26 +1,16 @@
 from __future__ import annotations
 
-from web_operation_agent.tests import browser_only
-
 import json
 import os
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from web_operation_agent.transport.gateway import EmbeddedGateway
-from web_operation_agent.transport.panel_view import panel_contract
-from web_operation_agent.state.ledger import SessionLedger
-from web_operation_agent.transport import (RemoteBrowserClient, RemoteSessionChannel,
-                                        RemoteSessionRegistry, TransportError)
-from web_operation_agent.schemas import ApprovalRequest
-from web_operation_agent.execution.session import LabApparatus, ServerAgentSession, TaskSpec
-from web_operation_agent.tests.support.execution import _Chat, _Control
+from web_operation_agent.transport import RemoteSessionChannel
 
 
 RUNTIME = Path(__file__).resolve().parents[2] / "web_runtime" / "assistant.js"

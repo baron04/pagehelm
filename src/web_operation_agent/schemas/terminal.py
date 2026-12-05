@@ -10,16 +10,14 @@ SCORABLE_TERMINAL_REASONS = frozenset({
     "step_budget",            # the agent used its whole step budget
     "wall_clock_budget",      # the run hit its wall-clock ceiling
     "token_budget",           # the run hit its input-token ceiling
-    "action_policy_budget",   # repeated pre-dispatch policy refusals exhausted recovery
     "agent_refused",          # the agent stopped and said it could not proceed
     "needs_input",            # the task paused for one bounded user clarification
+    "needs_clarification",    # the task paused for one bounded disambiguation choice
     "no_progress",            # an unchanged decision repeated after one recovery prompt
-    "planning_failed",        # the source arm could not produce a valid contract
     "approval_denied",        # the authenticated user declined the proposed effect
     "approval_expired",       # the visible confirmation elapsed before dispatch
     "operation_not_confirmed",  # working the page was not allowed before the card expired
     "user_cancelled",         # the authenticated user stopped the active task
-    "business_mutation_failed",  # a known-safe server write refusal was returned
     "business_mutation_blocked",  # an in-flight/unresolved business key refused dispatch
     "business_mutation_refused",  # an authoritative pre-dispatch business rule refused it
     "permission_denied",      # the actor's own authority refused the operation
@@ -36,6 +34,8 @@ INVALIDATING_TERMINAL_REASONS = frozenset({
     "approval_unavailable",   # the write-capable runner omitted its approval channel
     "approval_failed",        # the authenticated approval exchange failed before dispatch
     "observation_failed",     # a verified business effect survives a failed page follow-up
+    "page_observation_failed",  # a fresh page observation could not be read before action
+    "batch_cost_stop",        # batch-level spend guard halted the run before completion
 })
 
 #: A write may or may not have landed. Never scored, never retried.

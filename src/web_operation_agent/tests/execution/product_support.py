@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from web_operation_agent.execution import product, turn
+from web_operation_agent.execution import product
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.descriptor import (
     APPLICATION_ADAPTER_VERSION,
@@ -34,12 +34,10 @@ from web_operation_agent.answer.evidence import Origin, RecordEvidence
 from web_operation_agent.state.identity import PrincipalContext
 from web_operation_agent.modeling.client import ProviderError
 from web_operation_agent.business.mutation import SQLiteMutationJournal
-from web_operation_agent.execution.session import NO_LAB
 from web_operation_agent.execution.product import (
     AgentTurnConfig,
     AgentTurnError,
     AgentTurnErrorCode,
-    AgentTurnExecutor,
     AgentTurnMessage,
     AgentTurnStatus,
 )

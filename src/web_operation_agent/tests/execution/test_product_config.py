@@ -1,67 +1,43 @@
+"""Product turn config validation and ModelDrivenTurnExecutor boundary contracts."""
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from web_operation_agent.composition.binding import bind_application
-from web_operation_agent.composition.descriptor import (
-    APPLICATION_ADAPTER_VERSION,
-    ApplicationDescriptor,
-)
-from web_operation_agent.composition.ports import (
-    AnonymousIdentityPort,
-    ApplicationPorts,
-    ConservativeMutationReconciler,
-    DeclaredDataClassifier,
-    ResultPostconditionVerifier,
-)
-from web_operation_agent.answer.answering import StructuredQueryAnswer
-from web_operation_agent.business.runtime import (BusinessSelectionOption, BusinessSkill,
-                                          BusinessToolPermissionError, BusinessToolResult,
-                                          BusinessToolRuntime)
-from web_operation_agent.state.conversation import ConversationState
 from web_operation_agent.business.control import ReadOnlyControl
-from web_operation_agent.answer.evidence import Origin, RecordEvidence
-from web_operation_agent.state.identity import PrincipalContext
-from web_operation_agent.modeling.client import ProviderError
 from web_operation_agent.business.mutation import SQLiteMutationJournal
-from web_operation_agent.execution.session import NO_LAB
+from web_operation_agent.business.runtime import BusinessToolRuntime
+from web_operation_agent.composition.binding import bind_application
+from web_operation_agent.execution import harness as harness_mod
+from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
+from web_operation_agent.execution.model_loop_contracts import ModelLoopProfile
 from web_operation_agent.execution.product import (
     AgentTurnConfig,
     AgentTurnError,
     AgentTurnErrorCode,
-    AgentTurnExecutor,
-    AgentTurnMessage,
-    AgentTurnStatus,
 )
-from web_operation_agent.execution import turn
-from web_operation_agent.transport import RemoteSessionClosed
-from web_operation_agent.schemas import ApprovalDecision, ObservationEnvelope
-from web_operation_agent.tests.support.business import (
-    _Browser,
-    _Chat,
-    _Executor,
-    _MutationExecutor,
-    _observation,
-    _skill,
-    _write_skill,
-)
-from web_operation_agent.tests.support.route_fixture import (FIXTURE_APPLICATION_ID,
-                                                     FIXTURE_ROUTE_PORT, fixture_route)
-from web_operation_agent.tests.support.application import _InvoiceAdapter
-
-
+from web_operation_agent.schemas import POTENTIALLY_WRITING_ACTIONS
 from web_operation_agent.tests.execution.product_support import (
-    _BrokenAfterRunChannel, _Channel, _ClosingAfterRunChannel, _PageChangingBrowser,
-    _RemoteBrowser, _message, _principal,
+    _Channel,
+    _PageChangingBrowser,
+    _message,
+    _principal,
 )
+from web_operation_agent.tests.support.application import _InvoiceAdapter
+from web_operation_agent.tests.support.business import _Chat, _MutationExecutor, _write_skill
+
+
+class _EmptyGoalPort:
+    def capabilities(self):
+        return frozenset()
+
+
+def _profile() -> ModelLoopProfile:
+    return ModelLoopProfile("Read company data.", (), lambda obs, _m: obs.content, lambda _r, _c: "")
 
 
 class AgentTurnConfigTests(unittest.TestCase):
@@ -70,6 +46,7 @@ class AgentTurnConfigTests(unittest.TestCase):
             path = Path(tmp) / "turn.jsonl"
             config = AgentTurnConfig(
                 supported_scope="Read company data.", ledger_path=path)
+            self.assertEqual(config.disabled_actions, POTENTIALLY_WRITING_ACTIONS)
             with self.assertRaises(dataclasses.FrozenInstanceError):
                 config.step_budget = 9
 
@@ -91,7 +68,12 @@ class AgentTurnConfigTests(unittest.TestCase):
                 {"allow_clarification": 1},
                 {"allow_form_prefill": 1},
                 {"deterministic_read_navigation": 1},
+                {"policy_block_limit": 0},
+                {"policy_block_limit": True},
                 {"no_progress_repeat_limit": 1},
+                {"allow_page_facets": True},
+                {"allow_page_facets": True, "page_facet_policy": lambda _obs: True,
+                 "disabled_actions": frozenset({"apply_facet"})},
                 {"require_identity": 1},
                 {"deployment_profile": "staging"},
                 {"plain_business_answer_min_page_actions": -1},
@@ -115,110 +97,152 @@ class AgentTurnConfigTests(unittest.TestCase):
                     deployment_profile="test",
                 )
 
-    def test_production_mutation_composition_requires_a_durable_journal(self):
+    def test_production_mutation_composition_requires_operations_and_durable_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             skill = _write_skill(root / "write-skill.json")
-            memory_tools = BusinessToolRuntime((skill,), _MutationExecutor())
             config = AgentTurnConfig(
                 supported_scope="Create one company.",
                 ledger_path=root / "turn.jsonl",
                 allow_business_mutations=True,
                 require_identity=True,
             )
-            with self.assertRaisesRegex(ValueError, "configured mutation tool"):
-                AgentTurnExecutor(
-                    channel=_Channel(principal=_principal()), config=config,
-                    chat=_Chat([]), business_tools=None,
+            adapter = _InvoiceAdapter()
+            bound = bind_application(adapter)
+            with self.assertRaisesRegex(ValueError, "registered operations"):
+                ModelDrivenTurnExecutor(
+                    channel=_Channel(principal=_principal()),
+                    config=config,
+                    chat=_Chat([]),
+                    application=bound,
+                    goal_port=_EmptyGoalPort(),
+                    profile=_profile(),
                     control=ReadOnlyControl(),
-                    run_id_factory=lambda _message: "missing-write-tool",
-                )
-            with self.assertRaisesRegex(ValueError, "durable mutation journal"):
-                AgentTurnExecutor(
-                    channel=_Channel(principal=_principal()), config=config,
-                    chat=_Chat([]), business_tools=memory_tools,
-                    control=ReadOnlyControl(),
-                    run_id_factory=lambda _message: "unsafe-write",
+                    run_id_factory=lambda _message: "missing-ops",
                 )
 
+            class _OpsPort:
+                skills = None
+                tools = None
+
+                def invalidate_reads(self, entities=frozenset()):
+                    return None
+
+            memory_tools = BusinessToolRuntime((skill,), _MutationExecutor())
             durable_tools = BusinessToolRuntime(
                 (skill,), _MutationExecutor(),
                 mutation_journal=SQLiteMutationJournal(root / "mutations.sqlite3"),
             )
-            executor = AgentTurnExecutor(
-                channel=_Channel(principal=_principal()), config=config,
-                chat=_Chat([]), business_tools=durable_tools,
+            with_ops_mem = dataclasses.replace(
+                bound,
+                business_tools=memory_tools,
+                ports=dataclasses.replace(bound.ports, operations=_OpsPort()),
+            )
+            with self.assertRaisesRegex(ValueError, "durable journal"):
+                ModelDrivenTurnExecutor(
+                    channel=_Channel(principal=_principal()),
+                    config=config,
+                    chat=_Chat([]),
+                    application=with_ops_mem,
+                    goal_port=_EmptyGoalPort(),
+                    profile=_profile(),
+                    control=ReadOnlyControl(),
+                    run_id_factory=lambda _message: "unsafe-write",
+                )
+
+            with_ops_durable = dataclasses.replace(
+                bound,
+                business_tools=durable_tools,
+                ports=dataclasses.replace(bound.ports, operations=_OpsPort()),
+            )
+            executor = ModelDrivenTurnExecutor(
+                channel=_Channel(principal=_principal()),
+                config=config,
+                chat=_Chat([]),
+                application=with_ops_durable,
+                goal_port=_EmptyGoalPort(),
+                profile=_profile(),
                 control=ReadOnlyControl(),
                 run_id_factory=lambda _message: "durable-write",
             )
-            self.assertIs(executor.business_tools, durable_tools)
+            self.assertIs(executor.application.business_tools, durable_tools)
 
-    def test_memory_journal_requires_an_explicit_test_profile(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            skill = _write_skill(root / "write-skill.json")
-            tools = BusinessToolRuntime((skill,), _MutationExecutor())
-            executor = AgentTurnExecutor(
+            test_config = AgentTurnConfig(
+                supported_scope="Create one company.",
+                ledger_path=root / "turn-test.jsonl",
+                allow_business_mutations=True,
+                require_identity=True,
+                deployment_profile="test",
+            )
+            test_executor = ModelDrivenTurnExecutor(
                 channel=_Channel(principal=_principal()),
-                config=AgentTurnConfig(
-                    supported_scope="Create one company.",
-                    ledger_path=root / "turn.jsonl",
-                    allow_business_mutations=True,
-                    require_identity=True,
-                    deployment_profile="test",
-                ),
-                chat=_Chat([]), business_tools=tools,
+                config=test_config,
+                chat=_Chat([]),
+                application=with_ops_mem,
+                goal_port=_EmptyGoalPort(),
+                profile=_profile(),
                 control=ReadOnlyControl(),
                 run_id_factory=lambda _message: "test-write",
             )
-            self.assertIs(executor.business_tools, tools)
+            self.assertIs(test_executor.application.business_tools, memory_tools)
 
 
 class AgentTurnBoundaryTests(unittest.TestCase):
-    def _executor(self, root: Path, channel: _Channel) -> AgentTurnExecutor:
-        return AgentTurnExecutor(
+    URL = "https://ledger.example/invoices"
+
+    def _executor(self, root: Path, channel: _Channel, **config_kwargs) -> ModelDrivenTurnExecutor:
+        return ModelDrivenTurnExecutor(
             channel=channel,
             config=AgentTurnConfig(
-                supported_scope="Read company data.",
+                supported_scope="Read invoices.",
                 ledger_path=root / "session.jsonl",
+                **config_kwargs,
             ),
             chat=_Chat([]),
-            business_tools=None,
+            application=bind_application(_InvoiceAdapter()),
+            goal_port=_EmptyGoalPort(),
+            profile=_profile(),
             control=ReadOnlyControl(),
             run_id_factory=lambda _message: "turn-boundary",
+            verify=False,
         )
 
     def test_invalid_or_unbound_messages_raise_typed_errors_without_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            channel = _Channel(observation=False)
+            channel = _Channel(page_url=self.URL, observation=False)
             with self.assertRaises(AgentTurnError) as caught:
-                self._executor(root, channel).run_once(_message())
+                self._executor(root, channel).execute(_message(self.URL))
             self.assertEqual(
                 caught.exception.code, AgentTurnErrorCode.OBSERVATION_UNAVAILABLE)
             self.assertTrue(caught.exception.retryable)
             self.assertFalse((root / "session.jsonl").exists())
 
-            channel = _Channel()
+            channel = _Channel(page_url=self.URL)
             with self.assertRaises(AgentTurnError) as caught:
-                self._executor(root, channel).run_once(
-                    {**_message(), "unexpected": True})
+                self._executor(root, channel).execute(
+                    {**_message(self.URL), "unexpected": True})
             self.assertEqual(caught.exception.code, AgentTurnErrorCode.INVALID_MESSAGE)
 
     def test_message_from_an_old_page_is_rejected_before_a_run_id_is_allocated(self):
-        channel = _Channel(page_url="http://app.test/current")
+        channel = _Channel(page_url="https://ledger.example/current")
         called = []
         with tempfile.TemporaryDirectory() as tmp:
-            executor = AgentTurnExecutor(
+            executor = ModelDrivenTurnExecutor(
                 channel=channel,
                 config=AgentTurnConfig(
-                    supported_scope="Read company data.",
+                    supported_scope="Read invoices.",
                     ledger_path=Path(tmp) / "session.jsonl"),
-                chat=_Chat([]), business_tools=None, control=ReadOnlyControl(),
+                chat=_Chat([]),
+                application=bind_application(_InvoiceAdapter()),
+                goal_port=_EmptyGoalPort(),
+                profile=_profile(),
+                control=ReadOnlyControl(),
                 run_id_factory=lambda message: called.append(message) or "must-not-run",
+                verify=False,
             )
             with self.assertRaises(AgentTurnError) as caught:
-                executor.run_once(_message("http://app.test/old"))
+                executor.execute(_message("https://ledger.example/old"))
         self.assertEqual(caught.exception.code, AgentTurnErrorCode.STALE_MESSAGE)
         self.assertEqual(called, [])
 
@@ -226,17 +250,21 @@ class AgentTurnBoundaryTests(unittest.TestCase):
         called = []
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            executor = AgentTurnExecutor(
+            executor = ModelDrivenTurnExecutor(
                 channel=_Channel(),
                 config=AgentTurnConfig(
                     supported_scope="Read invoices.",
                     ledger_path=root / "session.jsonl"),
-                chat=_Chat([]), application=bind_application(_InvoiceAdapter()),
+                chat=_Chat([]),
+                application=bind_application(_InvoiceAdapter()),
+                goal_port=_EmptyGoalPort(),
+                profile=_profile(),
                 control=ReadOnlyControl(),
                 run_id_factory=lambda message: called.append(message) or "must-not-run",
+                verify=False,
             )
             with self.assertRaises(AgentTurnError) as caught:
-                executor.run_once(_message())
+                executor.execute(_message())
         self.assertEqual(
             caught.exception.code, AgentTurnErrorCode.APPLICATION_MISMATCH)
         self.assertEqual(called, [])
@@ -245,29 +273,26 @@ class AgentTurnBoundaryTests(unittest.TestCase):
     def test_identity_required_rejects_an_unbound_channel_before_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            executor = AgentTurnExecutor(
-                channel=_Channel(),
-                config=AgentTurnConfig(
-                    supported_scope="Read company data.",
-                    ledger_path=root / "session.jsonl", require_identity=True),
-                chat=_Chat([]), business_tools=None, control=ReadOnlyControl(),
-                run_id_factory=lambda _message: "must-not-run",
-            )
+            executor = self._executor(root, _Channel(page_url=self.URL), require_identity=True)
             with self.assertRaises(AgentTurnError) as caught:
-                executor.run_once(_message())
+                executor.execute(_message(self.URL))
             self.assertEqual(
                 caught.exception.code, AgentTurnErrorCode.IDENTITY_UNAVAILABLE)
             self.assertFalse((root / "session.jsonl").exists())
 
     def test_page_change_during_browser_start_is_rejected_before_planning(self):
-        channel = _Channel()
+        channel = _Channel(page_url=self.URL)
         with tempfile.TemporaryDirectory() as tmp:
             executor = self._executor(Path(tmp), channel)
-            with patch.object(turn, "RemoteBrowserClient", _PageChangingBrowser):
+            with patch.object(harness_mod, "RemoteBrowserClient", _PageChangingBrowser):
                 with self.assertRaises(AgentTurnError) as caught:
-                    executor.run_once(_message())
+                    executor.execute(_message(self.URL))
             events = [json.loads(line) for line in
                       (Path(tmp) / "session.jsonl").read_text().splitlines()]
         self.assertEqual(caught.exception.code, AgentTurnErrorCode.STALE_MESSAGE)
         self.assertTrue(caught.exception.retryable)
         self.assertEqual(events[-1]["event"], "turn_binding_rejected")
+
+
+if __name__ == "__main__":
+    unittest.main()

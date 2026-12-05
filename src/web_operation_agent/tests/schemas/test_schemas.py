@@ -13,10 +13,9 @@ class TerminalReasonContract(unittest.TestCase):
 
         import web_operation_agent.execution as ex
         from web_operation_agent.business.approvals import ApprovalWatch
-        from web_operation_agent.execution.session import ServerAgentSession
         modules = [importlib.import_module(f'{ex.__name__}.{m.name}')
                    for m in pkgutil.iter_modules(ex.__path__)]
-        emitted = _reasons_emitted_by(ServerAgentSession, ApprovalWatch, *modules)
+        emitted = _reasons_emitted_by(ApprovalWatch, *modules)
         self.assertTrue(emitted, "could not find any terminal reason in the runner source")
         S.assert_terminal_reason_contract(emitted, set(S.SCORABLE_TERMINAL_REASONS))
 
@@ -50,18 +49,13 @@ def _reasons_emitted_by(*classes) -> set[str]:
     src = "\n".join(inspect.getsource(cls if inspect.ismodule(cls)
                                       else inspect.getmodule(cls)) for cls in classes)
     found = set()
-    for m in re.finditer(r'_finish\(\s*result,\s*t0,\s*("[a-z_]+"|[a-z_]+\s+if)', src):
-        token = m.group(1)
-        if token.startswith('"'):
-            found.add(token.strip('"'))
-    # Collaborators return terminal values for the session to pass to ``_finish``. Keep
-    # discovering unknown literals at direct finish sites above, and add every already-known
+    for m in re.finditer(r'terminal_reason\s*(?:,\s*[a-zA-Z0-9_.]+\s*)?=\s*["\']([a-z_]+)["\']', src):
+        if m.group(1):
+            found.add(m.group(1))
+    # Collaborators return terminal values for the runner to settle. Keep discovering
+    # unknown literals at direct assignment sites above, and add every already-known
     # terminal literal used by those collaborators to the reachability side of the contract.
     found |= (set(re.findall(r'["\']([a-z_]+)["\']', src)) & set(S.TERMINAL_REASONS))
-    found |= set(re.findall(r'"(agent_finished|agent_refused|step_budget|wall_clock_budget|'
-                            r'token_budget|action_policy_budget|provider_error|transport_error|'
-                            r'indeterminate_write|operation_not_confirmed|'
-                            r'planning_failed|control_plane_error)"', src))
     return found
 
 

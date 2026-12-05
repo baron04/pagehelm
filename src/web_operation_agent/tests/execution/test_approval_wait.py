@@ -1,10 +1,4 @@
-"""Time spent waiting on a person's answer is theirs, not the turn's.
-
-A turn has a wall-clock budget for the assistant's own work. A confirmation used to spend
-it: with a two-minute turn budget, a card asked for after a minute of work could be
-answered for at most a minute, whatever its own validity said. The wait now moves the
-turn's deadline instead, and the operation waiting on the answer outlives that wait.
-"""
+"""Time spent waiting on a person's answer is theirs, not the turn's."""
 from __future__ import annotations
 
 import tempfile
@@ -12,12 +6,24 @@ import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 from web_operation_agent.business.approvals import ApprovalWatch
-from web_operation_agent.execution.session import ServerAgentSession, TaskSpec
+from web_operation_agent.business.control import ReadOnlyControl
+from web_operation_agent.composition.binding import bind_application
+from web_operation_agent.execution import harness as harness_mod
+from web_operation_agent.execution.harness import TurnHarness
+from web_operation_agent.execution.product import AgentTurnConfig
 from web_operation_agent.state.ledger import SessionLedger
-from web_operation_agent.tests.execution.product_support import _principal
-from web_operation_agent.tests.support.execution import _Browser, _Chat, _Control, _obs
+from web_operation_agent.tests.execution.product_support import (
+    _Channel,
+    _RemoteBrowser,
+    _message,
+    _principal,
+)
+from web_operation_agent.tests.support.application import _InvoiceAdapter
+from web_operation_agent.tests.support.business import _Chat
+from web_operation_agent.tests.support.execution import _obs
 
 
 @dataclass
@@ -55,31 +61,50 @@ class WaitingOnAPersonMovesTheDeadline(unittest.TestCase):
             reason, _ = watch.confirm_operation(1, _obs(1), action="goto", url="/y")
 
             self.assertEqual(reason, "")
-            # The context the person answered under reaches past the turn's deadline by the
-            # longest the answer may take.
             self.assertEqual(person.contexts[0].expires_at, deadline + 30_000)
             self.assertGreaterEqual(watch.waited_ms, 200)
             self.assertEqual(watch.deadline_ms, deadline + watch.waited_ms)
-            # An operation that waits on nobody is held to the turn's deadline, as before.
             self.assertEqual(watch.context(2, "read").expires_at, watch.deadline_ms)
 
-    def test_a_turn_is_not_ended_by_the_time_a_person_took(self):
+    def test_turn_harness_budget_is_not_exhausted_by_the_time_a_person_took(self):
+        url = "https://ledger.example/invoices"
+
+        class _SlowApprovalChannel(_Channel):
+            def wait_for_approval(self, request, *, timeout_s: float):
+                time.sleep(0.35)
+                return super().wait_for_approval(request, timeout_s=timeout_s)
+
         with tempfile.TemporaryDirectory() as tmp:
-            browser = _Browser([_obs(1), _obs(2, "http://app/y")])
-            session = ServerAgentSession(
-                task=TaskSpec("T", "open the other page"),
-                chat=_Chat([("goto", {"url": "/y"})]), browser=browser,
-                control=_Control([[], [], [], []]),
-                ledger=SessionLedger(Path(tmp) / "audit.jsonl", "wait"),
-                operation_confirmation=_SlowPerson(0.4), wall_budget_s=0.3,
-                operation_hold_s=30)
-            session.entry_observation = browser.pages[0]
+            channel = _SlowApprovalChannel(
+                page_url=url,
+                principal=_principal(application_id="ledger-demo"),
+            )
+            harness = TurnHarness(
+                channel=channel,
+                config=AgentTurnConfig(
+                    supported_scope="Open the invoice.",
+                    ledger_path=Path(tmp) / "audit.jsonl",
+                    wall_budget_s=1,
+                    confirm_page_operations=True,
+                ),
+                chat=_Chat([]),
+                application=bind_application(_InvoiceAdapter()),
+                control=ReadOnlyControl(),
+                run_id_factory=lambda _m: "wait-harness",
+            )
+            with patch.object(harness_mod, "RemoteBrowserClient", _RemoteBrowser):
+                state, _ = harness.bind_turn(_message(url))
+            state.approvals.start_turn(int((state.started_at + 1.0) * 1000))
+            # Shrink the bound TurnBudget wall window below the approval wait to prove
+            # TurnHarness.bind_turn wired TurnBudget.clock to subtract approvals.waited_ms.
+            state.budget.seconds = 0.25
 
-            result = session.run()
+            reason, _ = state.approvals.confirm_operation(1, state.obs, action="goto", url="/invoices/1")
 
-            self.assertEqual(browser.done[0], ("goto", {"url": "/y"}))
-            self.assertNotEqual(result.terminal_reason, "wall_clock_budget")
-            self.assertGreaterEqual(session._approvals.waited_ms, 400)
+            self.assertEqual(reason, "")
+            self.assertGreaterEqual(state.approvals.waited_ms, 350)
+            state.budget.check()
+            self.assertGreater(state.budget.remaining(), 0.0)
 
 
 if __name__ == "__main__":

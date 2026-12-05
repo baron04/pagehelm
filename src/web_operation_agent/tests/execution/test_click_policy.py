@@ -1,173 +1,217 @@
-"""An application may allow some clicks its deployment otherwise disables -- and only those.
-
-The policy sees the current observation and the one element named; nothing it refuses may
-reach the browser, and a policy that fails or is absent leaves click where the action
-policy put it.
-"""
+"""Application-owned click policies narrow a disabled click without widening writes."""
 from __future__ import annotations
 
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
-from web_operation_agent.execution.click_policy import ClickPolicy
+from web_operation_agent.business.approvals import ApprovalWatch
+from web_operation_agent.business.control import ReadOnlyControl
+from web_operation_agent.business.writes import WriteWatch
+from web_operation_agent.composition.binding import bind_application
+from web_operation_agent.execution.budget import TurnBudget
+from web_operation_agent.execution.click_policy import (
+    ClickPolicy,
+    click_policy_refusal,
+    reviewed_destination,
+)
+from web_operation_agent.execution.harness import HarnessTurnContext, TurnHarness
 from web_operation_agent.execution.product import AgentTurnConfig
-from web_operation_agent.execution.session import LabApparatus, ServerAgentSession, TaskSpec
-from web_operation_agent.schemas import ElementRef, PageObservation
+from web_operation_agent.schemas import (
+    SCHEMA_VERSIONS,
+    ActionReceipt,
+    ElementRef,
+    PageObservation,
+)
 from web_operation_agent.state.ledger import SessionLedger
-from web_operation_agent.tests.support.execution import _Browser, _Chat, _Control
-from web_operation_agent.tests.support.route_fixture import FIXTURE_ROUTE_PORT
-
-
-def _page(epoch: int = 1, url: str = "http://app/list") -> PageObservation:
-    return PageObservation(
-        schema_version=1, epoch=epoch, url=url, title="List", landmarks=["List"],
-        elements=[ElementRef("e1", "button", "Kanban", "button", epoch),
-                  ElementRef("e2", "button", "Archive", "button", epoch),
-                  ElementRef("e3", "tab", "Details", "a", epoch, {"href": "#"})])
+from web_operation_agent.tests.execution.product_support import _Channel
+from web_operation_agent.tests.support.application import _InvoiceAdapter
+from web_operation_agent.tests.support.business import _Chat
 
 
 class _Reviewed:
-    """Allow view switches and tabs on /list; refuse everything else."""
-
-    def decide(self, observation, element):
-        if element.role == "tab":
-            return ""
-        if not observation.url.endswith("/list"):
-            return "this page has not been reviewed for clicks"
-        return "" if element.name in {"Kanban", "List"} else f"{element.name!r} is not reviewed"
+    def decide(self, observation: PageObservation, element: ElementRef) -> str:
+        return "" if element.role == "tab" else "only tabs on this page are reviewed"
 
 
 class _Broken:
-    def decide(self, observation, element):
-        raise RuntimeError("policy bug")
-
-
-def _session(tmp, chat, browser, policy):
-    session = ServerAgentSession(
-        task=TaskSpec("T", "switch to kanban"), lab=LabApparatus(arm="S"), chat=chat,
-        browser=browser, control=_Control([[] for _ in range(8)]),
-        ledger=SessionLedger(Path(tmp) / "audit.jsonl", "click"),
-        disabled_actions=frozenset({"click", "fill", "select", "submit"}),
-        click_policy=policy, policy_block_limit=5, application_routes=FIXTURE_ROUTE_PORT)
-    session.entry_observation = browser.pages[0]
-    return session
-
-
-class ClickPolicyNarrowsADisabledClick(unittest.TestCase):
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.tmp = self.directory.name
-
-    def tearDown(self):
-        self.directory.cleanup()
-
-    def test_allowed_elements_dispatch_and_refused_ones_never_reach_the_browser(self):
-        chat = _Chat([("click", {"ref": "e2"}), ("click", {"ref": "e1"}),
-                      ("click", {"ref": "e3"}), ("finish", {"done": False, "why": "stop"})])
-        browser = _Browser([_page(1), _page(2), _page(3), _page(4)])
-        session = _session(self.tmp, chat, browser, _Reviewed())
-
-        session.run()
-
-        # The refusal observes a fresh page (the ordinary policy-block path); the two
-        # allowed clicks are the only clicks the browser ever received.
-        self.assertEqual([action for action, _ in browser.done], ["observe", "click", "click"])
-        decisions = session.ledger.of_kind("click_policy_decision")
-        self.assertEqual([(d["element_name"], d["allowed"]) for d in decisions],
-                         [("Archive", False), ("Kanban", True), ("Details", True)])
-        self.assertIn("'Archive' is not reviewed", chat.seen[1][-1]["content"])
-        self.assertIn("click", {t["function"]["name"] for t in session.tool_schemas()})
-
-    def test_an_unreviewed_page_refuses_even_a_reviewed_name(self):
-        chat = _Chat([("click", {"ref": "e1"}), ("finish", {"done": False, "why": "stop"})])
-        browser = _Browser([_page(1, "http://app/form"), _page(2, "http://app/form")])
-        session = _session(self.tmp, chat, browser, _Reviewed())
-        session.run()
-        self.assertNotIn("click", [action for action, _ in browser.done])
-        self.assertIn("not been reviewed", chat.seen[1][-1]["content"])
-
-    def test_a_failing_policy_and_an_unknown_element_fail_closed(self):
-        for policy, ref in ((_Broken(), "e1"), (_Reviewed(), "e99")):
-            with self.subTest(policy=type(policy).__name__, ref=ref):
-                chat = _Chat([("click", {"ref": ref}), ("finish", {"done": False, "why": "s"})])
-                browser = _Browser([_page(1), _page(2)])
-                session = _session(self.tmp, chat, browser, policy)
-                session.run()
-                self.assertNotIn("click", [action for action, _ in browser.done])
-                self.assertFalse(session.ledger.of_kind("click_policy_decision")[0]["allowed"])
-
-    def test_without_a_policy_click_stays_disabled_and_absent(self):
-        chat = _Chat([("finish", {"done": False, "why": "stop"})])
-        session = _session(self.tmp, chat, _Browser([_page(1)]), None)
-        self.assertNotIn("click", {t["function"]["name"] for t in session.tool_schemas()})
-
-    def test_a_policy_only_narrows_a_disabled_click(self):
-        self.assertIsInstance(_Reviewed(), ClickPolicy)
-        with self.assertRaisesRegex(ValueError, "only narrows a disabled click"):
-            AgentTurnConfig(supported_scope="Read.", ledger_path=Path(self.tmp) / "a.jsonl",
-                            disabled_actions=frozenset({"fill"}), click_policy=_Reviewed())
-        with self.assertRaisesRegex(TypeError, "ClickPolicy"):
-            AgentTurnConfig(supported_scope="Read.", ledger_path=Path(self.tmp) / "a.jsonl",
-                            click_policy=object())
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class AnyElementWithAnHrefIsAPageSwitch(unittest.TestCase):
-    def test_a_menuitem_link_asks_for_confirmation_like_a_link(self):
-        from web_operation_agent.execution.page_actions import _clicked_link
-        page = PageObservation(
-            schema_version=1, epoch=1, url="http://app/x", title="X", landmarks=[],
-            elements=[ElementRef("e1", "menuitem", "Sales", "a", 1, {"href": "/sales"}),
-                      ElementRef("e2", "tab", "Terms", "a", 1, {"href": "#"}),
-                      ElementRef("e3", "button", "Kanban", "button", 1),
-                      ElementRef("e4", "link", "Plain", "a", 1, {"href": "/plain"})])
-        self.assertEqual(_clicked_link({"ref": "e1"}, page), "/sales")
-        self.assertIsNone(_clicked_link({"ref": "e2"}, page))
-        self.assertIsNone(_clicked_link({"ref": "e3"}, page))
-        self.assertEqual(_clicked_link({"ref": "e4"}, page), "/plain")
+    def decide(self, observation: PageObservation, element: ElementRef) -> str:
+        raise RuntimeError("policy failed")
 
 
 class _WithDestinations(_Reviewed):
-    """The review also names /reports as a page to open by address."""
-
-    def allows_destination(self, url):
-        return url in {"/reports", "/reports?view_type=kanban"}
+    def allows_destination(self, url: str) -> bool:
+        return url == "/reviewed"
 
 
-class ReviewedDestinations(unittest.TestCase):
-    """A page the application reviewed may be opened by address, and nothing else may."""
+def _page(epoch: int = 1) -> PageObservation:
+    return PageObservation(
+        schema_version=SCHEMA_VERSIONS["PageObservation"],
+        epoch=epoch,
+        url="https://ledger.example/invoices",
+        title="Invoices",
+        landmarks=["Invoices"],
+        elements=[
+            ElementRef("e1", "tab", "Overview", "button", epoch),
+            ElementRef("e2", "button", "Delete", "button", epoch),
+        ],
+    )
 
-    def _goto(self, policy, url):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        browser = _Browser([_page(), _page(2, "http://app/reports")])
-        session = _session(tmp.name, _Chat([("goto", {"url": url}),
-                                            ("finish", {"done": False, "why": "stop"})]),
-                           browser, policy)
-        session.run()
-        return session, browser
 
-    def test_a_reviewed_destination_opens_by_address(self):
-        for url in ("/reports", "http://app/reports", "/reports?view_type=kanban"):
-            with self.subTest(url=url):
-                session, browser = self._goto(_WithDestinations(), url)
-                self.assertEqual([action for action, _args in browser.done], ["goto"])
-                self.assertEqual(len(session.ledger.of_kind("reviewed_destination_opened")), 1)
+class ClickPolicyTests(unittest.TestCase):
+    def test_protocol_and_refusal_helpers_fail_closed(self):
+        obs = _page()
+        self.assertIsInstance(_Reviewed(), ClickPolicy)
+        self.assertEqual(click_policy_refusal(_Reviewed(), obs, "e1"), "")
+        self.assertIn("only tabs", click_policy_refusal(_Reviewed(), obs, "e2"))
+        self.assertIn("not on the current page", click_policy_refusal(_Reviewed(), obs, "e99"))
+        self.assertIn("RuntimeError", click_policy_refusal(_Broken(), obs, "e1"))
+        self.assertTrue(reviewed_destination(_WithDestinations(), "/reviewed"))
+        self.assertFalse(reviewed_destination(_WithDestinations(), "/other"))
+        self.assertFalse(reviewed_destination(_Reviewed(), "/reviewed"))
 
-    def test_anything_else_is_refused_as_before(self):
-        cases = {"an address the review does not name": (_WithDestinations(), "/admin"),
-                 "another origin": (_WithDestinations(), "http://evil.example/reports"),
-                 "a policy without destinations": (_Reviewed(), "/reports"),
-                 "a policy that fails": (_Broken(), "/reports")}
-        for reason, (policy, url) in cases.items():
-            with self.subTest(reason=reason):
-                session, browser = self._goto(policy, url)
-                self.assertEqual(browser.done, [])
-                self.assertEqual(len(session.ledger.of_kind("page_route_rejected")), 1)
+    def test_config_rejects_click_policy_when_click_is_not_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TypeError):
+                AgentTurnConfig(
+                    supported_scope="Read only.",
+                    ledger_path=Path(tmp) / "bad.jsonl",
+                    disabled_actions=frozenset({"click", "submit"}),
+                    click_policy=object(),
+                )
+            with self.assertRaises(ValueError):
+                AgentTurnConfig(
+                    supported_scope="Read only.",
+                    ledger_path=Path(tmp) / "a.jsonl",
+                    disabled_actions=frozenset({"submit"}),
+                    click_policy=_Reviewed(),
+                )
+            cfg = AgentTurnConfig(
+                supported_scope="Read only.",
+                ledger_path=Path(tmp) / "a.jsonl",
+                disabled_actions=frozenset({"click", "submit"}),
+                click_policy=_Reviewed(),
+            )
+            self.assertIsInstance(cfg.click_policy, _Reviewed)
+
+    def test_harness_dispatch_allows_reviewed_click_and_refuses_unreviewed(self):
+        class _Browser:
+            def __init__(self):
+                self.actions = []
+
+            def execute_with_budget(self, action, args, *, expect_navigation=False, timeout_s=None, **_kw):
+                self.actions.append((action, args))
+                after = _page(epoch=2)
+                return ActionReceipt(
+                    schema_version=1,
+                    command_id="c1",
+                    action=action,
+                    args_echo=dict(args),
+                    ok=True,
+                    url_before=after.url,
+                    url_after=after.url,
+                    observation=after,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = SessionLedger(Path(tmp) / "audit.jsonl", "click-policy")
+            cfg = AgentTurnConfig(
+                supported_scope="Read only.",
+                ledger_path=Path(tmp) / "audit.jsonl",
+                disabled_actions=frozenset({"click", "submit"}),
+                click_policy=_Reviewed(),
+            )
+            harness = TurnHarness(
+                channel=_Channel(page_url="https://ledger.example/invoices"),
+                config=cfg,
+                chat=_Chat([]),
+                application=bind_application(_InvoiceAdapter()),
+                control=ReadOnlyControl(),
+                run_id_factory=lambda _m: "click-policy",
+                disabled_page_actions=frozenset({"click", "submit"}),
+            )
+            browser = _Browser()
+            state = HarnessTurnContext(
+                message=SimpleNamespace(message_id="m1", text="switch tab"),
+                run_id="click-policy",
+                ledger=ledger,
+                browser=browser,
+                writes=WriteWatch(control=ReadOnlyControl(), ledger=ledger, run_id="click-policy"),
+                approvals=ApprovalWatch(
+                    ledger=ledger, run_id="click-policy", principal=None,
+                    session_id="s", turn_id="m1", cancelled=lambda: False,
+                ),
+                obs=_page(1),
+                started_at=0.0,
+                budget=TurnBudget(steps=4, seconds=30),
+            )
+            allowed = harness.dispatch_browser(state, "click", {"ref": "e1"})
+            self.assertIsNotNone(allowed)
+            self.assertEqual(browser.actions, [("click", {"ref": "e1"})])
+
+            refused = harness.dispatch_browser(state, "click", {"ref": "e2"})
+            self.assertIsNone(refused)
+            self.assertEqual(state.terminal_reason, "agent_refused")
+            self.assertEqual(len(browser.actions), 1)
+            decisions = ledger.of_kind("click_policy_decision")
+            self.assertEqual([d["allowed"] for d in decisions], [True, False])
+
+    def test_harness_dispatch_fails_closed_on_broken_policy_unknown_ref_or_missing_policy(self):
+        class _Browser:
+            def __init__(self):
+                self.actions = []
+
+            def execute_with_budget(self, action, args, **_kw):
+                self.actions.append((action, args))
+                raise AssertionError("browser must not execute refused click")
+
+        for label, policy, ref, expect_decision in (
+            ("broken_policy", _Broken(), "e1", True),
+            ("unknown_ref", _Reviewed(), "e99", True),
+            ("no_policy", None, "e1", False),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                ledger = SessionLedger(Path(tmp) / "audit.jsonl", f"click-{label}")
+                cfg = AgentTurnConfig(
+                    supported_scope="Read only.",
+                    ledger_path=Path(tmp) / "audit.jsonl",
+                    disabled_actions=frozenset({"click", "submit"}),
+                    click_policy=policy,
+                )
+                harness = TurnHarness(
+                    channel=_Channel(page_url="https://ledger.example/invoices"),
+                    config=cfg,
+                    chat=_Chat([]),
+                    application=bind_application(_InvoiceAdapter()),
+                    control=ReadOnlyControl(),
+                    run_id_factory=lambda _m: f"click-{label}",
+                    disabled_page_actions=frozenset({"click", "submit"}),
+                )
+                browser = _Browser()
+                state = HarnessTurnContext(
+                    message=SimpleNamespace(message_id="m1", text="switch tab"),
+                    run_id=f"click-{label}",
+                    ledger=ledger,
+                    browser=browser,
+                    writes=WriteWatch(control=ReadOnlyControl(), ledger=ledger, run_id=f"click-{label}"),
+                    approvals=ApprovalWatch(
+                        ledger=ledger, run_id=f"click-{label}", principal=None,
+                        session_id="s", turn_id="m1", cancelled=lambda: False,
+                    ),
+                    obs=_page(1),
+                    started_at=0.0,
+                    budget=TurnBudget(steps=4, seconds=30),
+                )
+                self.assertIsNone(harness.dispatch_browser(state, "click", {"ref": ref}))
+                self.assertEqual(state.terminal_reason, "agent_refused")
+                self.assertEqual(browser.actions, [])
+                self.assertEqual(len(ledger.of_kind("goal_action_disabled")), 1)
+                decisions = ledger.of_kind("click_policy_decision")
+                if expect_decision:
+                    self.assertEqual([d["allowed"] for d in decisions], [False])
+                else:
+                    self.assertEqual(decisions, [])
 
 
 if __name__ == "__main__":

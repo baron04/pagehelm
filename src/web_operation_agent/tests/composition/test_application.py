@@ -4,10 +4,7 @@ import hashlib
 import unittest
 
 from web_operation_agent.composition.binding import bind_application
-from web_operation_agent.composition.descriptor import (
-    APPLICATION_ADAPTER_VERSION,
-    ApplicationDescriptor,
-)
+from web_operation_agent.composition.descriptor import ApplicationDescriptor
 from web_operation_agent.composition.ports import DeclaredRoutePort
 from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.business.runtime import BusinessToolContractError, BusinessToolResult
@@ -198,14 +195,14 @@ class SourceCapabilityTests(unittest.TestCase):
         self.assertEqual(SourceCapability(source_affordance_mode="empty").source_map, None)
 
     def test_a_session_takes_the_capability_itself_not_its_keywords(self):
-        """`session_kwargs()` survives for adapters that still spread it; a session does not.
+        """`session_kwargs()` survives for adapters that still spread it; turn config does not.
 
         Spreading four keywords is how a composition came to enable three of them. The
-        session now accepts only the whole value, so there is nothing to pick from.
+        turn config accepts only the whole value, so there is nothing to pick from.
         """
         import inspect
-        from web_operation_agent.execution.session import ServerAgentSession
-        accepted = set(inspect.signature(ServerAgentSession.__init__).parameters)
+        from web_operation_agent.execution.product import AgentTurnConfig
+        accepted = set(inspect.signature(AgentTurnConfig.__init__).parameters)
         self.assertIn("source", accepted)
         self.assertEqual(accepted & set(SourceCapability.none().session_kwargs()), set())
 

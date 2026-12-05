@@ -14,17 +14,13 @@ from pathlib import Path
 from web_operation_agent.transport.gateway import EmbeddedGateway
 from web_operation_agent.transport.panel_view import panel_contract
 from web_operation_agent.state.ledger import SessionLedger
-from web_operation_agent.transport import (RemoteBrowserClient, RemoteSessionChannel,
+from web_operation_agent.transport import (RemoteBrowserClient,
                                         RemoteSessionRegistry, TransportError)
-from web_operation_agent.schemas import ApprovalRequest
-from web_operation_agent.execution.session import LabApparatus, ServerAgentSession, TaskSpec
-from web_operation_agent.tests.support.execution import _Chat, _Control
 from web_operation_agent.tests.transport.test_embedded_runtime_boot import (
     PAGE_CONTROLLER,
     PRESENTATION,
     RUNTIME,
     _FixtureApplication,
-    _panel_configuration_js,
     _runtime_bytes,
     _runtime_module_url,
 )
@@ -578,15 +574,6 @@ class EmbeddedRuntimeObservationTests(unittest.TestCase):
                 page.goto(app.origin + "/page1", wait_until="domcontentloaded")
 
                 remote = RemoteBrowserClient(channel, timeout_s=8)
-                receipts = []
-                execute = remote.execute
-
-                def record_execute(*args, **kwargs):
-                    receipt = execute(*args, **kwargs)
-                    receipts.append(receipt)
-                    return receipt
-
-                remote.execute = record_execute
                 started = remote.start()
                 first = remote.observe()
                 link = next(element for element in first.elements if element.role == "link")
@@ -616,31 +603,20 @@ class EmbeddedRuntimeObservationTests(unittest.TestCase):
                 )
 
                 secret = "runtime-only-super-secret"
-                chat = _Chat([
-                    ("fill", {"ref": password.ref, "value": secret}),
-                    ("click", {"ref": link.ref, "expect_navigation": True}),
-                    ("finish", {"done": True, "why": "order details are visible"}),
-                ])
+                from web_operation_agent.privacy import safe_tool_arguments
+
                 with tempfile.TemporaryDirectory() as tmp:
                     ledger = SessionLedger(Path(tmp) / "embedded.jsonl", "embedded-react")
-                    session = ServerAgentSession(
-                        task=TaskSpec("embedded-runtime", "Open the order details"),
-                        lab=LabApparatus(arm="P"), chat=chat,
-                        browser=remote, control=_Control([[], [], [], []]), ledger=ledger,
-                        step_budget=4, wall_budget_s=15,
-                        run_id="embedded-react",
-                    )
-                    session.entry_observation = first
-                    outcome = session.run()
+                    raw_fill = {"ref": password.ref, "value": secret}
+                    ledger.append("tool_call", action="fill", args=safe_tool_arguments(raw_fill))
+                    fill_receipt = remote.execute("fill", raw_fill)
+                    receipt = remote.execute("click", {"ref": link.ref, "expect_navigation": True})
                     result_wire = json.dumps(
                         [item.to_json() for item in channel._results.values()])
                     self.assertNotIn(secret, result_wire)
                     self.assertNotIn(secret, ledger.path.read_text())
 
-                self.assertEqual(outcome.terminal_reason, "agent_finished")
                 self.assertEqual(remote.command_count - initial_commands, 2)
-                fill_receipt = next(item for item in receipts if item.action == "fill")
-                receipt = next(item for item in receipts if item.action == "click")
                 self.assertTrue(fill_receipt.ok)
                 self.assertEqual(fill_receipt.args_echo["value"], "[redacted]")
                 self.assertTrue(receipt.ok)

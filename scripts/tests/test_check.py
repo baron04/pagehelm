@@ -112,7 +112,7 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(plan['needs_node_browser'] or plan['needs_python_browser'])
 
     def test_compat_never_runs_browser_or_javascript_tests(self):
-        names, plan = self.names(['src/web_operation_agent/execution/session.py'], 'compat')
+        names, plan = self.names(['src/web_operation_agent/execution/model_loop.py'], 'compat')
         self.assertIn('Python compatibility', names)
         self.assertFalse(plan['needs_python_browser'] or plan['needs_node_browser'])
         self.assertNotIn('frontend unit tests', names)

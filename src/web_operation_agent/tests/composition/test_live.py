@@ -9,15 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
 
+from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.live import (LiveConversationRunner, LiveProductServer,
                                       LiveProductSession)
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.business.errors import BusinessToolAuthenticationError
 from web_operation_agent.state.identity import PrincipalContext
 from web_operation_agent.modeling.client import ProviderError
+from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
+from web_operation_agent.execution.model_loop_contracts import ModelLoopProfile
 from web_operation_agent.execution.product import (AgentTurnConfig, AgentTurnError,
-                                         AgentTurnErrorCode, AgentTurnExecutor,
-                                         AgentTurnStatus)
+                                         AgentTurnErrorCode, AgentTurnStatus)
 from web_operation_agent.transport import (RemoteProtocolError, RemoteSessionClosed,
                                          RemoteSessionLimits, RemoteSessionRegistry)
 from web_operation_agent.schemas import (SCHEMA_VERSIONS, CancellationRequest,
@@ -76,10 +78,10 @@ def _message(index: int) -> dict:
     }
 
 
-def _channel_with_observation():
+def _channel_with_observation(*, origin: str = ORIGIN, principal: PrincipalContext | None = None):
     registry = RemoteSessionRegistry()
     grant, channel = registry.create(
-        allowed_origins=[ORIGIN], session_id="live-conversation-test")
+        allowed_origins=[origin], session_id="live-conversation-test", principal=principal)
     hello = ClientHello(
         schema_version=SCHEMA_VERSIONS["ClientHello"],
         session_id=grant.session_id,
@@ -88,13 +90,15 @@ def _channel_with_observation():
         runtime_instance_id="document-1",
         capabilities=("dom.observe", "dom.click", "dom.fill", "dom.select",
                       "dom.submit", "page.goto", "page.back", "page.scroll", "page.wait"),
-        page_origin=ORIGIN,
+        page_origin=origin,
+        application_id=principal.application_id if principal is not None else "",
+        principal_digest=principal.binding_digest if principal is not None else "",
     )
     lease = channel.accept_hello(hello)["lease_id"]
     page = PageObservation(
         schema_version=SCHEMA_VERSIONS["PageObservation"],
         epoch=1,
-        url=ORIGIN + "/companies",
+        url=origin + "/companies",
         title="Companies",
         landmarks=["Companies"],
         elements=[ElementRef(
@@ -138,35 +142,55 @@ class LiveProductSessionTests(unittest.TestCase):
                     raise ProviderError("late", code="provider_transport")
                 return {"tool_calls": [{"id": "finish-2", "function": {
                     "name": "finish",
-                    "arguments": json.dumps({"done": True, "why": "recovered"}),
+                    "arguments": json.dumps({"status": "done", "answer": "recovered"}),
                 }}]}
 
-        channel, lease = _channel_with_observation()
+        class _LiveGoalPort:
+            def capabilities(self):
+                return frozenset()
+
+        from web_operation_agent.tests.execution.product_support import _principal
+        from web_operation_agent.tests.support.application import _InvoiceAdapter
+
+        ledger_origin = "https://ledger.example"
+        channel, lease = _channel_with_observation(
+            origin=ledger_origin,
+            principal=_principal(application_id="ledger-demo"),
+        )
         chat = Chat()
         with tempfile.TemporaryDirectory() as directory:
-            executor = AgentTurnExecutor(
+            executor = ModelDrivenTurnExecutor(
                 channel=channel,
                 config=AgentTurnConfig(
                     supported_scope="Read the current page.",
                     ledger_path=Path(directory) / "session.jsonl",
                     wall_budget_s=1),
-                chat=chat, business_tools=None, control=ReadOnlyControl(),
+                chat=chat,
+                application=bind_application(_InvoiceAdapter()),
+                control=ReadOnlyControl(),
+                goal_port=_LiveGoalPort(),
+                profile=ModelLoopProfile("Read the current page.", (), lambda obs, _m: obs.content, lambda _r, _c: ""),
                 run_id_factory=lambda message: "live-" + message.message_id,
+                verify=False,
             )
             host = LiveConversationRunner(channel, executor=executor)
             worker = threading.Thread(target=host.run, daemon=True)
             worker.start()
-            channel.accept_message(_message(1), lease_id=lease)
+
+            def _ledger_msg(index: int) -> dict:
+                return {**_message(index), "page_url": ledger_origin + "/companies"}
+
+            channel.accept_message(_ledger_msg(1), lease_id=lease)
             self.assertTrue(chat.started.wait(5))
             channel.accept_cancellation(
                 CancellationRequest(1, channel.session_id, "message-1"),
                 lease_id=lease)
             cancelled = host.next_outcome(timeout_s=5)
-            channel.accept_message(_message(2), lease_id=lease)
+            channel.accept_message(_ledger_msg(2), lease_id=lease)
             recovered = host.next_outcome(timeout_s=5)
-            channel.accept_message(_message(3), lease_id=lease)
+            channel.accept_message(_ledger_msg(3), lease_id=lease)
             timed_out = host.next_outcome(timeout_s=5)
-            channel.accept_message(_message(4), lease_id=lease)
+            channel.accept_message(_ledger_msg(4), lease_id=lease)
             recovered_after_timeout = host.next_outcome(timeout_s=5)
             host.close("test_complete")
             worker.join(5)

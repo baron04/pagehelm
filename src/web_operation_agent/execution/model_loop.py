@@ -444,8 +444,10 @@ class ModelDrivenTurnExecutor(
             text = "操作已停止。" if state.chinese else "The task was stopped."
         except BudgetExhausted as exc:
             reason = (
-                exc.kind
-                if exc.kind in {"token_budget", "wall_budget", "step_budget"}
+                "wall_clock_budget"
+                if exc.kind == "wall_budget"
+                else exc.kind
+                if exc.kind in {"token_budget", "step_budget"}
                 else "batch_cost_stop"
             )
             state.terminal_reason = reason
@@ -1096,6 +1098,8 @@ class ModelDrivenTurnExecutor(
                 (callable(getattr(s, "cancelled", None)) and s.cancelled())
                 or getattr(exc, "code", "") == "provider_cancelled"
             )
+            if not cancelled and s.budget is not None and s.budget.remaining() <= 0:
+                s.budget.check()
             if not cancelled:
                 verified_summary = self._verified_mutation_completion_summary(s, turn)
                 if verified_summary is not None:

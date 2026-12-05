@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import MutableMapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 import re
 import threading
 import time
@@ -16,7 +16,12 @@ from ..business.tools.contracts import BusinessToolResult
 from ..business.writes import WriteWatch
 from ..composition.binding import BoundApplication
 from ..modeling.chat import require_chat_port
-from ..privacy import redact_sensitive_assignments, redact_session_handoffs
+from ..privacy import (
+    SessionHandoffPolicy,
+    redact_sensitive_assignments,
+    redact_session_handoffs,
+    safe_tool_arguments,
+)
 from ..schemas.browser import ActionReceipt, PageObservation
 from ..state.conversation import ConversationState
 from ..state.identity import PrincipalError
@@ -35,7 +40,6 @@ from .product import (
     AgentTurnExecution,
     AgentTurnMessage,
     AgentTurnStatus,
-    _status_for,
     render_neutral_user_answer,
     settle_terminal_outcome,
 )
@@ -825,7 +829,12 @@ class TurnHarness:
                 return None
         s.budget.check()
         s.step += 1
-        s.ledger.append("tool_call", step=s.step, tool=action, args=dict(args))
+        handoffs = (
+            SessionHandoffPolicy.extending(self.application.ports.routes.session_handoff_query_keys)
+            if self.application is not None
+            else SessionHandoffPolicy.extending(())
+        )
+        s.ledger.append("tool_call", step=s.step, tool=action, args=safe_tool_arguments(args, handoffs))
         s.writes.expect_decision(False)
         if action == "wait_for":
             self._publish_step({"stage": "settle"}, s.message.message_id)
@@ -884,8 +893,9 @@ class TurnHarness:
         """Finalize budget, control plane, audit records, TurnTrace, and progress delivery."""
         exhausted = s.budget.projection()["terminal_reason"]
         if exhausted:
-            s.terminal_reason = exhausted
-            s.stop_reason = exhausted
+            normalized = "wall_clock_budget" if exhausted == "wall_budget" else exhausted
+            s.terminal_reason = normalized
+            s.stop_reason = normalized
             text = (
                 "本次任务已达到执行限额，未继续执行。"
                 if s.chinese

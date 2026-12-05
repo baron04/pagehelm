@@ -342,12 +342,12 @@ class ActionResults(unittest.TestCase):
                 S.ActionResultEnvelope.from_json(invalid)
 
     def test_remote_pre_dispatch_rejections_stay_retryable_agent_feedback(self):
-        from web_operation_agent.execution.session import ServerAgentSession
+        from web_operation_agent.business.writes import PRE_DISPATCH_ERRORS
         codes = {
             "deadline_expired", "stale_observation", "capability_refused", "runtime_replaced",
         }
         self.assertLessEqual(codes, S.RECEIPT_ERRORS)
-        self.assertLessEqual(codes, ServerAgentSession.PRE_DISPATCH_ERRORS)
+        self.assertLessEqual(codes, PRE_DISPATCH_ERRORS)
 
 
 class EventStream(unittest.TestCase):

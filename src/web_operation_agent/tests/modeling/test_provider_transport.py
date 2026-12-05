@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from web_operation_agent.execution.budget import TurnBudget
-from web_operation_agent.execution import loop
+from web_operation_agent.execution import model_loop_thinking
 from web_operation_agent.execution.receipt import MeasuredChat, TurnReceipt
 from web_operation_agent.modeling import client as M
 
@@ -436,12 +436,18 @@ class ProviderTransport(_ProviderCase):
         budget, receipt = TurnBudget(steps=33, seconds=120), TurnReceipt()
         measured = MeasuredChat(chat, receipt, remaining_s=budget.remaining, budget=budget)
         events = []
-        session = SimpleNamespace(_turn_budget=budget, chat=measured, run_id="run",
-            wall_budget_s=120, _cancel_requested=lambda: False, tool_schemas=lambda: None,
+        state = SimpleNamespace(budget=budget, chat=measured, run_id="run",
+            cancelled=lambda: False,
             ledger=SimpleNamespace(append=lambda kind, **row: events.append({"event": kind, **row})))
-        with mock.patch.object(loop, "PROVIDER_RETRY_PAUSE_DEFAULT_S", 0):
+        mixin = model_loop_thinking.ModelLoopThinkingMixin()
+        with (
+            mock.patch.object(model_loop_thinking, "MODEL_RETRY_BASE_DEFAULT_S", 0),
+            mock.patch.object(model_loop_thinking, "MAX_MODEL_RETRIES_PER_CALL", 1),
+        ):
             with self.assertRaises(M.ProviderError) as caught:
-                loop._complete_once_more_if_transient(session, MESSAGES, 1, time.time())
+                mixin._complete_with_transient_retry(
+                    state, MESSAGES, [], {"cancelled": lambda: False}, {}, taken=1
+                )
         self.assertTrue(caught.exception.dispatched)
         self.assertEqual(budget.used, 2)
         self.assertEqual(server.requests, 2)

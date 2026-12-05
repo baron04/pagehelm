@@ -2,18 +2,13 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from web_operation_agent.business.controlplane import ControlPlaneClient, ControlPlaneError
 from web_operation_agent.execution.grounding import PlanState
-from web_operation_agent.execution.session import LabApparatus, ServerAgentSession, TaskSpec
 from web_operation_agent.schemas import (SCHEMA_VERSIONS, ActionReceipt, ElementRef,
                                          PageObservation)
-from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent.tests.support.chat_port_contract import CancellableChatDouble
-from web_operation_agent.tests.support.route_fixture import (
-    FIXTURE_ROUTE_PORT, fixture_route_identity,
-)
+from web_operation_agent.tests.support.route_fixture import fixture_route_identity
 
 
 def observation(epoch: int = 1, url: str = "http://app/x") -> PageObservation:
@@ -134,22 +129,6 @@ def plan_state(value):
     return PlanState.of(value, route_identity=fixture_route_identity)
 
 
-def session(tmp, chat, browser, control, contract=None):
-    result = ServerAgentSession(
-        task=TaskSpec(task_ref="T", prompt="do the thing"),
-        lab=LabApparatus(arm="S"), chat=chat, browser=browser, control=control,
-        ledger=SessionLedger(Path(tmp) / "l.jsonl", "r1"),
-        step_budget=6, wall_budget_s=120, run_id="r1",
-        application_routes=FIXTURE_ROUTE_PORT,
-    )
-    if contract is not None:
-        result.contract = contract
-        result.contract_source = "compiled"
-        result.plan_state = plan_state(contract)
-    result.entry_observation = browser.pages[0]
-    return result
-
-
 # Short aliases keep existing tests readable while ownership moves out of test modules.
 _Browser = ScriptedBrowser
 _Chat = ScriptedChat
@@ -157,4 +136,3 @@ _Control = ScriptedControl
 _obs = observation
 _page = page
 _plan_state = plan_state
-_session = session

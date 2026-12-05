@@ -28,8 +28,6 @@ from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent.state.identity import OperationContext, PrincipalContext
 from web_operation_agent.business.mutation import MemoryMutationJournal, MutationJournalError
 from web_operation_agent.schemas import ActionReceipt, ElementRef, PageObservation
-from web_operation_agent.execution.session import (CAPABILITY_GAP_TERMINAL,
-                                        ServerAgentSession, TaskSpec)
 from web_operation_agent.tests.support.chat_port_contract import CancellableChatDouble
 
 

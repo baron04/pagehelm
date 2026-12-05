@@ -1,145 +1,203 @@
-"""Delayed control decisions must affect the next dispatch and every terminal path.
+"""Control-plane witnessing and read-only write-guard invariants in WriteWatch."""
+from __future__ import annotations
 
-Synthetic in-memory faults drive the real session. No real duplicate write is claimed.
-"""
+from pathlib import Path
+import tempfile
 import unittest
 
-from web_operation_agent.schemas import ElementRef
-from web_operation_agent.tests.support.write_semantics import (
-    FINISH, PERMIT, REFUSAL, SUBMIT, _Browser, _Chat, _Control, _run,
+from web_operation_agent.business.controlplane import ControlPlaneError
+from web_operation_agent.business.writes import PRE_DISPATCH_ERRORS, WriteWatch
+from web_operation_agent.execution.grounding import (
+    WRITE_NONE,
+    WRITE_PERMITTED,
+    WRITE_REFUSED,
+    WRITE_UNKNOWN,
 )
-from web_operation_agent.tests.support.session_fixture import SessionFixture
+from web_operation_agent.schemas import ActionReceipt
+from web_operation_agent.state.ledger import SessionLedger
+from web_operation_agent.tests.support.execution import _Control, _page
+
+PERMIT = {
+    "event": "permit_consumed",
+    "method": "POST",
+    "webapp": "ordermgr",
+    "uri": "addShippingAddress",
+    "permit_id": "p-1",
+}
+REFUSAL = {
+    "event": "write_blocked",
+    "method": "POST",
+    "webapp": "ordermgr",
+    "uri": "updateOrderContactMech",
+}
+
+
+def _receipt(
+    action: str = "click",
+    *,
+    ok: bool = True,
+    error_code: str = "",
+    write_guard_held: bool = False,
+) -> ActionReceipt:
+    return ActionReceipt(
+        schema_version=1,
+        command_id="cmd-1",
+        action=action,
+        args_echo={},
+        ok=ok,
+        error_code=error_code,
+        url_before="http://app/a",
+        url_after="http://app/b",
+        navigated=ok,
+        write_guard_held=write_guard_held,
+        observation=_page(1),
+    )
 
 
 class LateDecisions(unittest.TestCase):
-    def test_control_loss_after_only_observing_is_not_an_unknown_write(self):
-        result, _ = _run(_Chat([("observe", {}), FINISH]), _Browser([{}]),
-                        _Control([[], []], unreadable_after=1))
-        self.assertEqual(result.terminal_reason, "control_plane_error")
+    def _watch(self, windows, *, write_guard_declared: bool = False, unreadable_after: int | None = None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ledger = SessionLedger(Path(tmp.name) / "audit.jsonl", "run-1")
+        control = _Control(windows, unreadable_after=unreadable_after)
+        watch = WriteWatch(
+            control=control,
+            ledger=ledger,
+            run_id="run-1",
+            write_guard_declared=write_guard_declared,
+        )
+        watch.begin_control()
+        watch.start_observing()
+        return watch, control, ledger
 
-    def test_empty_trace_does_not_make_a_timeout_retryable(self):
-        for code in ("navigation_timeout", "element_not_actionable", "page_error"):
-            for next_call in (SUBMIT, ("observe", {})):
-                with self.subTest(code=code, next_call=next_call):
-                    result, session = _run(_Chat([SUBMIT, next_call, FINISH]),
-                        _Browser([{"ok": False, "error_code": code}, {}]),
-                        _Control([[], [], [PERMIT]]))
-                    self.assertEqual(result.terminal_reason, "indeterminate_write")
-                    self.assertEqual(len(session.browser.done), 1)
-                    receipts = session.ledger.of_kind("action_receipt")
-                    self.assertEqual(receipts[0]["command_id"], "c1")
-                    self.assertEqual(receipts[0]["write_attribution"], "unattributed")
+    def test_late_permit_after_observe_becomes_uncertain(self):
+        watch, _, _ = self._watch([[], [PERMIT]])
+        out = watch.write_outcome(_receipt("observe"), step=1)
+        self.assertEqual(out["state"], WRITE_UNKNOWN)
+        self.assertIn("late write permission", out["detail"])
+        self.assertEqual(watch.settle_write(out)[0], "indeterminate_write")
 
-    def test_a_late_permit_before_second_dispatch_stops_the_dispatch(self):
-        control = _Control([[], []])
+    def test_mixed_permit_and_refusal_in_one_window_is_uncertain(self):
+        watch, _, _ = self._watch([[], [PERMIT, REFUSAL]])
+        out = watch.write_outcome(_receipt("click"), step=1)
+        self.assertEqual(out["state"], WRITE_UNKNOWN)
+        self.assertIn("partial change", out["detail"])
+        self.assertEqual(watch.settle_write(out)[0], "indeterminate_write")
+        self.assertTrue(watch.uncertain_write)
 
-        class Chat(_Chat):
-            def complete(self, *args, **kwargs):
-                if len(self.seen) == 1:
-                    control._events.append(PERMIT)
-                return super().complete(*args, **kwargs)
+    def test_refusal_while_a_permit_is_pending_becomes_uncertain(self):
+        watch, _, _ = self._watch([[], [PERMIT], [REFUSAL]])
+        first = watch.write_outcome(_receipt("click"), step=1)
+        self.assertEqual(first["state"], WRITE_PERMITTED)
+        self.assertEqual(watch.settle_write(first), ("", ""))
+        second = watch.write_outcome(_receipt("observe"), step=2)
+        self.assertEqual(second["state"], WRITE_UNKNOWN)
+        self.assertEqual(watch.write_refusals, 1)
 
-        result, session = _run(Chat([SUBMIT, SUBMIT, FINISH]), _Browser([{}, {}]), control)
-        self.assertEqual(result.terminal_reason, "indeterminate_write")
-        self.assertEqual(len(session.browser.done), 1)
+    def test_control_plane_error_distinguishes_idle_from_pending_or_awaiting_write(self):
+        idle_watch, _, _ = self._watch([[]], unreadable_after=1)
+        idle_out = idle_watch.write_outcome(_receipt("observe"), step=1)
+        self.assertEqual(idle_out["state"], "control_error")
+        self.assertEqual(idle_watch.settle_write(idle_out)[0], "control_plane_error")
 
-    def test_pending_write_survives_observation_transport_loss(self):
-        result, _ = _run(_Chat([SUBMIT, ("observe", {}), FINISH]),
-                        _Browser([{}, {"raise": True}]), _Control([[], [PERMIT]]))
-        self.assertEqual(result.terminal_reason, "indeterminate_write")
+        awaiting_watch, _, _ = self._watch([[]], unreadable_after=1)
+        awaiting_watch.expect_decision(True)
+        awaiting_out = awaiting_watch.write_outcome(_receipt("click"), step=1)
+        self.assertEqual(awaiting_out["state"], WRITE_UNKNOWN)
+        self.assertEqual(awaiting_watch.settle_write(awaiting_out)[0], "indeterminate_write")
 
-    def test_pending_write_blocks_click_and_get_navigation_but_allows_observation(self):
-        class LinkedBrowser(_Browser):
-            def execute(self, *args, **kwargs):
-                receipt = super().execute(*args, **kwargs)
-                receipt.observation.elements.append(
-                    ElementRef("e2", "link", "Next", "a", receipt.observation.epoch,
-                               {"href": "/y"}))
-                return receipt
+        pending_watch, _, _ = self._watch([[], [PERMIT]], unreadable_after=2)
+        pending_watch.write_outcome(_receipt("click"), step=1)
+        pending_out = pending_watch.write_outcome(_receipt("observe"), step=2)
+        self.assertEqual(pending_out["state"], WRITE_UNKNOWN)
+        pending_watch.mark_control_unavailable()
+        self.assertIn("control evidence unavailable", pending_watch.uncertain_write)
 
-        # `/y` is the exact link exposed by the synthetic current page.  An invented route is
-        # rejected before dispatch by the page-grounding boundary and therefore does not test
-        # the pending-write interlock.
-        for action in (SUBMIT, ("goto", {"url": "/y"}), ("back", {})):
-            browser = LinkedBrowser([{}, {}, {}]) if action[0] == "goto" else _Browser([{}, {}, {}])
-            result, session = _run(_Chat([SUBMIT, ("observe", {}), action, FINISH]),
-                browser, _Control([[], [PERMIT], []]))
-            self.assertEqual(result.terminal_reason, "indeterminate_write")
-            self.assertEqual([a for a, _ in session.browser.done], ["click", "observe"])
+    def test_pre_dispatch_errors_stay_safe_while_ambiguous_failures_stay_uncertain(self):
+        for code in sorted(PRE_DISPATCH_ERRORS):
+            with self.subTest(pre_dispatch=code):
+                watch, _, _ = self._watch([[], []])
+                out = watch.write_outcome(_receipt("click", ok=False, error_code=code), step=1)
+                self.assertEqual(out["state"], WRITE_NONE)
+                self.assertEqual(watch.settle_write(out), ("", ""))
 
-    def test_late_refusal_is_reconciled_even_on_step_budget_exit(self):
-        class Control(_Control):
-            def outcome(self):
-                # Delivered after the sixth action, when no further model call is allowed.
-                if self.reads >= 7 and REFUSAL not in self._events:
-                    self._events.append(REFUSAL)
-                return super().outcome()
+        for code in ("navigation_timeout", "element_not_actionable", "page_error", ""):
+            with self.subTest(ambiguous=code):
+                watch, _, _ = self._watch([[], []])
+                out = watch.write_outcome(_receipt("click", ok=False, error_code=code), step=1)
+                self.assertEqual(out["state"], WRITE_UNKNOWN)
+                self.assertEqual(watch.settle_write(out)[0], "indeterminate_write")
 
-        result, _ = _run(_Chat([SUBMIT] + [("observe", {})] * 5), _Browser([{}] * 6),
-                        Control([[], [PERMIT]] + [[]] * 5))
-        self.assertEqual(result.terminal_reason, "indeterminate_write")
-        self.assertEqual(result.write_refusals, 1)
+    def test_late_decision_arriving_in_refresh_control_marks_uncertain_write(self):
+        watch, control, ledger = self._watch([[], [PERMIT]])
+        watch.write_outcome(_receipt("click"), step=1)
+        control._events.append(REFUSAL)
+        watch.refresh_control()
+        self.assertTrue(watch.uncertain_write)
+        self.assertEqual(watch.write_refusals, 1)
+        self.assertEqual(len(ledger.of_kind("write_reconciled")), 1)
 
-    def test_late_mixed_decisions_override_finish(self):
-        control = _Control([[], [PERMIT]])
-
-        class Chat(_Chat):
-            def complete(self, *args, **kwargs):
-                if len(self.seen) == 1:
-                    control._events.append(REFUSAL)
-                return super().complete(*args, **kwargs)
-
-        result, _ = _run(Chat([SUBMIT, FINISH]), _Browser([{}]), control)
-        self.assertEqual(result.terminal_reason, "indeterminate_write")
-        self.assertEqual(result.write_refusals, 1)
-        self.assertEqual(result.success_claim, "unverified")
+    def test_refresh_control_rejects_rewound_trace_counts(self):
+        watch, control, _ = self._watch([[], [PERMIT]])
+        watch.write_outcome(_receipt("click"), step=1)
+        control._events.clear()
+        with self.assertRaisesRegex(ControlPlaneError, "rewound"):
+            watch.refresh_control()
 
     def test_a_refusal_before_a_later_permit_is_not_a_partial_write(self):
-        result, _ = _run(_Chat([SUBMIT, SUBMIT, FINISH]), _Browser([{}, {}]),
-                        _Control([[], [REFUSAL], [PERMIT]]))
-        self.assertEqual(result.terminal_reason, "agent_finished")
-        self.assertEqual(result.success_claim, "unverified")
+        watch, _, _ = self._watch([[], [REFUSAL], [PERMIT]])
+        first = watch.write_outcome(_receipt("click"), step=1)
+        self.assertEqual(first["state"], WRITE_REFUSED)
+        second = watch.write_outcome(_receipt("click"), step=2)
+        self.assertEqual(second["state"], WRITE_PERMITTED)
+        self.assertEqual(second["detail"], "")
 
 
 class ReadOnlyWindow(unittest.TestCase):
-    """An action the application ran with the session read-only cannot have written.
-
-    Found on the four-arm Odoo gate: the model marked the application-menu button as a
-    navigation, the button only opened a menu, and a click that changed nothing ended fifteen
-    turns as an uncertain write. With the application's write guard held for the whole
-    action, losing its result says nothing about a write, and the turn goes on.
-    """
-
-    TIMED_OUT = {"ok": False, "error_code": "navigation_timeout", "navigated": False}
+    """An action the application ran with the session read-only cannot have written."""
 
     def test_a_timed_out_click_under_the_guard_is_not_an_uncertain_write(self):
-        result, session = _run(
-            _Chat([SUBMIT, ("observe", {}), FINISH]),
-            _Browser([{**self.TIMED_OUT, "write_guard_held": True}, {}]),
-            _Control([[], [], []]), page_write_guard=True)
-        self.assertNotEqual(result.terminal_reason, "indeterminate_write")
-        self.assertEqual(len(session.browser.done), 2, "the turn went on after the click")
-        outcome = session.ledger.of_kind("write_outcome")[0]
-        self.assertTrue(outcome["write_guard_held"])
-        self.assertEqual(outcome["detail"], "")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = SessionLedger(Path(tmp) / "audit.jsonl", "guard-1")
+            watch = WriteWatch(
+                control=_Control([[], []]),
+                ledger=ledger,
+                run_id="guard-1",
+                write_guard_declared=True,
+            )
+            watch.begin_control()
+            watch.start_observing()
+            out = watch.write_outcome(
+                _receipt("click", ok=False, error_code="navigation_timeout", write_guard_held=True),
+                step=1,
+            )
+            self.assertNotEqual(out["state"], WRITE_UNKNOWN)
+            self.assertEqual(out["detail"], "")
+            logged = ledger.of_kind("write_outcome")[0]
+            self.assertTrue(logged["write_guard_held"])
 
     def test_every_other_combination_stays_uncertain(self):
         cases = {
-            # The Runtime says the guard held, but this application declares none.
-            "claimed without a declared guard": (True, False, [[], [], []]),
-            # The application has a guard, but the window did not cover the action.
-            "declared but not held": (False, True, [[], [], []]),
-            # A permitted write is pending: the guard says nothing about that one.
-            "a permitted write is pending": (True, True, [[PERMIT], [], []]),
+            "claimed without a declared guard": (True, False, [[], []]),
+            "declared but not held": (False, True, [[], []]),
+            "a permitted write is pending": (True, True, [[], [PERMIT]]),
         }
-        for reason, (held, declared, events) in cases.items():
-            with self.subTest(reason=reason):
-                result, session = _run(
-                    _Chat([SUBMIT, ("observe", {}), FINISH]),
-                    _Browser([{**self.TIMED_OUT, "write_guard_held": held}, {}]),
-                    _Control(events), page_write_guard=declared)
-                self.assertEqual(result.terminal_reason, "indeterminate_write")
-                self.assertEqual(len(session.browser.done), 1)
+        for reason, (held, declared, windows) in cases.items():
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                ledger = SessionLedger(Path(tmp) / "audit.jsonl", "guard-uncertain")
+                watch = WriteWatch(
+                    control=_Control(windows),
+                    ledger=ledger,
+                    run_id="guard-uncertain",
+                    write_guard_declared=declared,
+                )
+                watch.begin_control()
+                watch.start_observing()
+                out = watch.write_outcome(
+                    _receipt("click", ok=False, error_code="navigation_timeout", write_guard_held=held),
+                    step=1,
+                )
+                self.assertEqual(out["state"], WRITE_UNKNOWN)
 
 
 if __name__ == "__main__":

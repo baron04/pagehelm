@@ -25,7 +25,7 @@ from ..business.runtime import BusinessToolResult
 from ..schemas import BROWSER_ACTIONS, POTENTIALLY_WRITING_ACTIONS, PageObservation
 from ..transport.panel_view import panel_contract, panel_limits
 from ..transport.protocol import RemoteProtocolError, ensure_safe_browser_payload
-from .session import RunResult
+from .runstate import RunResult
 from .page_context import DEFAULT_KEEP_OBSERVATIONS
 
 
@@ -657,9 +657,3 @@ def settle_terminal_outcome(
 
 def _status_for(terminal_reason: str) -> AgentTurnStatus:
     return settle_terminal_outcome(terminal_reason)[0]
-
-
-# The product module remains the public wire-contract surface.  Turn composition lives in
-# ``execution.turn`` so binding, session construction, and terminal settlement can evolve
-# without growing the contract and presentation module again.
-from .turn import AgentTurnExecutor  # noqa: E402
