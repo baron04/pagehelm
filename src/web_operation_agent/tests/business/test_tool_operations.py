@@ -11,14 +11,11 @@ schemas whether the application exposes one entity or a hundred.
 """
 from __future__ import annotations
 
-import json
-import tempfile
 import unittest
-from pathlib import Path
 
 from web_operation_agent.business.entities import (ENTITY_READ_SCHEMAS, EntityCatalog,
                                                    EntityDescriptor, EntityReadTools)
-from web_operation_agent.business.runtime import (BusinessSkill, BusinessToolResult,
+from web_operation_agent.business.runtime import (BusinessToolResult,
                                                   BusinessToolRuntime, ForbiddenOperation,
                                                   TOOL_OPERATIONS, ToolOperation)
 
@@ -48,25 +45,9 @@ class _Executor:
                    "source_complete": True})
 
 
-def _skill(directory: Path, tools, *, read_only=True) -> BusinessSkill:
-    path = directory / f"skill-{'-'.join(tools)}.json"
-    path.write_text(json.dumps({
-        "schema_version": 1, "skill_id": "fixture." + "-".join(tools),
-        "title": "Fixture", "intent": "Fixture skill.", "triggers": ["customers"],
-        "instructions": ["Use the tool."], "tool_names": list(tools),
-        "provenance": ["src:fixture@v1:skills.json"], "read_only": read_only}) + "\n")
-    return BusinessSkill.load(path)
-
-
 class ToolOperations(unittest.TestCase):
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.tmp = Path(self.directory.name)
-
     def _runtime(self, **kwargs):
         return BusinessToolRuntime(
-            (_skill(self.tmp, ["query_customers"]),),
             _Executor((READ,), {"query_customers": "read"}), **kwargs)
 
     def test_the_vocabulary_is_closed(self):
@@ -91,18 +72,16 @@ class ToolOperations(unittest.TestCase):
     def test_a_forbidden_operation_refuses_the_catalog_naming_tool_and_rule(self):
         executor = _Executor((READ, WRITE),
                              {"query_customers": "read", "delete_customer": "write"})
-        skills = (_skill(self.tmp, ["query_customers"]),
-                  _skill(self.tmp, ["delete_customer"], read_only=False))
         operations = {"query_customers": ToolOperation("customer", "read"),
                       "delete_customer": ToolOperation("customer", "delete")}
         with self.assertRaisesRegex(
                 ValueError, r"delete_customer performs delete on any entity \(never\)"):
-            BusinessToolRuntime(skills, executor, operations=operations,
+            BusinessToolRuntime(executor, operations=operations,
                                 forbidden_operations=(ForbiddenOperation(
                                     operation="delete", reason="never"),))
         # A rule for another entity leaves this capability installed.
         runtime = BusinessToolRuntime(
-            skills, executor, operations=operations,
+            executor, operations=operations,
             forbidden_operations=(ForbiddenOperation(operation="delete", entity="invoice"),))
         self.assertIn("delete_customer", runtime.operations)
 
@@ -113,12 +92,12 @@ class ToolOperations(unittest.TestCase):
     def test_a_result_carries_the_server_s_own_entity_and_operation(self):
         runtime = self._runtime(
             operations={"query_customers": ToolOperation("customer", "read")})
-        result = runtime.execute("query_customers", {}, {"fixture.query_customers"})
+        result = runtime.execute("query_customers", {})
         self.assertEqual(result.audit["server_entity"], "customer")
         self.assertEqual(result.audit["server_operation"], "read")
         # The application's own audit is kept beside it, not replaced.
         self.assertEqual(result.audit["application"], "fixture")
-        plain = self._runtime().execute("query_customers", {}, {"fixture.query_customers"})
+        plain = self._runtime().execute("query_customers", {})
         self.assertNotIn("server_entity", plain.audit)
 
 

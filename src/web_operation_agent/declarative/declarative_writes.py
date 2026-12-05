@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import math
-from pathlib import Path
 import re
 from typing import Any, Callable
 
@@ -19,7 +17,6 @@ from web_operation_agent.business.write_pipeline import DEFAULT_SECRET_FIELD_PAT
 from web_operation_agent.composition.business_operations import RegisteredOperations
 from web_operation_agent.composition.ports import MutationReconciliation
 from web_operation_agent.execution.submit_contract import ActionRequest, SubmitConventions
-from web_operation_agent.skills import SkillArtifact, SkillRegistry
 from web_operation_agent.state.identity import PrincipalError
 from .openapi import EntitySpec
 
@@ -469,13 +466,12 @@ class DeclarativeReconciler:
 
 
 def build_declarative_operations(
-    *, namespace: str, application_id: str, skills_dir: Path | None, executor: Any, enabled: bool,
+    *, application_id: str, executor: Any, enabled: bool,
     write_specs: tuple[TypedWriteSpec, ...] = (), entities: tuple[EntitySpec, ...] = (),
     status_toggles: tuple[StatusToggleSpec, ...] = (), convention_updates: bool = False,
     identity_port: Any = None, write_scope: str = "",
 ) -> RegisteredOperations:
-    """Build ``RegisteredOperations`` from typed writes, convention updates, and optional Skills."""
-    artifacts = list(SkillRegistry.discover(skills_dir, namespace=namespace).artifacts) if skills_dir is not None and skills_dir.is_dir() else []
+    """Build ``RegisteredOperations`` from typed writes and convention updates."""
     definitions: list[ToolDefinition] = []
     op_specs: list[OperationSpec] = []
     resident_ops: set[str] = set()
@@ -536,7 +532,6 @@ def build_declarative_operations(
     op_registry = OperationRegistry(tuple(op_specs)) if op_specs else None
     return RegisteredOperations(
         ToolRegistry(tuple(definitions)),
-        SkillRegistry(tuple(artifacts)),
         lambda entities: None,
         observed_mutation_operations=frozenset(d.name for d in definitions),
         operation_registry=op_registry,

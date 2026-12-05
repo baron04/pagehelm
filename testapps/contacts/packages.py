@@ -6,7 +6,6 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import replace
-from pathlib import Path
 
 from web_operation_agent.business.compiled_writes import (
     CompiledAggregateUpdateSpec,
@@ -36,7 +35,6 @@ from web_operation_agent.business.write_pipeline import ProposalDiff, create_det
 from web_operation_agent.business.operation_spec import OperationRegistry, OperationSpec
 from web_operation_agent.composition.business_operations import RegisteredOperations
 from web_operation_agent.goal.domain_packs import DomainToolpack
-from web_operation_agent.skills import SkillArtifact, SkillRegistry
 
 
 class ContactCreation:
@@ -440,10 +438,7 @@ def contact_operations(
     *,
     convention_updates: bool = False,
     identity=None,
-    resident_convention_skill: bool = False,
 ):
-    base_skills = SkillRegistry.discover(Path(__file__).parent / "packages", namespace="minimal.contacts")
-    artifacts = list(base_skills.artifacts)
     schema = next(
         (s["function"] for s in executor.tool_schemas() if s["function"]["name"] == "create_contact"),
         None,
@@ -474,98 +469,73 @@ def contact_operations(
             required=tuple(str(r) for r in (schema["parameters"].get("required") or ())),
             definition=create_def,
         ))
-    if convention_updates and identity is not None:
-        conv_skill = SkillArtifact.from_files(
-            "minimal.contacts",
-            {
-                "SKILL.md": (
-                    b"---\nname: record-convention-maintenance\n"
-                    b"description: Create notes, update flat or nested contact dossiers, toggle subscriptions, and assign contact groups.\n---\n"
-                    b"# Convention Maintenance\nUse create_record, update_record, toggle_record_status, and assign_record_relations.\n"
-                ),
-                "agents/woa.toml": (
-                    b'schema_version = 1\n'
-                    b'scope_entities = ["contact-subscriptions"]\n'
-                    b'write_operations = ["create_record", "update_record", "toggle_record_status", "assign_record_relations"]\n'
-                ),
-            },
-        )
-        artifacts.append(conv_skill)
-        if enabled:
-            port = ContactsConventionWritePort(executor, identity)
-            conv_defs = tuple(compiled_write_tool_definitions(port, scope="contacts:write"))
-            definitions = (*definitions, *conv_defs)
-            conv_by_name = {d.name: d for d in conv_defs}
-            resident_ops.update(conv_by_name.keys())
-            for ent_name, cspec in port.create_specs().items():
-                op_specs.append(OperationSpec(
-                    name="create_record",
-                    entity=ent_name,
-                    label=cspec.label,
-                    kind="compiled_create",
-                    mode="direct",
-                    required=tuple(f.name for f in cspec.fields if f.required),
-                    field_labels=tuple(f.label or f.name for f in cspec.fields),
-                    definition=conv_by_name.get("create_record"),
-                ))
-            for ent_name, uspec in port.update_specs().items():
-                op_specs.append(OperationSpec(
-                    name="update_record",
-                    entity=ent_name,
-                    label=uspec.label,
-                    kind="compiled_update",
-                    mode="direct",
-                    id_field=uspec.id_field,
-                    field_labels=tuple(f.label or f.name for f in uspec.fields),
-                    definition=conv_by_name.get("update_record"),
-                ))
-            for ent_name, aspec in port.aggregate_update_specs().items():
-                op_specs.append(OperationSpec(
-                    name="update_record",
-                    entity=ent_name,
-                    label=aspec.label,
-                    kind="compiled_aggregate_update",
-                    mode="direct",
-                    id_field=aspec.id_field,
-                    collections=tuple(c.name for c in aspec.collections),
-                    collection_details=tuple(f"{c.name}({c.label})" if c.label else c.name for c in aspec.collections),
-                    field_labels=tuple(f.label or f.name for f in aspec.fields),
-                    definition=conv_by_name.get("update_record"),
-                ))
-            for ent_name, sspec in port.status_specs().items():
-                op_specs.append(OperationSpec(
-                    name="toggle_record_status",
-                    entity=ent_name,
-                    label=sspec.label,
-                    kind="compiled_status",
-                    mode="direct",
-                    id_field=sspec.id_field,
-                    definition=conv_by_name.get("toggle_record_status"),
-                ))
-            for ent_name, rels in port.relation_specs().items():
-                lbl = " / ".join(dict.fromkeys(r.relation_label for r in rels if r.relation_label)) or ent_name
-                op_specs.append(OperationSpec(
-                    name="assign_record_relations",
-                    entity=ent_name,
-                    label=lbl,
-                    kind="compiled_relation",
-                    mode="direct",
-                    relations=tuple(f"{r.relation_label}->{r.target_entity}" for r in rels),
-                    definition=conv_by_name.get("assign_record_relations"),
-                ))
-    skills = SkillRegistry(tuple(artifacts))
-    default_loaded = (
-        frozenset({"minimal.contacts.record-convention-maintenance"})
-        if resident_convention_skill and convention_updates and identity is not None and enabled
-        else frozenset()
-    )
+    if convention_updates and identity is not None and enabled:
+        port = ContactsConventionWritePort(executor, identity)
+        conv_defs = tuple(compiled_write_tool_definitions(port, scope="contacts:write"))
+        definitions = (*definitions, *conv_defs)
+        conv_by_name = {d.name: d for d in conv_defs}
+        resident_ops.update(conv_by_name.keys())
+        for ent_name, cspec in port.create_specs().items():
+            op_specs.append(OperationSpec(
+                name="create_record",
+                entity=ent_name,
+                label=cspec.label,
+                kind="compiled_create",
+                mode="direct",
+                required=tuple(f.name for f in cspec.fields if f.required),
+                field_labels=tuple(f.label or f.name for f in cspec.fields),
+                definition=conv_by_name.get("create_record"),
+            ))
+        for ent_name, uspec in port.update_specs().items():
+            op_specs.append(OperationSpec(
+                name="update_record",
+                entity=ent_name,
+                label=uspec.label,
+                kind="compiled_update",
+                mode="direct",
+                id_field=uspec.id_field,
+                field_labels=tuple(f.label or f.name for f in uspec.fields),
+                definition=conv_by_name.get("update_record"),
+            ))
+        for ent_name, aspec in port.aggregate_update_specs().items():
+            op_specs.append(OperationSpec(
+                name="update_record",
+                entity=ent_name,
+                label=aspec.label,
+                kind="compiled_aggregate_update",
+                mode="direct",
+                id_field=aspec.id_field,
+                collections=tuple(c.name for c in aspec.collections),
+                collection_details=tuple(f"{c.name}({c.label})" if c.label else c.name for c in aspec.collections),
+                field_labels=tuple(f.label or f.name for f in aspec.fields),
+                definition=conv_by_name.get("update_record"),
+            ))
+        for ent_name, sspec in port.status_specs().items():
+            op_specs.append(OperationSpec(
+                name="toggle_record_status",
+                entity=ent_name,
+                label=sspec.label,
+                kind="compiled_status",
+                mode="direct",
+                id_field=sspec.id_field,
+                definition=conv_by_name.get("toggle_record_status"),
+            ))
+        for ent_name, rels in port.relation_specs().items():
+            lbl = " / ".join(dict.fromkeys(r.relation_label for r in rels if r.relation_label)) or ent_name
+            op_specs.append(OperationSpec(
+                name="assign_record_relations",
+                entity=ent_name,
+                label=lbl,
+                kind="compiled_relation",
+                mode="direct",
+                relations=tuple(f"{r.relation_label}->{r.target_entity}" for r in rels),
+                definition=conv_by_name.get("assign_record_relations"),
+            ))
     op_registry = OperationRegistry(tuple(op_specs)) if op_specs else None
     return RegisteredOperations(
         ToolRegistry(definitions),
-        skills,
         lambda entities: None,
         observed_mutation_operations=frozenset(d.name for d in definitions),
-        default_loaded_skill_ids=default_loaded,
         operation_registry=op_registry,
         resident_operations=frozenset(resident_ops),
     )

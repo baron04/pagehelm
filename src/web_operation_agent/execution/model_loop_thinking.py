@@ -25,7 +25,6 @@ def _selective_thinking_config() -> tuple[bool, int, str, int]:
 
 _NON_RECOVERY_ST_ERROR_CODES = frozenset({
     "hub_route_deferred",
-    "skill_not_loaded",
     "tool_unavailable",
     "capability_unavailable",
     "permission_denied",

@@ -1270,31 +1270,6 @@ class HandoffStaysTests(unittest.TestCase):
         self.assertEqual(self.sent, ["handoff_form", "handoff_form", "scroll", "handoff_form"])
 
 
-class OperationCatalogTests(unittest.TestCase):
-    def test_operation_catalog_lines_render_bounded_enum_values(self):
-        from web_operation_agent.execution.model_loop import _operation_catalog_lines
-
-        skill = NS(name="demo-skill")
-        defs = [
-            NS(
-                name="doc_status",
-                description="切换状态",
-                input_json=json.dumps({
-                    "type": "object",
-                    "properties": {
-                        "doc_type": {"type": "string", "enum": ["采购订单", "库存调拨单"]},
-                        "no": {"type": "string"},
-                    },
-                    "required": ["doc_type", "no"],
-                }, ensure_ascii=False),
-            )
-        ]
-        lines = _operation_catalog_lines([(skill, defs)])
-        self.assertEqual(len(lines), 1)
-        self.assertIn("doc_type*∈[采购订单|库存调拨单]", lines[0])
-        self.assertIn("no*", lines[0])
-
-
 class FormHandoffSettlementTests(unittest.TestCase):
     def test_clean_form_handoff_does_not_end_as_agent_refused_on_cannot(self):
         fx = LoopFixture([reply(call("finish", status="cannot", answer="表单已填好，请核对后点击确定。"))], lambda *_: None)
@@ -1517,10 +1492,8 @@ class FormHandoffSettlementTests(unittest.TestCase):
             "additionalProperties": False,
         }
         definition = NS(name="warehouse_create", schema={"function": {"name": "warehouse_create", "parameters": op_schema}})
-        skill = NS(skill_id="sk-1", name="warehouse-skill", write_operations=("warehouse_create",))
         writes = NS(
-            loaded_ids=set(),
-            runtime=NS(require_skill_for_writes=False),
+            runtime=NS(),
             definition_for_operation=lambda op: definition if op == "warehouse_create" else None,
             available_definitions=lambda: (definition,),
         )

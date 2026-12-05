@@ -42,7 +42,6 @@ from .model_loop_skills import (
     ModelLoopSkillsMixin,
     _WRITE_CORRECTIONS,
     _extract_existing_values,
-    _operation_catalog_lines,
 )
 from .model_loop_thinking import (
     MAX_MODEL_RETRIES_PER_CALL,
@@ -922,7 +921,7 @@ class ModelDrivenTurnExecutor(
             if callable(has_reg_fn) and has_reg_fn():
                 tools.append(FIND_OPERATIONS_TOOL)
             resident_fn = getattr(writes, "resident_definitions", None)
-            resident_defs = resident_fn() if callable(resident_fn) else writes.definitions()
+            resident_defs = resident_fn() if callable(resident_fn) else writes.available_definitions()
             for definition in resident_defs:
                 schema = definition.schema
                 schema["function"]["description"] = _OPERATION_NOTE + definition.description

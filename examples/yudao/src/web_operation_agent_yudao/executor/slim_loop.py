@@ -1661,11 +1661,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
         spec_decorator = None
         binding = getattr(ctx, "ordinal_binding", None) if ctx is not None else None
         if binding is not None and getattr(binding, "status", "") == "missing_list":
-            definition = (
-                writes.definition_for_operation(operation)
-                if hasattr(writes, "definition_for_operation")
-                else ((writes.owner_for_operation(operation) or (None, None))[1])
-            )
+            definition = writes.definition_for_operation(operation)
             ref_inputs = set(getattr(definition, "reference_inputs", ()) or ()) if definition is not None else set()
             is_non_create = (operation != "create_record" and not str(operation).endswith("_create"))
             if isinstance(inputs, dict) and (
@@ -1686,11 +1682,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
                     error_code="list_ordinal_missing",
                 )
         if binding is not None and getattr(binding, "status", "") == "bound" and binding.item is not None:
-            definition = (
-                writes.definition_for_operation(operation)
-                if hasattr(writes, "definition_for_operation")
-                else ((writes.owner_for_operation(operation) or (None, None))[1])
-            )
+            definition = writes.definition_for_operation(operation)
             inputs = _override_write_inputs_for_ordinal(inputs, definition, binding, s, turn)
             spec_decorator = _ordinal_spec_decorator(binding, s, operation)
         compiled_fallback_key: tuple[str, str] | None = None

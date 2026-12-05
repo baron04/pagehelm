@@ -277,7 +277,7 @@ class WritePipelineExecutionTests(unittest.TestCase):
                 def prepare_mutation(self, *a, **kw):
                     return proposal
 
-                def execute_mutation(self, prop, approved_digest, loaded_ids, *, context=None, on_claimed=None):
+                def execute_mutation(self, prop, approved_digest, *, context=None, on_claimed=None):
                     nonlocal dispatches
                     if on_claimed:
                         on_claimed()
@@ -287,7 +287,7 @@ class WritePipelineExecutionTests(unittest.TestCase):
                         {"verified": True},
                     )
 
-            service = BusinessWriteService(_Runtime(), approvals, set())
+            service = BusinessWriteService(_Runtime(), approvals)
             outcome = service.run("update_item", {"name": "Beta"}, step=1, context=context)
             self.assertEqual(outcome.state, "completed")
             self.assertEqual(dispatches, 1)
@@ -349,14 +349,14 @@ class WritePipelineExecutionTests(unittest.TestCase):
                 def prepare_mutation(self, *a, **kw):
                     return proposal
 
-                def execute_mutation(self, prop, approved_digest, loaded_ids, *, context=None, on_claimed=None):
+                def execute_mutation(self, prop, approved_digest, *, context=None, on_claimed=None):
                     nonlocal dispatches
                     if on_claimed:
                         on_claimed()
                     dispatches += 1
                     raise BusinessMutationIndeterminate("upstream timeout", phase="dispatch")
 
-            service = BusinessWriteService(_TimeoutRuntime(), approvals, set())
+            service = BusinessWriteService(_TimeoutRuntime(), approvals)
             outcome = service.run("create_item", {"name": "Beta"}, step=1, context=context)
             self.assertEqual(outcome.state, "indeterminate")
             self.assertEqual(outcome.reason, "indeterminate_write")
@@ -524,7 +524,7 @@ class WriteAdmissionTests(unittest.TestCase):
                 def prepare_mutation(self, *a, **kw):
                     return next(proposals)
 
-                def execute_mutation(self, prop, approved_digest, loaded_ids, *, context=None, on_claimed=None):
+                def execute_mutation(self, prop, approved_digest, *, context=None, on_claimed=None):
                     if on_claimed:
                         on_claimed()
                     dispatched.append(prop.args["name"])
@@ -536,7 +536,7 @@ class WriteAdmissionTests(unittest.TestCase):
                 asked.append(proposal.args["name"])
                 return original(proposal, **kwargs)
             approvals.approve_mutation = approve
-            service = BusinessWriteService(_Runtime(), approvals, set(),
+            service = BusinessWriteService(_Runtime(), approvals,
                                            pipeline=WritePipeline(admission=WriteAdmission(rate=WriteRateLimit(1))))
             self.assertEqual(service.run("update_item", {}, step=1, context=context).state, "completed")
             limited = service.run("update_item", {}, step=2, context=context)

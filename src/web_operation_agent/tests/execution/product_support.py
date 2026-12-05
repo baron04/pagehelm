@@ -25,7 +25,7 @@ from web_operation_agent.composition.ports import (
     ResultPostconditionVerifier,
 )
 from web_operation_agent.answer.answering import StructuredQueryAnswer
-from web_operation_agent.business.runtime import (BusinessSelectionOption, BusinessSkill,
+from web_operation_agent.business.runtime import (BusinessSelectionOption,
                                           BusinessToolPermissionError, BusinessToolResult,
                                           BusinessToolRuntime)
 from web_operation_agent.state.conversation import ConversationState
@@ -49,8 +49,6 @@ from web_operation_agent.tests.support.business import (
     _Executor,
     _MutationExecutor,
     _observation,
-    _skill,
-    _write_skill,
 )
 from web_operation_agent.tests.support.route_fixture import (FIXTURE_APPLICATION_ID,
                                                      FIXTURE_ROUTE_PORT, fixture_route)

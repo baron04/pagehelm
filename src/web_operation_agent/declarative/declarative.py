@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 import urllib.error
@@ -19,7 +18,7 @@ from web_operation_agent.business.entities import (
 from web_operation_agent.business.forms import NoApplicationForms
 from web_operation_agent.business.goal_candidates import RESOLVE_GOAL_CANDIDATES_TOOL
 from web_operation_agent.business.page_entries import FIND_PAGE_ENTRIES_TOOL
-from web_operation_agent.business.runtime import BusinessSkill, BusinessToolRuntime
+from web_operation_agent.business.runtime import BusinessToolRuntime
 from web_operation_agent.business.tools.contracts import ToolOperation
 from web_operation_agent.composition.descriptor import APPLICATION_ADAPTER_VERSION, ApplicationDescriptor
 from web_operation_agent.composition.ports import (
@@ -66,9 +65,6 @@ class DeclarativeAppSpec:
     page_controller_path: str = "/woa/page-controller.js"
     tool_route_patterns: tuple[str, ...] = ()
     session_handoff_query_keys: frozenset[str] = frozenset()
-    skills_dir: Path | None = None
-    legacy_skill_files: tuple[Path, ...] = ()
-    legacy_write_skill_files: tuple[Path, ...] = ()
     write_specs: tuple[TypedWriteSpec, ...] = ()
     status_toggles: tuple[StatusToggleSpec, ...] = ()
     default_read_scope: str = ""
@@ -119,8 +115,6 @@ class DeclarativeApplicationAdapter:
         headers_factory: Callable[[], Mapping[str, str]] | None = None,
         allow_mutations: bool = False,
         mutation_journal=None,
-        extra_skills: tuple[BusinessSkill, ...] = (),
-        standard_skills: bool = False,
         convention_updates: bool = False,
         menu_fetcher: Callable[[Any], Mapping[str, Any]] | None = None,
         scope_formatter: Callable[[Any], str] | None = None,
@@ -132,10 +126,6 @@ class DeclarativeApplicationAdapter:
     ):
         if allow_mutations and mutation_journal is None:
             raise ValueError("allow_mutations=True requires an explicit mutation journal")
-        if not isinstance(extra_skills, tuple) or any(
-            not isinstance(s, BusinessSkill) or not s.read_only for s in extra_skills
-        ):
-            raise TypeError("extra synthetic Skills must be read-only artifacts")
 
         self.spec, self.origin = spec, origin.rstrip("/")
         self.client = DeclarativeRestClient(self.origin, api_token=api_token, headers_factory=headers_factory)
@@ -174,24 +164,21 @@ class DeclarativeApplicationAdapter:
         executor.set_identity_port(self.identity)
 
         operations = None
-        skills: list[BusinessSkill] = []
-        if standard_skills:
-            if extra_skills:
-                raise ValueError("standard packages use their independent installed registry")
+        if allow_mutations:
             if operations_factory is not None:
                 operations = operations_factory(executor, self.identity)
             else:
                 operations = build_declarative_operations(
-                    namespace=spec.application_id, application_id=spec.application_id,
-                    skills_dir=spec.skills_dir, executor=executor, enabled=allow_mutations,
-                    write_specs=spec.write_specs, entities=spec.entities, status_toggles=spec.status_toggles,
-                    convention_updates=convention_updates, identity_port=self.identity, write_scope=write_scope,
+                    application_id=spec.application_id,
+                    executor=executor,
+                    enabled=True,
+                    write_specs=spec.write_specs,
+                    entities=spec.entities,
+                    status_toggles=spec.status_toggles,
+                    convention_updates=convention_updates,
+                    identity_port=self.identity,
+                    write_scope=write_scope,
                 )
-        else:
-            skills.extend(BusinessSkill.from_bytes(p.read_bytes(), artifact_uri=f"file://{p.name}") for p in spec.legacy_skill_files)
-            if allow_mutations:
-                skills.extend(BusinessSkill.from_bytes(p.read_bytes(), artifact_uri=f"file://{p.name}") for p in spec.legacy_write_skill_files)
-            skills.extend(extra_skills)
 
         declarations: list[tuple[str, tuple[str, ...]]] = [
             (e.list_tool_name, (f"application.{e.name}", "business.identifier", "application.route"))
@@ -234,7 +221,7 @@ class DeclarativeApplicationAdapter:
 
         if operations is None:
             self.business_tools = BusinessToolRuntime(
-                tuple(skills), executor, application_id=spec.application_id, required_scopes=base_scopes,
+                executor, application_id=spec.application_id, required_scopes=base_scopes,
                 mutation_journal=mutation_journal, data_classifier=data, postcondition_verifier=postconditions, route_validator=routes,
             )
         else:
@@ -242,13 +229,10 @@ class DeclarativeApplicationAdapter:
             op_map = {**{name: ToolOperation(spec.entities[0].name, "read") for name in base_scopes if name not in write_names}, **{d.name: d.operation for d in operations.tools.definitions}}
             op_reg = getattr(operations, "operation_registry", None)
             op_provider = getattr(operations, "_operation_registry_provider", None)
-            use_op_spec = op_reg is not None or op_provider is not None
             self.business_tools = BusinessToolRuntime(
-                (), _DelegatedToolsAdapter(executor, operations.tools, write_names),
+                _DelegatedToolsAdapter(executor, operations.tools, write_names),
                 application_id=spec.application_id, required_scopes=base_scopes, mutation_journal=mutation_journal,
                 data_classifier=data, postcondition_verifier=postconditions, route_validator=routes,
-                skill_registry=(None if use_op_spec and not operations.skills.artifacts else operations.skills),
-                require_skill_for_writes=(not use_op_spec),
                 operation_registry=op_reg,
                 operation_registry_provider=op_provider,
                 operations=op_map,

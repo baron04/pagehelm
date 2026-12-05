@@ -30,7 +30,6 @@ GROUPS = {
     'modeling': ('modeling', 'execution'),
     'planning': ('planning', 'goal', 'execution'),
     'schemas': ('schemas', 'goal', 'execution'),
-    'skills': ('planning', 'goal', 'execution'),
     'state': ('state', 'execution', 'transport'),
     'transport': ('transport', 'execution', 'composition'),
 }

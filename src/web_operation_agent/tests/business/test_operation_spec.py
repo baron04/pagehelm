@@ -240,24 +240,23 @@ class OperationSpecTests(unittest.TestCase):
         runtime = BusinessToolRuntime.from_registry(
             ToolRegistry((defn,)),
             application_id="demo.app",
-            require_skill_for_writes=False,
             operation_registry_provider=lambda: holder["reg"],
         )
         # 1. Tampered digest rejected at prepare_mutation
         with self.assertRaises(BusinessToolRequestError):
-            runtime.prepare_mutation("archive_item", {"target": "Item 1"}, set(), operation_spec_digest="0" * 64)
+            runtime.prepare_mutation("archive_item", {"target": "Item 1"}, operation_spec_digest="0" * 64)
         # 2. Valid prepare binds spec_v1.spec_sha256, then live spec mutation fails closed at execute_mutation
-        prop1 = runtime.prepare_mutation("archive_item", {"target": "Item 1"}, set(), operation_spec_digest=spec_v1.spec_sha256)
+        prop1 = runtime.prepare_mutation("archive_item", {"target": "Item 1"}, operation_spec_digest=spec_v1.spec_sha256)
         self.assertEqual(prop1.operation_spec_digest, spec_v1.spec_sha256)
         holder["reg"] = OperationRegistry((spec_v2,))
         with self.assertRaises(BusinessToolRequestError):
-            runtime.execute_mutation(prop1, prop1.content_digest, set())
+            runtime.execute_mutation(prop1, prop1.content_digest)
         # 3. Live removal of spec from registry fails closed at execute_mutation
         holder["reg"] = OperationRegistry((spec_v1,))
-        prop2 = runtime.prepare_mutation("archive_item", {"target": "Item 1"}, set())
+        prop2 = runtime.prepare_mutation("archive_item", {"target": "Item 1"})
         holder["reg"] = OperationRegistry(())
         with self.assertRaises(BusinessToolRequestError):
-            runtime.execute_mutation(prop2, prop2.content_digest, set())
+            runtime.execute_mutation(prop2, prop2.content_digest)
 
     def test_core_dangerous_when_blocks_until_explicit_confirmation(self):
         from types import SimpleNamespace as NS
@@ -418,7 +417,7 @@ class OperationSpecTests(unittest.TestCase):
 
     def test_multiturn_append_validates_live_before_map_and_blocks_cross_record_leak(self):
         from dataclasses import replace
-        from web_operation_agent.tests.goal.test_skill_writes import SkillWritesTests, SKILL
+        from web_operation_agent.tests.goal.test_skill_writes import SkillWritesTests
 
         helper = SkillWritesTests("test_append_on_update_preserves_target_record_text_and_blocks_overwrite_or_cross_record_leak")
         helper.setUp()
@@ -435,7 +434,6 @@ class OperationSpecTests(unittest.TestCase):
             helper.notes.records["Birch"] = "另一条通知"
             helper.notes.prepare = prepare_with_before
             writes = helper.writes()
-            writes.load(SKILL, step=1)
             texts = ("查一下华南节能改造通知", "给 Cedar 标题后面加上（已确认）")
             prior_existing = {"body": ("华南节能改造通知（配套）", "另一条通知")}
 

@@ -28,7 +28,7 @@ from web_operation_agent.tests.execution.product_support import (
     _principal,
 )
 from web_operation_agent.tests.support.application import _InvoiceAdapter
-from web_operation_agent.tests.support.business import _Chat, _MutationExecutor, _write_skill
+from web_operation_agent.tests.support.business import _Chat, _MutationExecutor
 
 
 class _EmptyGoalPort:
@@ -100,7 +100,6 @@ class AgentTurnConfigTests(unittest.TestCase):
     def test_production_mutation_composition_requires_operations_and_durable_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            skill = _write_skill(root / "write-skill.json")
             config = AgentTurnConfig(
                 supported_scope="Create one company.",
                 ledger_path=root / "turn.jsonl",
@@ -122,15 +121,14 @@ class AgentTurnConfigTests(unittest.TestCase):
                 )
 
             class _OpsPort:
-                skills = None
                 tools = None
 
                 def invalidate_reads(self, entities=frozenset()):
                     return None
 
-            memory_tools = BusinessToolRuntime((skill,), _MutationExecutor())
+            memory_tools = BusinessToolRuntime(_MutationExecutor())
             durable_tools = BusinessToolRuntime(
-                (skill,), _MutationExecutor(),
+                _MutationExecutor(),
                 mutation_journal=SQLiteMutationJournal(root / "mutations.sqlite3"),
             )
             with_ops_mem = dataclasses.replace(

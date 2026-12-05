@@ -36,12 +36,11 @@ class OperationOutcome:
 
 
 class BusinessWriteService:
-    def __init__(self, runtime, approvals, loaded_ids: set[str],
-                 *, pipeline: WritePipeline | None = None):
-        self.runtime, self.approvals, self.loaded_ids = runtime, approvals, loaded_ids
+    def __init__(self, runtime, approvals, *, pipeline: WritePipeline | None = None):
+        self.runtime, self.approvals = runtime, approvals
         self.pipeline = pipeline or WritePipeline()
 
-    def prepare(self, name, inputs, *, context, skill_id="", spec_decorator=None,
+    def prepare(self, name, inputs, *, context, spec_decorator=None,
                 operation_spec_digest: str = ""):
         if not self.approvals.mutations_enabled:
             raise BusinessToolRequestError("approved business writes are disabled")
@@ -51,8 +50,8 @@ class BusinessWriteService:
         if operation_spec_digest:
             extra["operation_spec_digest"] = operation_spec_digest
         return self.runtime.prepare_mutation(
-            name, inputs, self.loaded_ids,
-            context=context, skill_id=skill_id,
+            name, inputs,
+            context=context,
             **extra,
         )
 
@@ -71,7 +70,7 @@ class BusinessWriteService:
             identity=identity,
             execute_fn=lambda claimed: self.runtime.execute_mutation(
                 proposal, approval.approved_digest,
-                self.loaded_ids, context=context, on_claimed=claimed,
+                context=context, on_claimed=claimed,
             ),
         )
 
@@ -83,7 +82,7 @@ class BusinessWriteService:
         result = self.dispatch(proposal, approval, step=step, context=context, identity=identity)
         return WriteSettlement(approval, result)
 
-    def run(self, name, inputs, *, step, context, skill_id="", expected=None,
+    def run(self, name, inputs, *, step, context, expected=None,
             prefill_port: MutationPrefillPort | None = None,
             prefill_observation=None,
             check_proposal=None,
@@ -103,7 +102,7 @@ class BusinessWriteService:
             step=step,
             context=context,
             prepare_fn=lambda: self.prepare(
-                name, inputs, context=context, skill_id=skill_id,
+                name, inputs, context=context,
                 **({"spec_decorator": spec_decorator} if spec_decorator is not None else {}),
                 **({"operation_spec_digest": operation_spec_digest} if operation_spec_digest else {}),
             ),

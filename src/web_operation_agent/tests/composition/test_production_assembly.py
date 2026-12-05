@@ -88,27 +88,12 @@ def _clean_env(**extra: str) -> dict[str, str]:
     return base
 
 
-def _write_skill(skills_dir: Path) -> Path:
-    skill_dir = skills_dir / "create-item"
-    (skill_dir / "agents").mkdir(parents=True, exist_ok=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: create-item\ndescription: Create one synthetic item.\n---\n# Create Item\n",
-        encoding="utf-8",
-    )
-    (skill_dir / "agents" / "woa.toml").write_text(
-        'schema_version = 1\nscope_entities = ["items"]\nwrite_operations = ["create_item"]\n',
-        encoding="utf-8",
-    )
-    return skills_dir
-
-
 def _make_adapter(
     *,
     actor_id: str,
     dispatched: list[dict],
     allow_mutations: bool,
     mutation_journal=None,
-    skills_dir: Path | None = None,
 ) -> DeclarativeApplicationAdapter:
     resolved = ResolvedActor(
         actor_id=actor_id,
@@ -159,7 +144,6 @@ def _make_adapter(
         delegated_resolver=lambda: resolved,
         tool_route_patterns=(r"/items",),
         session_handoff_query_keys=frozenset({"customTicket"}),
-        skills_dir=skills_dir,
         write_specs=(write_spec,) if allow_mutations else (),
         default_read_scope="items:read",
         default_write_scope="items:write",
@@ -170,12 +154,10 @@ def _make_adapter(
         api_token=f"api-tok-{actor_id}",
         allow_mutations=allow_mutations,
         mutation_journal=mutation_journal,
-        standard_skills=bool(allow_mutations and skills_dir is not None),
     )
 
 
 def _open_session(host: DeclarativeSessionHost, actor_id: str, dispatched: list[dict]):
-    skills_dir = _write_skill(host.config.state_dir / "skills") if host.config.allow_mutations else None
     host.open_or_reuse_session(
         actor_id=actor_id,
         runtime_instance_id="tab-1",
@@ -186,7 +168,6 @@ def _open_session(host: DeclarativeSessionHost, actor_id: str, dispatched: list[
             dispatched=dispatched,
             allow_mutations=host.config.allow_mutations,
             mutation_journal=host.mutation_journal if host.config.allow_mutations else None,
-            skills_dir=skills_dir,
         ),
         page_credential=f"session={actor_id}",
         delegation_prefix="synth-del",
@@ -236,7 +217,6 @@ def _make_context(principal, session_id: str, turn_id: str) -> OperationContext:
 def _run_skill_write(executor, principal, session_id: str, name: str, ledger_path: Path, prompts: list[str]):
     approvals = _make_approvals(SessionLedger(ledger_path, name), principal, session_id, name, prompts)
     writes = SkillWrites(executor.application, approvals, write_admission=executor.write_admission)
-    writes.load(writes.catalog()[0][0].skill_id, step=1)
     return writes.propose("create_item", {"name": name}, step=1, texts=(f"Create {name}",))
 
 

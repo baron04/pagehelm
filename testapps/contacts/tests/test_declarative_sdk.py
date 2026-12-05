@@ -294,7 +294,6 @@ def _warehouse_spec(
     actor_ok: bool = True,
     *,
     create_spec: TypedWriteSpec | None = None,
-    skills_dir: Path | None = None,
     with_delegated_resolver: bool = True,
     same_origin_shared_session: bool = False,
     delegated_actor_id: str = "op-1",
@@ -331,7 +330,6 @@ def _warehouse_spec(
         ),
         same_origin_shared_session=same_origin_shared_session,
         navigation_mode=FRONTEND_PRESETS["element-plus"].navigation_mode,
-        skills_dir=skills_dir,
         write_specs=(create_spec,) if create_spec else (),
         default_read_scope="items:read",
         default_write_scope="items:write",
@@ -430,7 +428,7 @@ class DeclarativeSDKTests(unittest.TestCase):
             ro_ctx = _op_ctx(ro_principal)
             with self.assertRaises(PrincipalError):
                 adapter.identity.verify_actor_for_write(ro_ctx, required_scope="items:write")
-            handler = adapter.business_tools._executor._write_handlers["create_item"]
+            handler = adapter._executor._write_handlers["create_item"]
             with self.assertRaises(PrincipalError):
                 handler.execute_verified({"name": "Denied", "qty": 1}, context=ro_ctx)
 
@@ -617,18 +615,12 @@ class DeclarativeSDKTests(unittest.TestCase):
             readback_fn=lambda ex, p, rid: ex.client.get_record(f"/api/items/{rid}", detail_key="item") or {},
         )
         with _WarehouseServer(fault_on_create=True) as srv, tempfile.TemporaryDirectory() as tmp:
-            skills_dir = Path(tmp) / "skills"
-            pkg = skills_dir / "item-create"
-            (pkg / "agents").mkdir(parents=True)
-            (pkg / "SKILL.md").write_text("---\nname: item-create\ndescription: Create warehouse items.\n---\nCreate one verified item.\n", encoding="utf-8")
-            (pkg / "agents" / "woa.toml").write_text('schema_version = 1\nscope_entities = ["items"]\nwrite_operations = ["create_item"]\n', encoding="utf-8")
             adapter = DeclarativeApplicationAdapter(
-                _warehouse_spec(create_spec=create_spec, skills_dir=skills_dir),
+                _warehouse_spec(create_spec=create_spec),
                 srv.origin,
                 api_token="tok-warehouse",
                 allow_mutations=True,
                 mutation_journal=MemoryMutationJournal(),
-                standard_skills=True,
                 convention_updates=True,
             )
             principal = adapter.identity.bind(adapter.identity.page_identity("sid=ok"), delegation_id="del-w")
@@ -732,7 +724,7 @@ class DeclarativeSDKTests(unittest.TestCase):
             )
             principal = adapter.identity.bind(adapter.identity.page_identity("sid=ok"), delegation_id="d-sf")
             ctx = _op_ctx(principal)
-            handler = adapter.business_tools._executor._write_handlers["create_item"]
+            handler = adapter._executor._write_handlers["create_item"]
             handler_holder.append(handler)
             result = handler.execute_verified({"name": "Calibrator", "qty": 2}, context=ctx)
             self.assertTrue(result.content["created"])
@@ -847,6 +839,20 @@ class DeclarativeSDKTests(unittest.TestCase):
             finally:
                 host.close()
                 obs.close()
+
+    def test_read_only_declarative_adapter_never_constructs_operations(self):
+        called = []
+        adapter = DeclarativeApplicationAdapter(
+            _warehouse_spec(),
+            "https://warehouse.example.test",
+            api_token="tok-ro",
+            allow_mutations=False,
+            convention_updates=True,
+            operations_factory=lambda _ex, _idp: called.append(True),
+        )
+        self.assertIsNone(adapter.ports.operations)
+        self.assertEqual(called, [])
+        self.assertEqual(adapter.business_tools.mutation_tool_names, frozenset())
 
 
 if __name__ == "__main__":

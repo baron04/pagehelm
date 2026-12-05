@@ -21,7 +21,6 @@ from web_operation_agent.execution.turn_tables import TurnTables
 from web_operation_agent.goal.skill_writes import SkillWrites
 from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
 from web_operation_agent.schemas.approval_details import ApprovalDetail
-from web_operation_agent.skills import SkillArtifact, SkillRegistry
 from web_operation_agent.state.conversation import ConversationState
 from web_operation_agent.state.identity import PRINCIPAL_CONTEXT_VERSION, PrincipalContext
 from web_operation_agent.state.ledger import SessionLedger
@@ -467,18 +466,8 @@ class YudaoListOrderTests(unittest.TestCase):
             reference_inputs=("target",),
             literal_inputs=("remark",),
         )
-        skill = SkillArtifact(
-            namespace="demo-app",
-            name="demo-skill",
-            description="demo",
-            body="update record",
-            write_operations=("update_record",),
-            artifact_sha256="a" * 64,
-            _files=(),
-        )
         registry = ToolRegistry((definition,), mutation_dispatch_enabled=True)
-        skill_reg = SkillRegistry((skill,))
-        runtime = BusinessToolRuntime((), registry, application_id="demo-app", skill_registry=skill_reg)
+        runtime = BusinessToolRuntime(registry, application_id="demo-app")
         captured_proposals = []
 
         def fake_approve(proposal, *, context=None):
@@ -519,15 +508,12 @@ class YudaoListOrderTests(unittest.TestCase):
             descriptor=NS(application_id="demo-app"),
             ports=NS(
                 operations=NS(
-                    skills=skill_reg,
                     tools=registry,
                     invalidate_reads=lambda _entities: None,
-                    default_loaded_skill_ids=frozenset(),
                 )
             ),
         )
         writes = SkillWrites(app_ns, approvals)
-        writes.load(skill.skill_id, step=1)
 
         delivered = DeliveredList(
             entity="demo/items",
@@ -566,7 +552,7 @@ class YudaoListOrderTests(unittest.TestCase):
             detail="",
             receipt=NS(stage=lambda _name: __import__("contextlib").nullcontext()),
         )
-        turn = {"skills": {skill.skill_id}, "written": [], "corrections": 0, "tool_calls": 1}
+        turn = {"skills": set(), "written": [], "corrections": 0, "tool_calls": 1}
 
         # Model tries to pass row 1 ("首行甲项") instead of bound row 2 ("次行乙项")!
         res = YudaoTurnExecutor._propose(
@@ -739,7 +725,7 @@ class YudaoListOrderTests(unittest.TestCase):
     def test_propose_blocks_missing_list_when_ordinal_write_reaches_propose(self):
         schema = {"type": "object", "properties": {"target": {"type": "string"}, "remark": {"type": "string"}}}
         definition = NS(name="update_record", input_json=json.dumps(schema), reference_inputs=("target",))
-        writes = NS(owner_for_operation=lambda op: ("demo", definition) if op == "update_record" else None)
+        writes = NS(definition_for_operation=lambda op: definition if op == "update_record" else None)
         executor = YudaoTurnExecutor.__new__(YudaoTurnExecutor)
         executor._earlier_words = ["查看列表"]
         executor.turn_context = SlimTurnContext(
@@ -779,7 +765,7 @@ class YudaoListOrderTests(unittest.TestCase):
         # 1) API write blocked on Turn 4
         schema = {"type": "object", "properties": {"id": {"type": "integer"}}}
         definition = NS(name="submit_record", input_json=json.dumps(schema), reference_inputs=())
-        writes = NS(owner_for_operation=lambda op: ("demo", definition) if op == "submit_record" else None)
+        writes = NS(definition_for_operation=lambda op: definition if op == "submit_record" else None)
         executor = YudaoTurnExecutor.__new__(YudaoTurnExecutor)
         executor._earlier_words = ["这个月创建的未提交申请一共有几条？", "把第一条提交审批吧"]
         executor.native_submit = None

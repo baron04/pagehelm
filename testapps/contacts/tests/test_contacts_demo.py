@@ -92,8 +92,6 @@ class MinimalDemoUnitTests(unittest.TestCase):
             DemoConfig(start_path="/contacts/unknown")
         with self.assertRaisesRegex(TypeError, "final_page_probe"):
             DemoConfig(final_page_probe="not callable")
-        with self.assertRaisesRegex(TypeError, "extra_skills"):
-            DemoConfig(extra_skills=("not a Skill",))
         with self.assertRaisesRegex(ValueError, "click"):
             DemoConfig(start_path="/contacts/new", allow_page_click=True)
         self.assertTrue(DemoConfig(allow_page_click=True).allow_page_click)
@@ -104,14 +102,9 @@ class MinimalDemoUnitTests(unittest.TestCase):
             bound = assert_adapter_contract(self, adapter)
             self.assertTrue(adapter.health()["passed"])
             self.assertEqual(bound.descriptor.application_id, "minimal.contacts")
-            self.assertEqual(
-                [item.skill_id for item in bound.business_tools.relevant(
-                    "Open Grace Hopper's contact")],
-                ["minimal.contacts.query"],
-            )
+            self.assertIn("list_contacts", bound.business_tools.tool_names)
             result = bound.business_tools.execute(
-                "list_contacts", {"name_contains": "Grace"},
-                {"minimal.contacts.query"})
+                "list_contacts", {"name_contains": "Grace"})
             self.assertEqual(result.content["matched_count"], 1)
             self.assertTrue(result.content["completeness"]["source_complete"])
             self.assertEqual(result.allowed_routes, ("/contacts/grace-hopper",))
@@ -437,7 +430,7 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
             def start_session(index: int):
                 adapter = MinimalContactsAdapter(
                     application.origin, api_token=DEMO_API_TOKEN,
-                    allow_mutations=True, standard_skills=True,
+                    allow_mutations=True,
                     mutation_journal=SQLiteMutationJournal(root / "mutations.sqlite3"))
                 bound = bind_application(adapter)
                 principal = adapter.ports.identity.bind(
@@ -683,7 +676,7 @@ class TheWriteChainAnAuthorCopies(unittest.TestCase):
         """A failure invites a retry, and something is already there."""
         with MinimalContactsApplication() as application:
             adapter, _bound = self._composed(application)
-            executor = adapter.business_tools._executor
+            executor = adapter._executor
             original = executor._existing
 
             def drifted(name):
@@ -1121,7 +1114,7 @@ class TheApplicationsOwnAuthority(unittest.TestCase):
             adapter = MinimalContactsAdapter(
                 application.origin, api_token=DEMO_API_TOKEN, allow_mutations=True,
                 mutation_journal=MemoryMutationJournal())
-            executor = adapter.business_tools._executor
+            executor = adapter._executor
             # Radia Perlman exists only in the other workspace: not a duplicate here.
             spec = executor.prepare_mutation(
                 "create_contact", {"name": "Radia Perlman", "email": "radia@example.test"})

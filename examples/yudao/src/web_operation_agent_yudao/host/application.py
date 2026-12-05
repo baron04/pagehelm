@@ -172,7 +172,6 @@ class YudaoApplication:
         from ..writes.convention_catalog import build_yudao_operation_specs
         from web_operation_agent.composition.business_operations import RegisteredOperations
         from web_operation_agent.business.tools.registry import ToolRegistry
-        from web_operation_agent.skills import SkillRegistry
         registry = native_tools(self.client, self.goal_data, runtime_dictionary=True,
             mutation_dispatch_enabled=not native_write_preparation) if (native_writes or native_write_preparation) else ToolRegistry(())
         mutation_names = frozenset(t.name for t in registry.definitions)
@@ -199,11 +198,11 @@ class YudaoApplication:
         from .reconciliation import YudaoMutationReconciler
         self.identity = YudaoIdentityPort(api_base, self.client, native_writes=native_writes or native_write_preparation)
         self.business_tools = BusinessToolRuntime(
-            (), CombinedTools(reads, registry, write_tracker=write_tracker) if registry else reads, application_id=APPLICATION_ID,
+            CombinedTools(reads, registry, write_tracker=write_tracker) if registry else reads, application_id=APPLICATION_ID,
             required_scopes={**{name: "yudao.read" for name in names}, **{name: "yudao.write" for name in mutation_names}}, data_classifier=data,
             operations={**{name: ToolOperation("application", "read") for name in names},
                         **{t.name: t.operation for t in registry.definitions}},
-            require_skill_for_writes=False, mutation_journal=mutation_journal,
+            mutation_journal=mutation_journal,
             mutation_dispatch_enabled=not native_write_preparation,
             postcondition_verifier=postconditions, route_validator=routes,
             operation_registry_provider=(_resolve_yudao_op_registry if mutation_names else None))
@@ -218,7 +217,6 @@ class YudaoApplication:
             ), data=data,
             operations=RegisteredOperations(
                 registry,
-                SkillRegistry(()),
                 self.goal_data.invalidate_reads,
                 observed_mutation_operations=frozenset(d.name for d in registry.definitions),
                 operation_registry_provider=(_resolve_yudao_op_registry if mutation_names else None),

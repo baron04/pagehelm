@@ -143,7 +143,6 @@ class Phase51G0Tests(unittest.TestCase):
                 {d.name for d in writes.resident_definitions()},
                 {"create_record", "update_record", "toggle_record_status", "assign_record_relations"},
             )
-            self.assertEqual(writes.dynamic_definitions(), ())
             reg = writes.operation_registry()
             self.assertIsNotNone(reg)
             self.assertEqual(len(reg.dedicated_specs()), len(writes.dedicated_definitions()))

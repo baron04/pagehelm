@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from datetime import timezone
 import json
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -31,8 +30,6 @@ from web_operation_agent.execution.submit_contract import SubmitConventions
 APPLICATION_ID = "minimal.contacts"
 CREATE_CONTACT = "create_contact"
 GENERIC_FORM_SCOPE = "contacts:write"
-SKILLS_DIR = Path(__file__).resolve().parent / "skills"
-PACKAGES_DIR = Path(__file__).resolve().parent / "packages"
 SCOPES = {
     "list_contacts": "contacts:read", "discover_entities": "contacts:read",
     "describe_entity": "contacts:read", "query_entity_records": "contacts:read",
@@ -278,24 +275,20 @@ class MinimalContactsAdapter(DeclarativeApplicationAdapter):
     """Minimal Contacts adapter built directly on the Declarative Onboarding SDK."""
 
     def __init__(self, origin: str, *, api_token: str = "", allow_mutations: bool = False,
-                 mutation_journal=None, extra_skills=(), standard_skills: bool = False,
-                 convention_updates: bool = False, resident_convention_skill: bool = False):
+                 mutation_journal=None, convention_updates: bool = False):
         spec = DeclarativeAppSpec(
             application_id=APPLICATION_ID, display_name="Minimal Contacts",
             entities=CONTACTS_ENTITIES, pages=CONTACTS_PAGES, forms=CONTACTS_FORMS,
             page_resolver=lambda _c: ResolvedActor(""),
             navigation_mode=FRONTEND_PRESETS["plain-html"].navigation_mode,
             tool_route_patterns=(r"/contacts", r"/contacts/new", r"/contacts/[a-z0-9-]+", r"/contacts/workflows/(?:partner|supplier)"),
-            skills_dir=PACKAGES_DIR,
-            legacy_skill_files=(SKILLS_DIR / "contacts-query.json", SKILLS_DIR / "runtime-records-query.json"),
-            legacy_write_skill_files=(SKILLS_DIR / "contacts-create.json",),
             write_specs=(CREATE_CONTACT_SPEC,), status_toggles=(SUBSCRIPTION_TOGGLE,),
             default_read_scope="contacts:read", default_write_scope="contacts:write",
         )
         super().__init__(
             spec, origin, api_token=api_token, allow_mutations=allow_mutations,
-            mutation_journal=mutation_journal, extra_skills=extra_skills,
-            standard_skills=standard_skills, convention_updates=convention_updates,
+            mutation_journal=mutation_journal,
+            convention_updates=convention_updates,
             menu_fetcher=lambda _ctx: self._executor.client.get_json("/api/pages"),
             scope_formatter=lambda _ctx: "contacts in the synthetic workspace the delegated actor may read",
             executor_cls=_ContactsToolExecutor, entity_port_cls=_ContactsEntityReadPort,
@@ -305,7 +298,6 @@ class MinimalContactsAdapter(DeclarativeApplicationAdapter):
                 allow_mutations,
                 convention_updates=convention_updates,
                 identity=idp,
-                resident_convention_skill=resident_convention_skill,
             ),
             identity_port_cls=lambda **kw: HttpWhoamiIdentityPort(
                 origin=origin, api_token=api_token, default_tenant_id="synthetic",

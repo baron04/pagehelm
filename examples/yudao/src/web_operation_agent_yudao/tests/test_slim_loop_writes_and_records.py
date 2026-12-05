@@ -376,10 +376,9 @@ class WriteTurnTests(unittest.TestCase):
             d.name for d in tools.definitions
         }
         runtime = BusinessToolRuntime.from_registry(tools, application_id="yudao",
-                                                    require_skill_for_writes=False,
                                                     operation_registry=op_registry)
         self.application = NS(descriptor=NS(application_id="yudao", origin="https://synthetic.test"), business_tools=runtime, ports=NS(
-            operations=RegisteredOperations(tools, None, self.data.invalidate_reads,
+            operations=RegisteredOperations(tools, self.data.invalidate_reads,
                                             operation_registry=op_registry, resident_operations=resident_ops),
             routes=NS(session_handoff_query_keys=frozenset())))
         self.person = Person()

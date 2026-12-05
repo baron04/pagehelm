@@ -9,10 +9,8 @@ import threading
 import time
 import uuid
 from dataclasses import replace
-from pathlib import Path
 from typing import Callable
 
-from ...schemas import BROWSER_ACTIONS
 from ...state.identity import OperationContext, PrincipalError
 from ..errors import (BusinessMutationBlockedError, BusinessMutationIndeterminate,
                       BusinessToolContractError, BusinessToolDispatchError,
@@ -21,39 +19,46 @@ from ..errors import (BusinessMutationBlockedError, BusinessMutationIndeterminat
                       BusinessToolUnavailableError)
 from ..mutation import (MemoryMutationJournal, MutationClaimError, MutationJournal,
                         MutationJournalDurability, MutationJournalError)
-from .catalog import BusinessSkillCatalog
 from .contracts import (_DATA_CLASS, _TOOL_NAME, BusinessDataClassifier,
                         BusinessMutationProposal, BusinessMutationSpec,
                         BusinessPostconditionVerifier, BusinessRouteValidator,
                         BusinessToolExecutor, BusinessToolResult, ForbiddenOperation,
                         MutationPostcondition, ToolOperation)
-from .skills import BusinessSkill, BusinessSkillSelection, _answer_labels
 
 
-_EXPLICIT_TOOL_REFERENCE = re.compile(
-    r"\bcall\s+`?([a-z][a-z0-9_]{1,63})`?", re.I)
+def _answer_labels(tables: dict) -> dict[str, dict[str, str]]:
+    """What the application calls its fields and scopes in each reader language."""
+    if not isinstance(tables, dict) or len(tables) > 8:
+        raise ValueError("answer labels must map at most eight languages to tables")
+    checked = {}
+    for language, table in tables.items():
+        if (not isinstance(language, str) or not re.fullmatch(r"[a-z]{2}(?:-[A-Z]{2})?", language)
+                or not isinstance(table, dict) or len(table) > 500):
+            raise ValueError("an answer label table is keyed by a language tag and bounded")
+        for key, value in table.items():
+            if not all(isinstance(text, str) and 0 < len(text.strip()) <= 200
+                       and not re.search(r"[\x00-\x1f\x7f]", text) for text in (key, value)):
+                raise ValueError("answer labels are short single-line text")
+        checked[language] = dict(table)
+    return checked
 
 
 class BusinessToolRuntime:
-    """Register application tools independently of optional business playbooks."""
+    """Validated application tool catalog and fail-closed tool dispatch."""
 
-    def __init__(self, skills: tuple[BusinessSkill, ...], executor: BusinessToolExecutor,
+    def __init__(self, executor: BusinessToolExecutor,
                  *, application_id: str = "",
                  required_scopes: dict[str, str] | None = None,
                  mutation_journal: MutationJournal | None = None,
                  data_classifier: BusinessDataClassifier | None = None,
                  postcondition_verifier: BusinessPostconditionVerifier | None = None,
                  route_validator: BusinessRouteValidator | None = None,
-                 route_skill_hints: tuple[tuple[str, str], ...] = (),
                  max_pending_mutations: int = 1_000,
-                 withheld_skills: tuple[BusinessSkill, ...] = (),
                  operations: dict[str, ToolOperation] | None = None,
                  forbidden_operations: tuple[ForbiddenOperation, ...] = (),
                  answer_labels: dict[str, dict[str, str]] | None = None,
                  numeric_goal_binding: bool = False,
-                 skill_registry=None, require_skill_for_writes: bool = False,
                  mutation_dispatch_enabled: bool = True,
-                 default_loaded_skill_ids: frozenset[str] = frozenset(),
                  operation_registry=None,
                  operation_registry_provider=None):
         if type(mutation_dispatch_enabled) is not bool:
@@ -66,23 +71,9 @@ class BusinessToolRuntime:
             raise TypeError("operation_registry_provider must be callable")
         self._operation_registry = operation_registry
         self._operation_registry_provider = operation_registry_provider
-        from ...skills import SkillRegistry
-        if not isinstance(require_skill_for_writes, bool):
-            raise TypeError("require_skill_for_writes must be boolean")
-        if skill_registry is not None and not isinstance(skill_registry, SkillRegistry):
-            raise TypeError("skill_registry must be an installed SkillRegistry")
-        if skill_registry is not None:
-            if skills:
-                raise ValueError("use one Skill registry per runtime")
-            skills = skill_registry.artifacts
-        self.skill_registry = skill_registry
-        self.require_skill_for_writes = require_skill_for_writes
         if not isinstance(numeric_goal_binding, bool):
             raise TypeError("numeric_goal_binding must be a boolean")
         self.numeric_goal_binding = numeric_goal_binding
-        skill_ids = [skill.skill_id for skill in skills]
-        if len(skill_ids) != len(set(skill_ids)):
-            raise ValueError("Business Skill IDs must be unique")
         schemas: dict[str, dict] = {}
         for schema in executor.tool_schemas():
             if not isinstance(schema, dict) or schema.get("type") != "function":
@@ -96,29 +87,10 @@ class BusinessToolRuntime:
             if not isinstance(function.get("parameters"), dict):
                 raise ValueError("business tool schema requires parameters")
             schemas[name] = schema
-        declared = {name for skill in skills for name in skill.tool_names}
-        if skill_registry is None and not declared <= set(schemas):
-            raise ValueError("Business Skills reference tools not registered by the executor")
         effects = executor.tool_effects()
         if (not isinstance(effects, dict) or set(effects) != set(schemas)
                 or any(value not in {"read", "write"} for value in effects.values())):
             raise ValueError("executor must declare one read/write effect for every tool")
-        for skill in skills:
-            if skill.read_only and any(effects.get(name) == "write" for name in skill.tool_names):
-                raise ValueError("read-only Business Skills may not declare write tools")
-        callable_tools = (set(schemas) | set(BROWSER_ACTIONS)
-                          | {"finish", "load_skill", "describe_form", "prepare_form",
-                             "prefill_form"})
-        for skill in skills if skill_registry is None else ():
-            references = {
-                match.group(1) for instruction in skill.instructions
-                for match in _EXPLICIT_TOOL_REFERENCE.finditer(instruction)
-            }
-            unavailable = references - callable_tools
-            if unavailable:
-                raise ValueError(
-                    f"Business Skill {skill.skill_id} instructions reference unavailable "
-                    f"tools: {sorted(unavailable)}")
         if application_id and not re.fullmatch(r"[a-z][a-z0-9.-]{2,79}", application_id):
             raise ValueError("business tool application_id is invalid")
         scopes = dict(required_scopes or {})
@@ -131,15 +103,9 @@ class BusinessToolRuntime:
                 or not isinstance(max_pending_mutations, int)
                 or not 1 <= max_pending_mutations <= 100_000):
             raise ValueError("max_pending_mutations must be an integer from 1 to 100000")
-        self._skills = {skill.skill_id: skill for skill in skills}
         self._schemas = schemas
         self._effects = dict(effects)
         self._executor = executor
-        #: Capabilities this application installs and this session may not use -- an adapter
-        #: that builds its catalog per grant (Odoo drops the write Skills for a reader) would
-        #: otherwise make a capability gap say "this deployment cannot", when the truth is
-        #: "you were not granted it". Searched for wording only; nothing here is loadable.
-        self._withheld_skills = tuple(withheld_skills)
         if data_classifier is not None:
             if (not callable(getattr(data_classifier, "classify", None))
                     or getattr(data_classifier, "tool_names", None) != frozenset(schemas)):
@@ -161,47 +127,6 @@ class BusinessToolRuntime:
                 route_validator, BusinessRouteValidator):
             raise TypeError("route_validator must provide validate_tool_route")
         self._route_validator = route_validator
-        for skill in self._skills.values():
-            if not skill.routes:
-                continue
-            if route_validator is None:
-                raise ValueError(
-                    f"Skill {skill.skill_id} declares routes but the runtime has no route "
-                    "validator to check them")
-            if not skill.read_only:
-                raise ValueError("only a read-only Skill may declare routes")
-            for route in skill.routes:
-                try:
-                    route_validator.validate_tool_route(route)
-                except Exception as exc:
-                    raise ValueError(
-                        f"Skill {skill.skill_id} declares a route outside the application's "
-                        "route contract") from exc
-        compiled_hints = []
-        for pattern, skill_id in route_skill_hints:
-            if (not isinstance(pattern, str) or not pattern.startswith("^")
-                    or not pattern.endswith("$") or skill_id not in self._skills):
-                raise ValueError("route Skill hints require anchored patterns and known Skills")
-            if not self._skills[skill_id].read_only:
-                raise ValueError("route Skill hints may name only read-only Skills")
-            try:
-                compiled_hints.append((re.compile(pattern), pattern, skill_id))
-            except re.error as exc:
-                raise ValueError("route Skill hint pattern is invalid") from exc
-        self._route_skill_hints = tuple(compiled_hints)
-        if not isinstance(default_loaded_skill_ids, frozenset):
-            raise TypeError("default_loaded_skill_ids must be a frozenset")
-        if not default_loaded_skill_ids <= set(self._skills):
-            raise ValueError("default_loaded_skill_ids must name installed Skills")
-        self._catalog = BusinessSkillCatalog(
-            skills=self._skills,
-            schemas=self._schemas,
-            effects=self._effects,
-            required_scopes=scopes,
-            route_skill_hints=self._route_skill_hints,
-            withheld_skills=self._withheld_skills,
-            resident_skill_ids=default_loaded_skill_ids,
-        )
         self.application_id = application_id
         self.answer_labels = _answer_labels(answer_labels or {})
         self._required_scopes = scopes
@@ -227,18 +152,13 @@ class BusinessToolRuntime:
         return self._mutation_journal
 
     @classmethod
-    def from_registry(cls, registry, *, skill_registry=None, **kwargs):
+    def from_registry(cls, registry, **kwargs):
         from .registry import ToolRegistry
         if not isinstance(registry, ToolRegistry):
             raise TypeError("registry must contain installed tool definitions")
-        return cls((), registry, skill_registry=skill_registry,
+        return cls(registry,
                    required_scopes={t.name: t.scope for t in registry.definitions},
                    operations={t.name: t.operation for t in registry.definitions}, **kwargs)
-
-    @classmethod
-    def from_paths(cls, paths: list[str | Path] | tuple[str | Path, ...],
-                   executor: BusinessToolExecutor) -> "BusinessToolRuntime":
-        return cls(tuple(BusinessSkill.load(path) for path in paths), executor)
 
     @property
     def tool_names(self) -> frozenset[str]:
@@ -277,11 +197,6 @@ class BusinessToolRuntime:
     @property
     def route_validator(self) -> BusinessRouteValidator | None:
         return self._route_validator
-
-    @property
-    def skills(self) -> tuple[BusinessSkill, ...]:
-        """Every Skill this runtime can load, in catalog order."""
-        return tuple(self._skills.values())
 
     @staticmethod
     def _validated_operations(operations, forbidden, schemas, effects) -> dict:
@@ -372,62 +287,37 @@ class BusinessToolRuntime:
 
     @property
     def catalog_manifest(self) -> dict:
-        return self._catalog.catalog_manifest
+        """Return a versioned, non-secret description of installed tools."""
+        tools = [{
+            "name": name,
+            "effect": self._effects[name],
+            "required_scope": self._required_scopes.get(name, ""),
+            "schema_sha256": hashlib.sha256(json.dumps(
+                self._schemas[name], ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            ).encode("utf-8")).hexdigest(),
+        } for name in sorted(self._schemas)]
+        return {"schema_version": 1, "tools": tools}
 
     @property
     def catalog_sha256(self) -> str:
-        return self._catalog.catalog_sha256
-
-    def resolve_capability(self, goal: str, *, allow_mutations: bool,
-                           effect: str = "write",
-                           extra: tuple[str, ...] = (),
-                           actor_scopes: tuple[str, ...] | None = None) -> tuple[str, ...]:
-        return self._catalog.resolve_capability(
-            goal, allow_mutations=allow_mutations, effect=effect, extra=extra,
-            actor_scopes=actor_scopes)
-
-    def withheld_capability(self, goal: str) -> tuple[str, ...]:
-        return self._catalog.withheld_capability(goal)
-
-    def relevant(self, task: str, limit: int = 3) -> tuple[BusinessSkill, ...]:
-        return self._catalog.relevant(task, limit=limit)
-
-    def capability_skills(self, *, allow_mutations: bool) -> tuple[BusinessSkill, ...]:
-        return self._catalog.capability_skills(allow_mutations=allow_mutations)
-
-    def select(self, task: str, *, allow_mutations: bool,
-               trusted_entry_path: str = "", limit: int = 5) -> BusinessSkillSelection:
-        return self._catalog.select(
-            task,
-            allow_mutations=allow_mutations,
-            trusted_entry_path=trusted_entry_path,
-            limit=limit,
-        )
-
-    def load(self, skill_id: object,
-             allowed_ids: set[str]) -> tuple[BusinessSkill | None, str]:
-        return self._catalog.load(skill_id, allowed_ids)
-
-    def requested_writes(self, task: str) -> frozenset[str]:
-        return self._catalog.requested_writes(task)
+        encoded = json.dumps(
+            self.catalog_manifest, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     def available_schemas(self, *, allow_mutations: bool,
                           actor_scopes: tuple[str, ...] | None = None,
-                          writes: frozenset[str] | None = None,
-                          loaded_ids: set[str] | None = None) -> list[dict]:
-        """Offer deployed tools allowed by this turn, never by loaded Skill IDs.
+                          writes: frozenset[str] | None = None) -> list[dict]:
+        """Offer deployed tools allowed by this turn.
 
-        `writes`, when given, is the write tools the request asks to use; no other write
-        is offered. Dispatch rechecks the live operation context; schema filtering is only
-        a bounded discovery surface, not an authorization decision.
+        Dispatch independently rechecks the live operation context; schema filtering is
+        only a bounded discovery surface, not an authorization decision.
         """
         if not isinstance(allow_mutations, bool):
             raise TypeError("allow_mutations must be a boolean")
         scopes = None if actor_scopes is None else set(actor_scopes)
-        if self.require_skill_for_writes:
-            supported = {op for sid in (loaded_ids or ()) if sid in self._skills
-                         for op in self._skills[sid].write_operations}
-            writes = supported if writes is None else supported & writes
         return [self._schemas[name] for name in sorted(self._schemas)
                 if (self._effects[name] == "read"
                     or allow_mutations and (writes is None or name in writes))
@@ -442,12 +332,9 @@ class BusinessToolRuntime:
             self._prepared_mutations.pop(digest, None)
 
     def _validate_call(self, name: str, args: object,
-                       loaded_ids: set[str],
                        context: OperationContext | None = None) -> dict:
         if name not in self._schemas:
             raise BusinessToolRequestError("unknown business tool")
-        # The installed executor owns the tool. Skill text may explain it but
-        # cannot grant, withdraw, or gate its availability.
         if not isinstance(args, dict):
             raise BusinessToolRequestError("business tool arguments must be an object")
         if context is not None:
@@ -458,8 +345,6 @@ class BusinessToolRuntime:
                 context.require_live(application_id=self.application_id or None)
             except PrincipalError as exc:
                 raise BusinessToolIdentityError(str(exc)) from exc
-            # A live principal that lacks the scope is an authorization answer, not a broken
-            # identity. Checked separately so the two never have to be told apart by text.
             required_scope = self._required_scopes.get(name)
             if required_scope and required_scope not in context.principal.scopes:
                 raise BusinessToolPermissionError(
@@ -467,10 +352,9 @@ class BusinessToolRuntime:
                     layer="tool_authorization", required_scope=required_scope)
         return args
 
-    def execute(self, name: str, args: object,
-                loaded_ids: set[str], *,
+    def execute(self, name: str, args: object, *,
                 context: OperationContext | None = None) -> BusinessToolResult:
-        args = self._validate_call(name, args, loaded_ids, context)
+        args = self._validate_call(name, args, context)
         if self.is_mutation(name):
             raise BusinessToolRequestError(
                 "business mutation requires explicit approval")
@@ -497,24 +381,14 @@ class BusinessToolRuntime:
         entity = str(args.get("entity") or "") if isinstance(args, dict) else ""
         return reg.resolve(name, entity=entity)
 
-    def prepare_mutation(self, name: str, args: object,
-                         loaded_ids: set[str], *,
+    def prepare_mutation(self, name: str, args: object, *,
                          context: OperationContext | None = None,
-                         skill_id: str = "",
                          spec_decorator=None,
                          operation_spec_digest: str = "",
                          ) -> BusinessMutationProposal:
-        args = self._validate_call(name, args, loaded_ids, context)
+        args = self._validate_call(name, args, context)
         if not self.is_mutation(name):
             raise BusinessToolRequestError("business tool is read-only")
-        if self.require_skill_for_writes or skill_id:
-            candidates = [self._skills[s] for s in loaded_ids if s in self._skills
-                          and name in getattr(self._skills[s], "write_operations", ())
-                          and (not skill_id or s == skill_id)]
-            if len(candidates) != 1:
-                raise BusinessToolRequestError("write requires one explicit loaded supporting Skill")
-            skill_id = candidates[0].skill_id
-        supporting = self._skills.get(skill_id) if skill_id else None
         resolved_spec = self._resolve_operation_spec(name, args)
         if resolved_spec is not None:
             if operation_spec_digest and operation_spec_digest != resolved_spec.spec_sha256:
@@ -549,8 +423,7 @@ class BusinessToolRuntime:
             tool=name, args=spec.args, effect=spec.effect, targets=spec.targets,
             nonce=uuid.uuid4().hex,
             operation_context_digest=(context.binding_digest if context else ""),
-            details=spec.details, skill_id=skill_id,
-            skill_digest=(supporting.artifact_sha256 if supporting else ""),
+            details=spec.details,
             effect_projection=spec.effect_projection,
             operation_spec_digest=operation_spec_digest)
         principal = context.principal if context is not None else None
@@ -588,8 +461,7 @@ class BusinessToolRuntime:
         return proposal
 
     def execute_mutation(self, proposal: BusinessMutationProposal,
-                         approved_digest: str,
-                         loaded_ids: set[str], *,
+                         approved_digest: str, *,
                          context: OperationContext | None = None,
                          on_claimed: Callable[[], None] | None = None) -> BusinessToolResult:
         if not self._mutation_dispatch_enabled:
@@ -609,13 +481,7 @@ class BusinessToolRuntime:
                         reason="already_consumed", state=prior.state)
                 raise BusinessToolError(
                     "business mutation approval does not match the proposal")
-            self._validate_call(proposal.tool, proposal.args, loaded_ids, context)
-            if self.require_skill_for_writes or proposal.skill_id:
-                skill = self._skills.get(proposal.skill_id)
-                if (skill is None or proposal.skill_id not in loaded_ids
-                        or proposal.skill_digest != skill.artifact_sha256
-                        or proposal.tool not in getattr(skill, "write_operations", ())):
-                    raise BusinessToolRequestError("write Skill binding is no longer valid")
+            self._validate_call(proposal.tool, proposal.args, context)
             if proposal.operation_spec_digest:
                 spec_bound = bool(prepared_entry[2]) if prepared_entry is not None and len(prepared_entry) >= 3 else False
                 live_spec = self._resolve_operation_spec(proposal.tool, proposal.args)

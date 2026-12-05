@@ -31,7 +31,6 @@ from testapps.contacts.app import (ACTORS_BY_ID, DEMO_SESSION_COOKIE,
 from web_operation_agent import python_is_supported, supported_python_text
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.sources import SourceCapability
-from web_operation_agent.business.runtime import BusinessSkill
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.state.identity import bind_matching_identity
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductSession
@@ -129,7 +128,6 @@ class DemoConfig:
     #: Evaluation-only entry page and deployed source; ordinary demo defaults stay unchanged.
     start_path: str = "/contacts"
     source: SourceCapability = SourceCapability.none()
-    extra_skills: tuple[BusinessSkill, ...] = ()
     #: Only for disposable read-only list/workflow click controls, never a deployment default.
     allow_page_click: bool = False
     #: Hidden test oracle, called only after the turn; never enters Agent context.
@@ -171,10 +169,6 @@ class DemoConfig:
             raise ValueError("demo start_path must be a known synthetic page")
         if not isinstance(self.source, SourceCapability):
             raise TypeError("demo source must be a SourceCapability")
-        if (not isinstance(self.extra_skills, tuple)
-                or any(not isinstance(skill, BusinessSkill) or not skill.read_only
-                       for skill in self.extra_skills)):
-            raise TypeError("demo extra_skills must be read-only Skill artifacts")
         if not isinstance(self.allow_page_click, bool) or (self.allow_page_click
                 and (self.start_path not in {"/contacts", "/contacts/workflows",
                                                 "/contacts/workflows/partner"}
@@ -510,9 +504,7 @@ def run_demo(config: DemoConfig) -> dict:
         journal = MemoryMutationJournal() if config.allow_mutations else None
         adapter = MinimalContactsAdapter(
             application.origin, api_token=actor.token,
-            allow_mutations=config.allow_mutations, mutation_journal=journal,
-            extra_skills=config.extra_skills,
-            standard_skills=config.allow_mutations)
+            allow_mutations=config.allow_mutations, mutation_journal=journal)
         bound = bind_application(adapter)
         if not adapter.health()["passed"]:
             raise RuntimeError("the synthetic contacts application is not ready")

@@ -1,14 +1,13 @@
-"""Installed Skills and their approved writes, as steps of a model-driven turn.
+"""Approved typed write operations as steps of a model-driven turn.
 
-A turn that decides its own steps loads a Skill when the request asks for a change the
-Skill covers, reads its knowledge, and proposes one typed operation at a time. Each
-proposal runs the shared chain of `BusinessWriteService.run`: read-only preparation
-under the actor, the application's projection of what it prepared compared with the
-proposed inputs, one fresh visible approval, one dispatch and the application's readback.
+Each write proposal runs the shared chain of `BusinessWriteService.run`: read-only
+preparation under the actor, the application's projection of what it prepared compared
+with the proposed inputs, one fresh visible approval, one dispatch and the application's
+readback.
 
-Loading grants nothing. What may be proposed is decided by the deployment's enablement,
-the actor's scopes and the packages loaded in this turn; what may run, by the person's
-approval of that exact proposal. Skill text is knowledge and never a permission.
+What may be proposed is decided by the deployment's enablement, the actor's scopes and
+registered `OperationSpec` entries; what may run, by the person's approval of that exact
+proposal.
 """
 from __future__ import annotations
 
@@ -23,7 +22,6 @@ from ..business.tools.registry import validate_input
 from ..business.write_pipeline import WritePipeline
 from ..business.write_service import BusinessWriteService, OperationOutcome
 from ..execution.value_source import append_overwrites_existing
-from ..skills import SkillContext
 from .skill_literals import _existing_append_supplied, literal_supplied, require_literal_inputs
 
 
@@ -71,40 +69,25 @@ _NEW_MUTATION_REQUEST_RE = re.compile(r"改成|改为|修改为|设为|更新为
 
 
 class SkillWrites:
-    """One turn's loaded Skills and the operations they let it propose."""
+    """One turn's actor-scoped write operations backed by `OperationRegistry`."""
 
     def __init__(self, application, approvals, *, write_admission=None):
         self.runtime = application.business_tools
         self.operations = application.ports.operations
         self.approvals = approvals
-        self.context = SkillContext(self.operations.skills)
-        #: Shared with the write service: the runtime binds every write to one of these.
-        self.loaded_ids: set[str] = set()
-        self._resident_ids: set[str] = set()
-        self.service = BusinessWriteService(self.runtime, approvals, self.loaded_ids,
-                                            pipeline=WritePipeline(admission=write_admission))
+        self.service = BusinessWriteService(
+            self.runtime,
+            approvals,
+            pipeline=WritePipeline(admission=write_admission),
+        )
         #: Proposals this turn completed, so that the same one is not asked for twice.
         self._completed: set[str] = set()
-        default_ids = getattr(self.operations, "default_loaded_skill_ids", frozenset())
-        if default_ids:
-            offered_skills = {skill.skill_id for skill, _ in self.catalog()}
-            for skill_id in sorted(default_ids):
-                if skill_id in offered_skills:
-                    self.context.load(skill_id)
-                    self.loaded_ids.add(skill_id)
-                    self._resident_ids.add(skill_id)
 
     def _actor_allowed_write_map(self) -> dict:
         """All write definitions allowed by deployment enablement and actor scopes."""
         if not self.approvals.mutations_enabled:
             return {}
         principal = self.approvals.principal
-        if self.runtime.require_skill_for_writes:
-            allowed: dict = {}
-            for _skill, definitions in self.catalog():
-                for d in definitions:
-                    allowed.setdefault(d.name, d)
-            return allowed
         names = {schema["function"]["name"] for schema in self.runtime.available_schemas(
             allow_mutations=self.approvals.mutations_enabled,
             actor_scopes=principal.scopes if principal is not None else (),
@@ -114,8 +97,6 @@ class SkillWrites:
 
     def _resident_operation_names(self) -> frozenset[str]:
         names: set[str] = set(getattr(self.operations, "resident_operations", frozenset()) or ())
-        if self._resident_ids:
-            names.update(self._offered(self._resident_ids).keys())
         resolve_reg = getattr(self.operations, "resolve_operation_registry", None)
         reg = resolve_reg() if callable(resolve_reg) else getattr(self.operations, "operation_registry", None)
         if reg is not None:
@@ -124,8 +105,6 @@ class SkillWrites:
 
     def resident_definitions(self) -> tuple:
         """Operations exposed directly as top-level tools at turn start."""
-        if self.runtime.require_skill_for_writes:
-            return tuple(self._offered(self._resident_ids).values()) if self._resident_ids else ()
         allowed = self._actor_allowed_write_map()
         resident = self._resident_operation_names()
         return tuple(d for name, d in allowed.items() if name in resident)
@@ -135,11 +114,6 @@ class SkillWrites:
         allowed = self._actor_allowed_write_map()
         resident = self._resident_operation_names()
         return tuple(d for name, d in allowed.items() if name not in resident)
-
-    def dynamic_definitions(self) -> tuple:
-        """Operations exposed by skills loaded dynamically mid-turn (legacy Skill mode)."""
-        dynamic_ids = self.loaded_ids - self._resident_ids
-        return tuple(self._offered(dynamic_ids).values()) if dynamic_ids else ()
 
     def has_operation_registry(self) -> bool:
         if not self._actor_allowed_write_map():
@@ -169,65 +143,13 @@ class SkillWrites:
     def definition_for_operation(self, operation: str):
         return self._actor_allowed_write_map().get(str(operation or "").strip())
 
-    def _offered(self, skill_ids) -> dict:
-        """The write definitions these Skills support that this deployment and actor may use."""
-        principal = self.approvals.principal
-        names = {schema["function"]["name"] for schema in self.runtime.available_schemas(
-            allow_mutations=self.approvals.mutations_enabled,
-            actor_scopes=principal.scopes if principal is not None else (),
-            loaded_ids=set(skill_ids))}
-        supported = {name for skill in self.operations.skills.artifacts
-                     if skill.skill_id in skill_ids for name in skill.write_operations}
-        return {d.name: d for d in self.operations.tools.definitions
-                if d.effect == "write" and d.name in names and d.name in supported}
-
-    def catalog(self) -> tuple:
-        """(Skill, its offered definitions) for every installed Skill that offers a write."""
-        found = []
-        for skill in self.operations.skills.artifacts:
-            offered = self._offered({skill.skill_id})
-            definitions = tuple(offered[name] for name in skill.write_operations if name in offered)
-            if definitions:
-                found.append((skill, definitions))
-        return tuple(found)
-
-    def load(self, skill_id: str, *, step: int):
-        """Load one installed Skill into this turn; raises ValueError when it offers nothing."""
-        if not isinstance(skill_id, str) or not self._offered({skill_id}):
-            raise ValueError("no installed Skill of this identity offers an operation here")
-        skill = self.context.load(skill_id)
-        if skill_id not in self.loaded_ids:
-            self.loaded_ids.add(skill_id)
-            self.approvals.ledger.append("business_skill_loaded", step=step, skill_id=skill_id,
-                                         skill_sha256=skill.artifact_sha256, side_effect_possible=False)
-        return skill
-
-    def resource(self, skill_id: str, path: str, *, step: int) -> str:
-        text = self.context.read_resource(skill_id, path)
-        skill = self.context.get_loaded(skill_id)
-        self.approvals.ledger.append(
-            "business_skill_resource_loaded", step=step, skill_id=skill_id,
-            skill_sha256=skill.artifact_sha256, resource=path,
-            resource_sha256=hashlib.sha256(text.encode()).hexdigest(), side_effect_possible=False)
-        return text
-
     def definitions(self) -> tuple:
-        """The operations the Skills loaded so far let this turn propose."""
-        return tuple(self._offered(self.loaded_ids).values())
+        """All actor-allowed write definitions available to this turn."""
+        return self.available_definitions()
 
     def available_definitions(self) -> tuple:
         """Every offered write definition available to the current actor."""
         return tuple(self._actor_allowed_write_map().values())
-
-    def owner_for_operation(self, operation: str):
-        """Return the unique ``(skill, definition)`` supporting ``operation``, or None."""
-        matches = [
-            (skill, d)
-            for skill, definitions in self.catalog()
-            for d in definitions
-            if d.name == operation
-        ]
-        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def _validate_prepared_update(definition, inputs: dict, texts, proposal,
@@ -295,29 +217,17 @@ class SkillWrites:
         then prepares must be that change before anyone is asked.
         """
         ledger = self.approvals.ledger
-        require_skill = bool(self.runtime.require_skill_for_writes)
-        definition = (self._offered(self.loaded_ids).get(operation)
-                      if require_skill else self.definition_for_operation(operation))
-        supporting_skill_id = ""
+        definition = self.definition_for_operation(operation)
         spec_digest = ""
         resolved_spec = None
         try:
             if definition is None:
-                if require_skill:
-                    raise BusinessToolRequestError("operation requires a loaded supporting Skill")
                 raise BusinessToolRequestError("operation is not available for the current actor")
             if not isinstance(inputs, dict):
                 raise BusinessToolRequestError("operation inputs must be an object")
-            if require_skill:
-                supporters = [skill.skill_id for skill in self.context.loaded
-                              if operation in skill.write_operations]
-                if len(supporters) != 1:
-                    raise BusinessToolRequestError("operation requires exactly one loaded supporting Skill")
-                supporting_skill_id = supporters[0]
-            else:
-                resolved_spec = self.spec_for_operation(operation, inputs)
-                spec_digest = (resolved_spec.spec_sha256 if resolved_spec is not None
-                               else _definition_fallback_digest(definition))
+            resolved_spec = self.spec_for_operation(operation, inputs)
+            spec_digest = (resolved_spec.spec_sha256 if resolved_spec is not None
+                           else _definition_fallback_digest(definition))
             key = canonical([operation, inputs])
             if key in self._completed:
                 return OperationOutcome("repeated")
@@ -346,7 +256,7 @@ class SkillWrites:
         context = self.approvals.context(step, operation, hold_ms=self.approvals.approval_hold_ms)
         outcome = self.service.run(
             operation, inputs, step=step, context=context,
-            skill_id=supporting_skill_id, expected=expected,
+            expected=expected,
             prefill_port=prefill_port,
             prefill_observation=prefill_observation,
             check_proposal=lambda proposal: self._validate_prepared_update(

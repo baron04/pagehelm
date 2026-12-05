@@ -269,10 +269,9 @@ class ContactsEntityReadContractTests(unittest.TestCase):
             principal, session_id="session", turn_id="turn",
             operation_id="discover", deadline_ms=now + 30_000, now_ms=now,
         )
-        skill_id = "minimal.runtime.records-query"
         with self.assertRaises(BusinessToolPermissionError):
             adapter.business_tools.execute(
-                "discover_entities", {"query": "contacts"}, {skill_id}, context=context)
+                "discover_entities", {"query": "contacts"}, context=context)
 
 
 if __name__ == "__main__":

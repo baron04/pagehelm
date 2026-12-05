@@ -67,7 +67,7 @@ class PrefillChoiceTests(unittest.TestCase):
                 business_approval=decide, cancelled=lambda: False)
             approvals.start_turn(context.expires_at - 1)
             runtime = _Runtime(proposal)
-            outcome = BusinessWriteService(runtime, approvals, set()).run(
+            outcome = BusinessWriteService(runtime, approvals).run(
                 proposal.tool, {"name": "Synthetic Acme"}, step=1,
                 context=context, prefill_port=_PrefillPort(
                     offered=offered, wrong_digest=wrong_offer),

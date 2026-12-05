@@ -1391,7 +1391,6 @@ def _run_contacts_scenario(
             api_token=actor.token,
             allow_mutations=allow_mutations,
             mutation_journal=MemoryMutationJournal() if allow_mutations else None,
-            standard_skills=allow_mutations,
             convention_updates=allow_mutations,
         )
         principal = adapter.identity.bind(

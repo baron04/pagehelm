@@ -624,8 +624,6 @@ class BusinessMutationProposal:
     nonce: str
     operation_context_digest: str = ""
     details: tuple = ()
-    skill_id: str = ""
-    skill_digest: str = ""
     effect_projection: EffectProjection | None = None
     operation_spec_digest: str = ""
 
@@ -642,9 +640,6 @@ class BusinessMutationProposal:
         if self.operation_context_digest and not re.fullmatch(
                 r"[0-9a-f]{64}", self.operation_context_digest):
             raise ValueError("mutation operation context digest is invalid")
-        if (bool(self.skill_id) != bool(self.skill_digest)
-                or self.skill_digest and not re.fullmatch(r"[0-9a-f]{64}", self.skill_digest)):
-            raise ValueError("mutation Skill binding is invalid")
         if self.operation_spec_digest and not re.fullmatch(r"[0-9a-f]{64}", self.operation_spec_digest):
             raise ValueError("mutation OperationSpec digest is invalid")
 
@@ -659,8 +654,6 @@ class BusinessMutationProposal:
             "nonce": self.nonce,
             "operation_context_digest": self.operation_context_digest,
             "details": [d.to_json() for d in self.details],
-            "skill_id": self.skill_id,
-            "skill_digest": self.skill_digest,
             **({"operation_spec_digest": self.operation_spec_digest} if self.operation_spec_digest else {}),
             **({"effect_projection": self.effect_projection.to_json()} if self.effect_projection else {}),
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
@@ -675,7 +668,5 @@ class BusinessMutationProposal:
             "target_count": len(self.targets),
             "digest": self.content_digest,
             "operation_context_digest": self.operation_context_digest,
-            "skill_id": self.skill_id,
-            "skill_digest": self.skill_digest,
             **({"operation_spec_digest": self.operation_spec_digest} if self.operation_spec_digest else {}),
         }

@@ -262,7 +262,7 @@ class OrdinalBindingAndDeliveryOrderTests(unittest.TestCase):
             reference_inputs=("target",),
         )
         registry = ToolRegistry((definition,), mutation_dispatch_enabled=True)
-        runtime = BusinessToolRuntime((), registry, application_id="demo-app")
+        runtime = BusinessToolRuntime(registry, application_id="demo-app")
         now = int(time.time() * 1000)
         principal = PrincipalContext(
             schema_version=PRINCIPAL_CONTEXT_VERSION,
@@ -297,13 +297,12 @@ class OrdinalBindingAndDeliveryOrderTests(unittest.TestCase):
         proposal = runtime.prepare_mutation(
             "update_item",
             {"target": "乙号记录", "remark": "新备注"},
-            set(),
             context=ctx,
             spec_decorator=decorator,
         )
         self.assertEqual(proposal.targets[0], "列表第 2 行：乙号记录")
         self.assertEqual(proposal.details[0].kind, "target_rule")
-        result = runtime.execute_mutation(proposal, proposal.content_digest, set(), context=ctx)
+        result = runtime.execute_mutation(proposal, proposal.content_digest, context=ctx)
         self.assertEqual(result.content["id"], 22)
 
         def mismatch_decorator(spec: BusinessMutationSpec) -> BusinessMutationSpec:
@@ -313,7 +312,6 @@ class OrdinalBindingAndDeliveryOrderTests(unittest.TestCase):
             runtime.prepare_mutation(
                 "update_item",
                 {"target": "乙号记录", "remark": "新备注"},
-                set(),
                 context=ctx,
                 spec_decorator=mismatch_decorator,
             )

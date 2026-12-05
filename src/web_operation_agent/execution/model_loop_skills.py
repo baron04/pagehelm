@@ -112,32 +112,6 @@ FIND_OPERATIONS_TOOL = {"type": "function", "function": {
 }}
 
 
-def _operation_catalog_lines(catalog) -> list[str]:
-    lines: list[str] = []
-    seen: set[str] = set()
-    for skill, definitions in catalog:
-        for d in definitions:
-            if d.name in seen:
-                continue
-            seen.add(d.name)
-            params = json.loads(d.input_json)
-            props = params.get("properties") or {}
-            req = set(params.get("required") or ())
-            parts: list[str] = []
-            for k, prop_schema in props.items():
-                head = f"{k}*" if k in req else k
-                if isinstance(prop_schema, dict) and isinstance(prop_schema.get("enum"), list):
-                    choices = prop_schema["enum"]
-                    if 1 <= len(choices) <= 15:
-                        vals = "|".join(str(x) for x in choices)
-                        if len(vals) <= 140:
-                            head += f"∈[{vals}]"
-                parts.append(head)
-            sig = ", ".join(parts)
-            lines.append(f"- {d.name}({sig})：{d.description}（Skill: {skill.name}）")
-    return lines
-
-
 def _extract_obs_route(obs) -> str:
     if obs is None:
         return ""
@@ -398,7 +372,6 @@ class ModelLoopSkillsMixin:
         self._record_used_operation(writes, operation, turn)
         s.budget.check()
         s.step += 1
-        turn['skills'].update((skill.skill_id for skill in writes.context.loaded if operation in skill.write_operations))
         current_existing = _extract_existing_values(turn.get("source_ledger"))
         prior_existing = getattr(self, "_prior_existing_values", None) or {}
         if prior_existing:

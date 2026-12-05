@@ -14,16 +14,12 @@ from web_operation_agent.tests.support.application import _InvoiceAdapter, _Invo
 class ApplicationAdapterTests(unittest.TestCase):
     def test_second_adapter_exposes_an_unseen_goal_without_core_routing(self):
         bound = bind_application(_InvoiceAdapter())
-        relevant = bound.business_tools.relevant("Show all overdue invoices")
 
         self.assertEqual(bound.descriptor.application_id, "ledger-demo")
-        self.assertEqual([skill.skill_id for skill in relevant],
-                         ["ledger.invoice-query"])
         self.assertEqual(bound.catalog["schema_version"], 1)
         self.assertEqual(bound.catalog["tools"][0]["name"], "query_invoices")
         self.assertEqual(bound.catalog["tools"][0]["effect"], "read")
-        result = bound.business_tools.execute(
-            "query_invoices", {}, {"ledger.invoice-query"})
+        result = bound.business_tools.execute("query_invoices", {})
         self.assertEqual(result.data_classes, ("business.invoice",))
         self.assertEqual(result.allowed_routes, ("/invoices/invoice-1",))
 
@@ -38,8 +34,7 @@ class ApplicationAdapterTests(unittest.TestCase):
 
         bound = bind_application(_InvoiceAdapter(OutsideRouteExecutor()))
         with self.assertRaisesRegex(BusinessToolContractError, "route outside"):
-            bound.business_tools.execute(
-                "query_invoices", {}, {"ledger.invoice-query"})
+            bound.business_tools.execute("query_invoices", {})
 
     def test_binding_rejects_a_stale_catalog_descriptor(self):
         adapter = _InvoiceAdapter()
@@ -226,6 +221,37 @@ class SourceCapabilityTests(unittest.TestCase):
             SourceCapability(runtime_source=True, lookup=lookup, reader=reader)
         with self.assertRaisesRegex(TypeError, "SourceReader"):
             SourceCapability(runtime_source=True, lookup=lookup, reader=object())
+
+    def test_binding_rejects_mismatched_operation_registry_or_provider(self):
+        from dataclasses import replace
+        from web_operation_agent.business.operation_spec import OperationRegistry
+        from web_operation_agent.business.tools.registry import ToolRegistry
+        from web_operation_agent.composition.business_operations import RegisteredOperations
+
+        reg_a = OperationRegistry(())
+        reg_b = OperationRegistry(())
+        adapter = _InvoiceAdapter()
+        adapter.ports = replace(
+            adapter.ports,
+            operations=RegisteredOperations(ToolRegistry(()), operation_registry=reg_a),
+        )
+        adapter.business_tools._operation_registry = reg_b
+        with self.assertRaisesRegex(ValueError, "OperationRegistry"):
+            bind_application(adapter)
+
+        provider_a = lambda: reg_a
+        provider_b = lambda: reg_a
+        adapter.business_tools._operation_registry = None
+        adapter.business_tools._operation_registry_provider = provider_b
+        adapter.ports = replace(
+            adapter.ports,
+            operations=RegisteredOperations(ToolRegistry(()), operation_registry_provider=provider_a),
+        )
+        with self.assertRaisesRegex(ValueError, "OperationRegistry provider"):
+            bind_application(adapter)
+
+        adapter.business_tools._operation_registry_provider = provider_a
+        self.assertEqual(bind_application(adapter).descriptor.application_id, "ledger-demo")
 
 
 if __name__ == "__main__":

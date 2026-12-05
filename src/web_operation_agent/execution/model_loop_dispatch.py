@@ -377,11 +377,6 @@ class ModelLoopDispatchMixin:
                         compiled_tools=compiled_tools,
                     ),
                     kind="write", state="unavailable", error_code="tool_unavailable")
-            if getattr(writes.runtime, "require_skill_for_writes", False):
-                owned = writes.owner_for_operation(op_name)
-                if owned is not None and owned[0].skill_id not in writes.loaded_ids:
-                    writes.load(owned[0].skill_id, step=s.step)
-                    turn["skills"].add(owned[0].skill_id)
             op_inputs = _normalize_compiled_inputs(op_name, op_inputs)
             precheck = self._precheck_propose(s, writes, op_name, op_inputs, turn)
             if precheck is not None:
@@ -400,22 +395,12 @@ class ModelLoopDispatchMixin:
             if schema is None:
                 definition = writes.definition_for_operation(name) if writes is not None else None
                 if definition is not None:
-                    if getattr(writes.runtime, "require_skill_for_writes", False):
-                        owned = writes.owner_for_operation(name)
-                        if owned is not None and owned[0].skill_id not in writes.loaded_ids:
-                            writes.load(owned[0].skill_id, step=s.step)
-                            turn["skills"].add(owned[0].skill_id)
                     schema = definition.schema["function"]["parameters"]
                 else:
                     return LoopToolResult("当前应用没有提供这个工具。", state="unavailable",
                                           error_code="tool_unavailable")
             args = _normalize_compiled_inputs(name, args)
             if writes is not None and writes.definition_for_operation(name) is not None:
-                if getattr(writes.runtime, "require_skill_for_writes", False):
-                    owned = writes.owner_for_operation(name)
-                    if owned is not None and owned[0].skill_id not in writes.loaded_ids:
-                        writes.load(owned[0].skill_id, step=s.step)
-                        turn["skills"].add(owned[0].skill_id)
                 precheck = self._precheck_propose(s, writes, name, args, turn)
                 if precheck is not None:
                     return precheck
@@ -482,10 +467,10 @@ class ModelLoopDispatchMixin:
     def _supports_concurrent_read(self, name: str, turn) -> bool:
         """Return True when `name` can prepare pure reads across worker threads."""
         if (name in SOURCE_NAMES
-                or name in {"finish", "request_submit", "load_skill", "read_skill_resource", "propose_operation"}):
+                or name in {"finish", "request_submit", "propose_operation"}):
             return False
         writes = turn.get("writes")
-        if writes is not None and any(d.name == name for d in writes.definitions()):
+        if writes is not None and any(d.name == name for d in writes.available_definitions()):
             return False
         procedures = getattr(getattr(self, "profile", None), "procedures", ())
         procedure = next((p for p in procedures if p.schema["function"]["name"] == name), None)

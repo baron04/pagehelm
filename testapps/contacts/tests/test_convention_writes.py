@@ -71,7 +71,6 @@ class ContactsConventionWriteTests(unittest.TestCase):
             api_token=actor.token,
             allow_mutations=True,
             mutation_journal=MemoryMutationJournal(),
-            standard_skills=True,
             convention_updates=True,
         )
         principal = adapter.identity.bind(

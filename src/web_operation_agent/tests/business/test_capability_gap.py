@@ -1,63 +1,14 @@
-"""A declined change stands on a search of the whole catalog; a count stands on a whole read.
-
-These tests are deliberately dynamic. The defect being fixed was a product that answered a
-delete request with the customer's name and city, and the cheapest wrong fix is a hardcoded
-"deleting customers is unsupported". So the cases below install and remove the capability at
-runtime and require the answer to follow the catalog, not a literal.
-"""
+"""A declined change stands on a verified empty search; a count stands on a whole read."""
 from __future__ import annotations
 
-import json
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from web_operation_agent.answer import answer_protocol
 from web_operation_agent.answer.answer_view import capability_gap_answer
-from web_operation_agent.business.runtime import BusinessSkill, BusinessToolRuntime
 from web_operation_agent.answer.computation import ComputationRefused, ComputationRequest, run
 from web_operation_agent.answer.conclusion import ConclusionRefused
 from web_operation_agent.answer.evidence import (CapabilityEvidence, Origin, QueryEvidence,
                                           TurnEvidence)
-from web_operation_agent.tests.support.business import _MutationExecutor
-
-
-def _skill(path: Path, *, skill_id: str, triggers: list[str], tools: list[str],
-           read_only: bool) -> BusinessSkill:
-    path.write_text(json.dumps({
-        "schema_version": 1, "skill_id": skill_id, "title": skill_id,
-        "intent": "Fixture capability.", "triggers": triggers,
-        "instructions": [f"Call {tools[0]} and trust its current result."],
-        "tool_names": tools, "provenance": ["src:fixture@v1:customers.json#c"],
-        "read_only": read_only,
-    }) + "\n")
-    return BusinessSkill.load(path)
-
-
-_EFFECTS = {"query_customers": "read", "delete_customer": "write"}
-
-
-def _executor_for(skills: tuple[BusinessSkill, ...]):
-    """An executor declaring exactly the tools those Skills own; nothing is dispatched."""
-    names = sorted({name for skill in skills for name in skill.tool_names})
-
-    class _Executor:
-        @staticmethod
-        def tool_schemas():
-            return tuple({"type": "function", "function": {
-                "name": name, "description": f"Fixture {name}.",
-                "parameters": {"type": "object", "properties": {},
-                               "additionalProperties": False}}} for name in names)
-
-        @staticmethod
-        def tool_effects():
-            return {name: _EFFECTS[name] for name in names}
-
-        @staticmethod
-        def execute(name, args, *, context=None):  # pragma: no cover - never dispatched
-            raise NotImplementedError
-
-    return _Executor()
 
 
 def _capability(matches: tuple[str, ...], *, goal: str = "删除客户 Ivydell Works") -> CapabilityEvidence:
@@ -67,118 +18,6 @@ def _capability(matches: tuple[str, ...], *, goal: str = "删除客户 Ivydell W
                       observed_at="1700000000.0", scope="customers"),
         application="odoo", application_version="sha256:abc", actor="digest:actor",
         catalog_digest="sha256:catalog", goal=goal, matches=matches)
-
-
-class CapabilityResolutionFollowsTheCatalog(unittest.TestCase):
-    """Requirement: the search covers the installed catalog, and it is live."""
-
-    def _runtime(self, directory: Path, skills: tuple[BusinessSkill, ...]) -> BusinessToolRuntime:
-        return BusinessToolRuntime(skills, _executor_for(skills))
-
-    def test_registered_tool_is_discoverable_without_any_skill(self):
-        runtime = BusinessToolRuntime(
-            (), _MutationExecutor(),
-            required_scopes={"create_company": "companies:write"})
-        self.assertEqual(
-            runtime.resolve_capability("please call create_company", allow_mutations=True,
-                                       actor_scopes=("companies:write",)),
-            ("create_company",))
-        self.assertEqual(
-            runtime.resolve_capability("please call create_company", allow_mutations=True,
-                                       actor_scopes=("companies:read",)), ())
-
-    def test_a_delete_goal_matches_nothing_when_no_delete_capability_is_installed(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            query = _skill(root / "q.json", skill_id="fixture.customers-query",
-                           triggers=["customers", "查询客户"], tools=["query_customers"],
-                           read_only=True)
-            runtime = self._runtime(root, (query,))
-            self.assertEqual(
-                runtime.resolve_capability("删除客户 Ivydell Works", allow_mutations=True), ())
-
-    def test_installing_the_capability_at_runtime_stops_the_gap(self):
-        """The same request, the same code: only the catalog changed."""
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            query = _skill(root / "q.json", skill_id="fixture.customers-query",
-                           triggers=["customers", "查询客户"], tools=["query_customers"],
-                           read_only=True)
-            before = self._runtime(root, (query,))
-            self.assertEqual(before.resolve_capability("删除客户 X", allow_mutations=True), ())
-
-            delete = _skill(root / "d.json", skill_id="fixture.customers-delete",
-                            triggers=["delete customer", "删除客户"],
-                            tools=["delete_customer"], read_only=False)
-            after = self._runtime(root, (query, delete))
-            self.assertEqual(
-                after.resolve_capability("删除客户 X", allow_mutations=True),
-                ("delete_customer",))
-
-    def test_a_trigger_list_that_misses_does_not_retire_the_tool_it_owns(self):
-        """A matcher miss is a matcher bug; it must not read as the application lacking it."""
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            delete = _skill(root / "d.json", skill_id="fixture.customers-delete",
-                            triggers=["obliterate the account"],  # matches nothing asked here
-                            tools=["delete_customer"], read_only=False)
-            runtime = self._runtime(root, (delete,))
-            self.assertEqual(
-                runtime.resolve_capability("please run delete_customer for Ivydell",
-                                           allow_mutations=True),
-                ("delete_customer",))
-
-    def test_a_read_capability_for_the_same_entity_is_not_a_capability_to_change_it(self):
-        """The bug this caught: `customers-query` triggers on the bare noun "客户", so it
-        matched "删除客户" and reported a capability this session does not have. Looking at a
-        record is not being able to change it."""
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            query = _skill(root / "q.json", skill_id="fixture.customers-query",
-                           triggers=["客户", "customers"], tools=["query_customers"],
-                           read_only=True)
-            runtime = self._runtime(root, (query,))
-            self.assertEqual(
-                runtime.resolve_capability("删除客户 Ivydell Works", allow_mutations=True), ())
-            # It is still reachable when the question is what this session can do at all.
-            self.assertEqual(
-                runtime.resolve_capability("删除客户 Ivydell Works", allow_mutations=True,
-                                           effect="any"),
-                ("query_customers",))
-
-    def test_a_read_only_turn_does_not_see_mutation_capabilities(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            delete = _skill(root / "d.json", skill_id="fixture.customers-delete",
-                            triggers=["删除客户"], tools=["delete_customer"], read_only=False)
-            runtime = self._runtime(root, (delete,))
-            self.assertEqual(runtime.resolve_capability("删除客户 X", allow_mutations=False), ())
-            self.assertEqual(runtime.resolve_capability("删除客户 X", allow_mutations=True),
-                             ("delete_customer",))
-
-    def test_a_page_surface_that_can_make_the_change_is_part_of_the_search(self):
-        """The session passes only surfaces that perform a change themselves -- enabled page
-        writes. A form handoff is not one: the user submits it, and it answered every goal
-        alike, which in the deployment that enables it made every gap impossible."""
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            runtime = self._runtime(root, ())
-            self.assertEqual(
-                runtime.resolve_capability("删除客户 X", allow_mutations=True,
-                                           extra=("page:submit",)),
-                ("page:submit",))
-
-    def test_an_unknown_effect_is_refused(self):
-        with TemporaryDirectory() as tmp:
-            runtime = self._runtime(Path(tmp), ())
-            with self.assertRaises(ValueError):
-                runtime.resolve_capability("删除客户 X", allow_mutations=True, effect="read")
-
-    def test_a_search_needs_the_goal_it_searched_for(self):
-        with TemporaryDirectory() as tmp:
-            runtime = self._runtime(Path(tmp), ())
-            with self.assertRaises(ValueError):
-                runtime.resolve_capability("   ", allow_mutations=True)
 
 
 class TheConclusionStandsOnAnEmptySearch(unittest.TestCase):

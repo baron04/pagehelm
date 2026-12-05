@@ -84,7 +84,7 @@ class DemoApprovalTests(unittest.TestCase):
             app = MinimalContactsApplication().start()
             self.addCleanup(app.close)
             adapter = MinimalContactsAdapter(app.origin, api_token=DEMO_API_TOKEN,
-                allow_mutations=True, mutation_journal=MemoryMutationJournal(), standard_skills=True)
+                allow_mutations=True, mutation_journal=MemoryMutationJournal())
             bound = bind_application(adapter)
             principal = adapter.identity.bind(adapter.identity.page_identity(
                 f"{DEMO_SESSION_COOKIE}={DEMO_ACTORS[0].session}"), delegation_id="demo-approval-proof")

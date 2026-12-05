@@ -1,8 +1,7 @@
 """Reusable application adapter fixture; contains no test cases."""
-import json
 
 from web_operation_agent.business.runtime import (
-    BusinessSkill, BusinessToolResult, BusinessToolRuntime,
+    BusinessToolResult, BusinessToolRuntime,
 )
 from web_operation_agent.composition.descriptor import (
     APPLICATION_ADAPTER_VERSION, ApplicationDescriptor,
@@ -51,28 +50,13 @@ class _InvoiceExecutor:
         raise AssertionError("read-only adapter")
 
 
-def _skill() -> BusinessSkill:
-    raw = json.dumps({
-        "schema_version": 1,
-        "skill_id": "ledger.invoice-query",
-        "title": "Invoice lookup",
-        "intent": "Find current invoices and their payment state.",
-        "triggers": ["invoice", "invoices", "发票"],
-        "instructions": ["Load current invoice data through the typed read tool."],
-        "tool_names": ["query_invoices"],
-        "provenance": ["api:mock@v1:/ledger/public-api#get"],
-        "read_only": True,
-    }, sort_keys=True).encode()
-    return BusinessSkill.from_bytes(raw, artifact_uri="package://mock/invoice.json")
-
-
 class _InvoiceAdapter:
     def __init__(self, executor=None):
         data = DeclaredDataClassifier((("query_invoices", ("business.invoice",)),))
         postconditions = ResultPostconditionVerifier(())
         routes = DeclaredRoutePort("ledger-demo", (r"/invoices/[a-z0-9-]+",))
         self.business_tools = BusinessToolRuntime(
-            (_skill(),), executor or _InvoiceExecutor(), application_id="ledger-demo",
+            executor or _InvoiceExecutor(), application_id="ledger-demo",
             data_classifier=data, postcondition_verifier=postconditions,
             route_validator=routes,
         )

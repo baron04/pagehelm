@@ -29,7 +29,6 @@ DISTRIBUTIONS = {
             "web_operation_agent/declarative/__init__.py",
             "web_operation_agent/declarative/declarative_host.py",
             "web_operation_agent/declarative/openapi.py",
-            "web_operation_agent/skills/artifacts.py",
             "web_operation_agent/business/tools/registry.py",
             "web_operation_agent/business/write_pipeline.py",
             "web_operation_agent/business/write_service.py",
@@ -79,6 +78,8 @@ DISTRIBUTIONS = {
             "web_operation_agent/web_runtime/panel/manifest.json",
             # The design tokens are the frontend's; the built pages carry them already.
             "web_operation_agent/web_runtime/design_tokens.json",
+            # Legacy Skill artifacts removed in P57-T7.
+            "web_operation_agent/skills/artifacts.py",
         ],
         # The core package must not carry any application's own assets. A name containing
         # The core wheel carries no application, example, or internal test application.

@@ -27,7 +27,6 @@ from web_operation_agent.goal.domain_packs import (
     select_active_domains,
 )
 from web_operation_agent.goal.skill_writes import SkillWrites
-from web_operation_agent.skills import SkillArtifact, SkillRegistry
 from web_operation_agent.state.identity import PrincipalContext
 from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent.tests.execution.product_support import _Channel, _RemoteBrowser
@@ -106,7 +105,6 @@ class Phase51ContractTests(unittest.TestCase):
         replies: list[dict],
         *,
         page_path: str = "/contacts",
-        resident_convention_skill: bool = False,
         hub_routes: frozenset[str] = frozenset(),
         deferred_dom_tools: frozenset[str] = frozenset(),
         suppress_system_operation_catalog: bool = False,
@@ -117,9 +115,7 @@ class Phase51ContractTests(unittest.TestCase):
             api_token=actor.token,
             allow_mutations=True,
             mutation_journal=MemoryMutationJournal(),
-            standard_skills=True,
             convention_updates=True,
-            resident_convention_skill=resident_convention_skill,
         )
         principal = adapter.identity.bind(
             adapter.identity.page_identity(f"{DEMO_SESSION_COOKIE}={actor.session}"),
@@ -177,7 +173,7 @@ class Phase51ContractTests(unittest.TestCase):
                 },
             )),
             _tool_reply(("finish", {"status": "done", "answer": "Added note 'Follow up' for Ada Lovelace."})),
-        ], resident_convention_skill=True)
+        ])
         self.assertEqual(result.terminal_reason, "agent_finished", result.user_answer)
         names1 = [t["function"]["name"] for t in chat.calls[0][1]]
         names2 = [t["function"]["name"] for t in chat.calls[1][1]]
@@ -207,7 +203,7 @@ class Phase51ContractTests(unittest.TestCase):
                 },
             )),
             _tool_reply(("finish", {"status": "cannot", "answer": "Archived category is disallowed."})),
-        ], resident_convention_skill=True)
+        ])
         self.assertEqual(result.terminal_reason, "agent_refused", result.user_answer)
         self.assertEqual(channel.approvals, [])
         self.assertFalse(any(e.get("event") == "approval_requested" for e in events))
@@ -228,7 +224,7 @@ class Phase51ContractTests(unittest.TestCase):
                 },
             )),
             _tool_reply(("finish", {"status": "cannot", "answer": "Body is hidden for brief notes."})),
-        ], resident_convention_skill=True)
+        ])
         self.assertEqual(result_hid.terminal_reason, "agent_refused", result_hid.user_answer)
         self.assertEqual(channel_hid.approvals, [])
         self.assertFalse(any(e.get("event") == "approval_requested" for e in events_hid))
@@ -284,7 +280,6 @@ class Phase51ContractTests(unittest.TestCase):
                 _tool_reply(("finish", {"status": "done", "answer": "Navigated to contacts workspace."})),
             ],
             page_path="/contacts/workflows",
-            resident_convention_skill=True,
             hub_routes=frozenset({"/contacts/workflows"}),
             deferred_dom_tools=frozenset({"click", "highlight"}),
             suppress_system_operation_catalog=True,
@@ -331,9 +326,7 @@ class Phase51ContractTests(unittest.TestCase):
             api_token=DEMO_ACTORS[0].token,
             allow_mutations=True,
             mutation_journal=MemoryMutationJournal(),
-            standard_skills=True,
             convention_updates=True,
-            resident_convention_skill=True,
         )
         principal = adapter.identity.bind(
             adapter.identity.page_identity(f"{DEMO_SESSION_COOKIE}={DEMO_ACTORS[0].session}"),
@@ -422,20 +415,15 @@ class Phase51ContractTests(unittest.TestCase):
                     "write", "demo.write", ToolOperation("records", "create"), handler,
                 ),
             ))
-            skills = SkillRegistry((SkillArtifact.from_files("demo", {
-                "SKILL.md": b"---\nname: recs\ndescription: records\n---\nBody\n",
-                "agents/woa.toml": b'schema_version = 1\nwrite_operations = ["create_record"]\n',
-            }),))
             from web_operation_agent.business.runtime import BusinessToolRuntime
             from web_operation_agent.composition.business_operations import RegisteredOperations
             from types import SimpleNamespace as NS
 
-            runtime = BusinessToolRuntime.from_registry(tools, application_id="demo", skill_registry=skills, require_skill_for_writes=True)
+            runtime = BusinessToolRuntime.from_registry(tools, application_id="demo")
             app = NS(business_tools=runtime, ports=NS(operations=RegisteredOperations(
-                tools, skills, lambda _e: None, default_loaded_skill_ids=frozenset({"demo.recs"})
+                tools, lambda _e: None, resident_operations=frozenset({"create_record"})
             )))
             writes = SkillWrites(app, approvals)
-            self.assertEqual(writes.loaded_ids, {"demo.recs"})
             self.assertEqual([d.name for d in writes.resident_definitions()], ["create_record"])
             from web_operation_agent.business.tools.contracts import BusinessMutationProposal
 
@@ -534,18 +522,14 @@ class Phase51ContractTests(unittest.TestCase):
                 _GateHandler(),
             )
             tools = ToolRegistry((gate_tool,))
-            skills = SkillRegistry((SkillArtifact.from_files("demo", {
-                "SKILL.md": b"---\nname: prereq\ndescription: prereq\n---\nBody\n",
-                "agents/woa.toml": b'schema_version = 1\nwrite_operations = ["prereq_create"]\n',
-            }),))
             from web_operation_agent.business.runtime import BusinessToolRuntime
             from web_operation_agent.composition.business_operations import RegisteredOperations
             from types import SimpleNamespace as NS
 
-            runtime = BusinessToolRuntime.from_registry(tools, application_id="demo", skill_registry=skills, require_skill_for_writes=True)
+            runtime = BusinessToolRuntime.from_registry(tools, application_id="demo")
             app = NS(
                 business_tools=runtime,
-                ports=NS(operations=RegisteredOperations(tools, skills, lambda _e: None, default_loaded_skill_ids=frozenset({"demo.prereq"}))),
+                ports=NS(operations=RegisteredOperations(tools, lambda _e: None, resident_operations=frozenset({"prereq_create"}))),
             )
             writes = SkillWrites(app, approvals)
             out = writes.propose("prereq_create", {"note": "downstream missing plan"}, step=1, texts=("handle downstream missing plan",))
@@ -854,7 +838,6 @@ class Phase51ContractTests(unittest.TestCase):
                 _tool_reply(("finish", {"status": "done", "answer": "Moved off /contacts/help."})),
             ],
             page_path="/contacts/help",
-            resident_convention_skill=True,
             hub_routes=CONTACTS_HUB_ROUTES,
             deferred_dom_tools=frozenset({"click", "highlight"}),
             suppress_system_operation_catalog=True,
@@ -888,9 +871,7 @@ class Phase51ContractTests(unittest.TestCase):
             api_token=actor.token,
             allow_mutations=True,
             mutation_journal=MemoryMutationJournal(),
-            standard_skills=True,
             convention_updates=True,
-            resident_convention_skill=True,
         )
         principal = adapter.identity.bind(
             adapter.identity.page_identity(f"{DEMO_SESSION_COOKIE}={actor.session}"),

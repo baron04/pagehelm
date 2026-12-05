@@ -26,7 +26,7 @@ class AgentSkillWriteTests(unittest.TestCase):
             application = MinimalContactsApplication().start()
             try:
                 adapter = MinimalContactsAdapter(application.origin, api_token=DEMO_API_TOKEN,
-                    allow_mutations=True, mutation_journal=MemoryMutationJournal(), standard_skills=True)
+                    allow_mutations=True, mutation_journal=MemoryMutationJournal())
                 bound = bind_application(adapter)
                 observed = TurnEvents()
                 principal = adapter.identity.bind(adapter.identity.page_identity(

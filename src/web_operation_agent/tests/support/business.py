@@ -15,7 +15,7 @@ from web_operation_agent.business.runtime import (
     BusinessMutationBlockedError, BusinessMutationIndeterminate,
     BusinessMutationRefusedError, BusinessMutationSpec,
     BusinessSelectionOption,
-    BusinessSkill, Citation, FormDraft, FormDraftField,
+    Citation, FormDraft, FormDraftField,
     BusinessToolContractError, BusinessToolDispatchError, BusinessToolError,
     BusinessToolIdentityError,
     BusinessToolPermissionError, BusinessToolRequestError, BusinessToolResult,
@@ -85,36 +85,6 @@ class _ProjectedExecutor(_Executor):
                 observed_at="2026-09-08T05:00:00+00:00",
                 source_complete=True, result_truncated=False,
                 matched_count=1, source_total=1, records_scanned=1))
-
-
-def _skill(path: Path) -> BusinessSkill:
-    path.write_text(json.dumps({
-        "schema_version": 1,
-        "skill_id": "fixture.companies-query",
-        "title": "Query companies",
-        "intent": "Read current companies.",
-        "triggers": ["companies", "公司"],
-        "instructions": ["Call query_companies and trust its current result."],
-        "tool_names": ["query_companies"],
-        "provenance": ["src:fixture@v1:companies.json#companies"],
-        "read_only": True,
-    }) + "\n")
-    return BusinessSkill.load(path)
-
-
-def _write_skill(path: Path) -> BusinessSkill:
-    path.write_text(json.dumps({
-        "schema_version": 1,
-        "skill_id": "fixture.companies-create",
-        "title": "Create company",
-        "intent": "Create one current company.",
-        "triggers": ["create company", "创建公司"],
-        "instructions": ["Propose one company and wait for approval."],
-        "tool_names": ["create_company"],
-        "provenance": ["src:fixture@v1:companies.json#create"],
-        "read_only": False,
-    }) + "\n")
-    return BusinessSkill.load(path)
 
 
 class _MutationExecutor:
