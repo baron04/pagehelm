@@ -1,6 +1,6 @@
 """One contract every model-facing implementation must satisfy.
 
-`ServerAgentSession` reaches the provider through exactly one boundary. Before this module
+`ModelDrivenTurnExecutor` reaches the provider through exactly one boundary. Before this module
 existed, that boundary was the concrete `ChatModel` class plus two layers of `getattr`
 capability probing, so a test double could satisfy the type check by subclassing the
 concrete provider without running its constructor, inherit the real `complete_cancellable`,

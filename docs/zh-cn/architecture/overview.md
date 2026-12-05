@@ -31,11 +31,11 @@ PageHelm 由三层组成：**第一方浏览器 Runtime**（`assistant.js`）、
              ^ ApplicationPorts SPI（Identity / Routes / Reads / Writes / Forms）
              v
 +-----------------------------------------------------------------------+
-| 业务适配器与领域 Skill（Adapters / Skill Packs）
+| 业务适配器与领域契约（Adapters / Domain Packs）
 |  - Identity / Entity / Page / Form 端口（内置声明式 SDK：
 |    web_operation_agent.declarative）
 |  - 可选 OperationRegistry、CompiledWrites、ConventionWritePort / SubmitPort
-|  - 可选 SourceTree 白名单检索、领域口径包与传统 SKILL.md 规程包
+|  - 可选 SourceTree 白名单检索与领域口径包
 +-----------------------------------------------------------------------+
 ```
 

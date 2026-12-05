@@ -31,7 +31,7 @@ class TurnCancelled(TransportError):
 
 @runtime_checkable
 class BrowserExecutor(Protocol):
-    """Small synchronous surface consumed by ``ServerAgentSession``."""
+    """Small synchronous surface consumed by ``TurnHarness`` and ``ModelDrivenTurnExecutor``."""
 
     def observe(self) -> PageObservation: ...
 
@@ -50,7 +50,7 @@ class DeadlineBrowserExecutor(BrowserExecutor, Protocol):
 
 
 class RemoteBrowserClient:
-    """Synchronous browser interface consumed unchanged by ``ServerAgentSession``."""
+    """Synchronous browser interface consumed by ``TurnHarness`` and ``ModelDrivenTurnExecutor``."""
 
     def __init__(self, channel: RemoteSessionChannel, *, timeout_s: float = 90,
                  turn_id: str = ""):

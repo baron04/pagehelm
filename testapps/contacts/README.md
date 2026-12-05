@@ -10,7 +10,7 @@ Its files mirror the responsibilities a real integration implements:
 |---|---|---|
 | [`app.py`](app.py) | The synthetic Contacts application: a list page, a record page per contact, a typed read and write API, two credentials, users with different permissions, two workspaces that repeat contact names, and the same-origin PageController the SPI requires a host to serve | **No** — your application already exists. This file exists so the example runs with nothing provisioned |
 | [`adapter.py`](adapter.py) | Declarative integration built on core [`web_operation_agent.declarative`](../../src/web_operation_agent/declarative/) and `ApplicationPorts` / `CompiledWrites`: `CONTACTS_OPENAPI` / `entities_from_openapi`, `PageSpec`/`FormSpec`, `TypedWriteSpec`, `StatusToggleSpec`, and `build_declarative_profile` | See the [Declarative Application Onboarding](../../docs/integration/onboarding.md) guide |
-| [`skills/`](skills/) | One Skill artifact per capability: when the tool applies, and the instructions the model follows when it does | Test fixtures only |
+| [`packages.py`](packages.py) | Typed write definitions, compiled convention write port, and `OperationRegistry` declarations for the Contacts test fixture | Test fixtures only |
 | [`demo.py`](demo.py) | A Playwright-driven qualification composition for repeatable browser tests | **No** — it proves the chain but is not the product host |
 | [`server.py`](server.py) | The ordinary-browser composition subclassing `DeclarativeSessionHost`: application login, server-side identity binding, durable session/journal state, shared gateway, and ReAct/model-loop executor | Test host |
 
@@ -135,9 +135,7 @@ created it.
    using the browser user's own credentials. The framework refuses a tool result whose
    routes the adapter did not declare, and one that authorises a route it did not show, so
    `DeclaredRoutePort` has to describe your real URL shapes.
-2. **`skills/`** — one artifact per capability. `BusinessSkill.from_bytes` validates that
-   the tool names a Skill references actually exist, so a Skill cannot drift from the tool
-   surface, and that every `provenance` entry is a citation somebody can go and check.
+2. **`packages.py`** — declare typed write operations (`ToolDefinition` + `OperationSpec` / `OperationRegistry`) and optional compiled write specs so write discovery, parameter validation, and `operation_spec_digest` binding stay aligned with the tool surface.
 3. **`server.py`** — connect its bootstrap hook to your authenticated application shell.
    Keep actor resolution on the application server: the browser supplies a per-tab id, not
    an actor, token, tenant, or scope. Put the shared Agent gateway behind an HTTPS reverse

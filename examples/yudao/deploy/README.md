@@ -436,24 +436,23 @@ or the host restarted, so the conversation goes on from there. A new conversatio
 it. A value for a write must still be in the person's own words of those turns: one that
 only an earlier answer showed is refused before any card.
 
-With `--native-writes` the same turn may also carry out a change an installed Skill
-covers. The model is told the installed Skills that offer the current account an
-operation, loads one with `load_skill`, and reads its instructions and shared
-references in the result; the Skill's operations then appear as tools with their
-installed input schemas and the account's current dictionary choices. Calling one is a
-proposal: the host checks the inputs against the schema and the person's own words,
-prepares the change read-only as the account, compares what the application prepared
-with what was proposed, shows the complete approval card, dispatches once after
-approval and reads the result back as the same account. A proposal refused before the
-card is shown returns to the conversation with the reason, at most three times a turn;
-a `finish` written in the same reply as such a proposal does not end the turn.
-A declined card, a refusal after approval and an uncertain result each end the turn;
-nothing is sent twice, and an identical proposal that already completed in the turn is
-not repeated. A request a Skill covers goes through the Skill rather than through a
-prefilled form; the page's own submit controls stay unpressed. The next turn starts
-with the Skills the last one loaded or proposed through, told again with their text; one it
-does not use is dropped after it. The closing check is
-given the turn's verified writes. An account that is offered no operation is told
+With `--native-writes` the same turn may also carry out a change a registered
+`OperationSpec` covers. At turn start, core's rule-based `select_operations()` injects the
+compact parameter contracts relevant to the request and active entities; the model may call
+`find_operations(query)` for additional same-actor operations on demand, invoke resident
+compiled operations directly (`create_record`, `update_record`, `toggle_record_status`,
+`assign_record_relations`), or propose a dedicated operation through `propose_operation`.
+Calling one is a proposal: the host checks the inputs against the schema and the person's
+own words, prepares the change read-only as the account, binds `operation_spec_digest`,
+compares what the application prepared with what was proposed, shows the complete approval
+card, dispatches once after approval and reads the result back as the same account. A
+proposal refused before the card is shown returns to the conversation with the reason, at
+most three times a turn; a `finish` written in the same reply as such a proposal does not
+end the turn. A declined card, a refusal after approval and an uncertain result each end the
+turn; nothing is sent twice, and an identical proposal that already completed in the turn is
+not repeated. A request a registered operation covers goes through that operation rather
+than through a prefilled form; the page's own submit controls stay unpressed. The closing
+check is given the turn's verified writes. An account that is offered no operation is told
 nothing about writes, and its turn is the read-only one.
 
 Git history is optional and requires actual local repositories matching the deployed

@@ -45,8 +45,6 @@ Internal actions (`handoff_form`, `reveal`, `form_model`, `form_submit`) are dis
 | `check_capability` | `{}` | Inspects installed write capabilities before reporting a capability gap on mutation requests |
 | `find_operations` | `query` | Looks up same-actor `OperationSpec` declarations and compact parameter contracts on demand (hidden in `WOA_READ_ONLY`, read-only, and draft-only turns) |
 | `propose_operation` | `operation`, `inputs` | Proposes a dedicated typed write through `WritePipeline` approval, single-flight dispatch, and same-actor readback (resident compiled writes such as `update_record` / `create_record` / `toggle_record_status` remain direct tools) |
-| `load_skill` | `skill_id` | Legacy `AgentTurnExecutor` tool: loads a packaged `SKILL.md` procedure on demand; grants no tools or permissions |
-| `enter_skill_app` / `open_skill_route` | `skill_id`, `bindings?` | Legacy `AgentTurnExecutor` tools: open a server-verified read-only module or detail route declared by a Skill |
 | `request_submit` | `index` | Invokes `WritePipeline.run_submit_pipeline`: reads the form/row action, checks provenance, displays approval card, clicks once after approval, and reads back (page forms downgrade to prefill handover by default when `allow_form_submit=False`) |
 
 ### Optional `SourceTree` Retrieval Tools

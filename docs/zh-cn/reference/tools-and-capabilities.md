@@ -45,8 +45,6 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 | `check_capability` | `{}` | 涉及数据修改但当前无可用写工具时，检查主体已装写入能力后再说明限制 |
 | `find_operations` | `query` | 按需检索当前操作员可见的 `OperationSpec` 写操作声明与紧凑参数契约（在 `WOA_READ_ONLY`、只读问句或仅预填草稿回合隐藏） |
 | `propose_operation` | `operation`、`inputs` | 经 `WritePipeline` 审批、互斥派发与同账号回读核验发起专用类型化写提案（`update_record` / `create_record` / `toggle_record_status` 等常驻编译写保持直调工具） |
-| `load_skill` | `skill_id` | 传统 `AgentTurnExecutor` 工具：按需加载 `SKILL.md` 领域规程；本身不授予工具或权限 |
-| `enter_skill_app` / `open_skill_route` | `skill_id`、`bindings?` | 传统 `AgentTurnExecutor` 工具：按核验后的 Skill 只读路由进入模块或详情页 |
 | `request_submit` | `index` | 触发 `WritePipeline.run_submit_pipeline`：读取表单或行内动作、校验值来源、展示审批卡，批准后点击一次并回读（页面表单默认 `allow_form_submit=False`，自动降级为预填交接） |
 
 ### 按需启用的 `SourceTree` 源码检索工具
