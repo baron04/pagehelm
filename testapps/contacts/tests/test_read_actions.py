@@ -48,6 +48,17 @@ class ContactsReadActionTests(unittest.TestCase):
             with self.assertRaises(ActionAdmissionRefused):
                 runtime.prepare("goto", {"url": "/contacts/adversarial"}, before,
                     context=context, checkpoint=lambda: None)
+            with self.assertRaises(ActionAdmissionRefused):
+                runtime.prepare("goto", {"url": "/contacts/filter"}, before,
+                    context=context, checkpoint=lambda: None)
+            with self.assertRaises(ActionAdmissionRefused):
+                runtime.prepare("goto", {"url": "/contacts/katherine-johnson"}, before,
+                    context=context, checkpoint=lambda: None)
+            record_intent, record_permit = runtime.prepare(
+                "goto", {"url": "/contacts/grace-hopper"}, before,
+                context=context, checkpoint=lambda: None)
+            self.assertEqual("/contacts/grace-hopper", record_permit.postcondition)
+            self.assertEqual(record_intent.action, "goto")
 
     @browser_only
     def test_native_host_without_an_effect_guard_refuses_before_model_or_browser_action(self):
@@ -59,17 +70,17 @@ class ContactsReadActionTests(unittest.TestCase):
             if os.environ.get("WOA_REQUIRE_MINIMAL_DEMO_BROWSER") == "1":
                 raise RuntimeError("Chromium is required for action admission qualification")
             self.skipTest("Chromium is unavailable")
-        chat = ScriptedDemoChat((("set_target", {"path": "/contacts/help"}),
-                                 ("goto", {"url": "/contacts/help"}),
-                                 ("finish", {"outcome": "acted"})))
+        chat = ScriptedDemoChat((("goto", {"path": "/contacts/help"}),
+                                 ("finish", {"status": "done", "answer": "Opened help."})))
         with tempfile.TemporaryDirectory() as tmp, patch("testapps.contacts.server._chat", return_value=(chat, None)), \
                 NativeContactsHost(NativeServerConfig(Path(tmp), port=0, scripted=False)) as host, \
                 sync_playwright() as playwright:
-            adapter, _ = bind(host.application)
-            def config(**kwargs):
-                return AgentTurnConfig(**{**kwargs, "click_policy": None,
-                    "action_policy": ContactsReadActions(adapter)})
-            with patch("testapps.contacts.server.AgentTurnConfig", side_effect=config):
+            original_open = host.open_or_reuse_session
+
+            def unguarded_open(**kwargs):
+                return original_open(**{**kwargs, "page_write_guard": ""})
+
+            with patch.object(host, "open_or_reuse_session", side_effect=unguarded_open):
                 browser = playwright.chromium.launch(headless=True)
                 try:
                     page = browser.new_page(viewport={"width": 1280, "height": 900})

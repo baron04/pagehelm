@@ -4,6 +4,10 @@ from __future__ import annotations
 from datetime import timezone
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .goal import ContactsGoalPort
 
 from web_operation_agent.business.entities import ENTITY_READ_SCHEMAS, RESOLVE_RECORD_REFERENCE_SCHEMA
 from web_operation_agent.business.errors import (
@@ -340,11 +344,12 @@ class ContactsProcedure(DeclarativeProcedure):
     default_forms = CONTACTS_FORMS
 
 
-def ContactsReadActions(adapter: MinimalContactsAdapter, *, filters: bool = False) -> DeclarativeReadActions:
+def ContactsReadActions(adapter: MinimalContactsAdapter, *, filters: bool = False, allow_click: bool = True) -> DeclarativeReadActions:
     return DeclarativeReadActions.from_adapter(
         adapter,
         allowed_routes=frozenset({"/contacts", "/contacts/help", "/contacts/workflows", "/contacts/workflows/partner", "/contacts/workflows/supplier", "/contacts/new"}),
         filters=filters,
+        allow_click=allow_click,
     )
 
 

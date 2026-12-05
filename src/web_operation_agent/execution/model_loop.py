@@ -12,8 +12,13 @@ import os
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from ..business.errors import BusinessToolRequestError
+from ..business.errors import (
+    BusinessToolAuthenticationError,
+    BusinessToolPermissionError,
+    BusinessToolRequestError,
+)
 from ..state.conversation import ConversationState
+from ..state.identity import PrincipalError
 from ..state.ledger import SessionLedger
 from ..business.tools.registry import validate_input
 from ..composition.binding import BoundApplication
@@ -77,7 +82,7 @@ from pathlib import Path
 from ..modeling.provider import ProviderError
 from ..schemas import PageObservation
 from .model_loop_contracts import LoopToolResult, PageActionOutcome
-from .model_loop_dispatch import answer_targets_for
+from .model_loop_dispatch import _safe_identity_error_reason, answer_targets_for
 from .model_sources import (
     TurnSources,
     SOURCE_TOOLS,
@@ -542,6 +547,14 @@ class ModelDrivenTurnExecutor(
                 context.page.checkpoint()
                 found = self.profile.prepare(s.message.text, context) if s.obs is not None else ""
                 context.page.checkpoint()
+        except (PrincipalError, BusinessToolPermissionError, BusinessToolAuthenticationError) as exc:
+            s.ledger.append(
+                "tool_identity_error",
+                error_type=type(exc).__name__,
+                reason=_safe_identity_error_reason(exc),
+            )
+            s.terminal_reason = "permission_denied"
+            return "当前账号的身份或权限已失效。"
         except (DataRefused, BusinessToolRequestError):
             s.terminal_reason = "agent_refused"
             return "读取当前账号的应用知识失败，本次没有执行。"
@@ -1275,6 +1288,10 @@ class ModelDrivenTurnExecutor(
                         args = {**args, "answer": turn["sources"].finish(args,
                             runtime_used=turn["runtime_used"], user_text=prompt,
                             max_chars=self.config.max_user_answer_chars)}
+                        if turn["sources"].used:
+                            release_text = getattr(getattr(turn["sources"], "source", None), "release", "")
+                            if release_text:
+                                turn["tool_texts"].append(str(release_text))
                         if selected is not None and rendering.text not in args["answer"]:
                             raise BusinessToolRequestError("source composition would omit read-answer rows")
                 except BusinessToolRequestError:

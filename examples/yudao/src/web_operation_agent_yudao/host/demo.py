@@ -27,7 +27,7 @@ from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductSession
-from web_operation_agent.execution.product import AgentTurnExecution, AgentTurnExecutor
+from web_operation_agent.execution.product import AgentTurnExecution
 from web_operation_agent.modeling.client import ChatModel, SpendMeter, load_env
 from web_operation_agent.modeling.egress import ProviderEgressPolicy
 
@@ -282,6 +282,9 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
     turn_events = TurnEvents(on_turn_event)
 
     def runner_factory(channel):
+        from web_operation_agent.goal.conventions import load_conventions
+        from ..executor.slim_loop import ActorKnowledge, YudaoTurnExecutor
+
         common = dict(
             channel=channel,
             turn_events=turn_events,
@@ -289,7 +292,30 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
             run_id_factory=lambda _m: "yudao-" + uuid.uuid4().hex[:16])
         config = replace(yudao_turn_config(run_dir, timeout_s=int(session.turn_timeout_s),
             source=source, native_writes=session.native_writes), step_budget=session.step_budget)
-        executor = AgentTurnExecutor(**common, config=config)
+        knowledge = ActorKnowledge(
+            app.client,
+            lambda: session.api_docs,
+            time_zone=app.goal_data.time_zone(),
+            codes=app.goal_data.code_names,
+            columns=app.goal_data.column_names,
+            derived_columns=app.goal_data.derived_columns,
+            query_choices=app.goal_data.query_choices,
+            ui=session.ui,
+        )
+        conventions = load_conventions(session.conventions) if session.conventions is not None else ()
+        # Direct-origin demo sessions do not sit behind native_proxy (no page_write_guard /
+        # NativePageReview), so reviewed page actions stay gated behind native_server.py.
+        executor = YudaoTurnExecutor(
+            **common,
+            config=config,
+            goal_port=app.goal_port,
+            knowledge=knowledge,
+            conventions=conventions,
+            today=session.today.isoformat() if session.today is not None else "",
+            time_zone=app.goal_data.time_zone(),
+            disabled_page_actions=frozenset({"submit", "back", "apply_facet"}),
+            model_steps=max(2, min(64, session.step_budget)),
+        )
         holder["conversation"] = LiveConversationRunner(channel, executor=executor)
         return holder["conversation"]
 
@@ -299,6 +325,7 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
         runner_factory=runner_factory, navigation_mode=bound.descriptor.navigation_mode,
         sensitive_query_keys=bound.ports.routes.session_handoff_query_keys,
         principal=principal).start()
+    live.channel.read_only_mode = not session.native_writes
     records: list[dict] = []
     visited: list[str] = []
     final_path = breadcrumb_last = ""

@@ -335,8 +335,18 @@ class DeclarativeProcedure:
                 if len(matches) != 1:
                     return LoopToolResult("No unique current field.", kind="page", state="refused", error_code="invalid_target")
                 control = matches[0]
-                action = "select" if control.attrs.get("aria-haspopup") == "listbox" else "fill"
-                outcome = context.page.execute(action, {"ref": control.ref, "value": field["value"], **({"option_label": field["value"]} if action == "select" else {"commit": True})})
+                if control.role == "radiogroup":
+                    try:
+                        choices = json.loads(control.attrs.get("radio_options", "[]"))
+                    except ValueError:
+                        choices = []
+                    chosen = [c for c in choices if isinstance(c, dict) and c.get("label") == field["value"]]
+                    if len(chosen) != 1 or not isinstance(chosen[0].get("value"), str):
+                        return LoopToolResult("Radio option unavailable.", kind="page", state="refused", error_code="option_unavailable")
+                    outcome = context.page.execute("select", {"ref": control.ref, "value": chosen[0]["value"], "option_label": field["value"]})
+                else:
+                    action = "select" if control.attrs.get("aria-haspopup") == "listbox" else "fill"
+                    outcome = context.page.execute(action, {"ref": control.ref, "value": field["value"], **({"option_label": field["value"]} if action == "select" else {"commit": True})})
                 if outcome.state != "completed":
                     labels = outcome.receipt.candidate_labels if outcome.receipt else ()
                     return LoopToolResult(f"Field entry refused.\n{BEGIN_UNTRUSTED}\n" + redact_sensitive_assignments(json.dumps(labels)) + f"\n{END_UNTRUSTED}", kind="page", state=outcome.state, dispatch=outcome.dispatch, error_code=outcome.error_code)

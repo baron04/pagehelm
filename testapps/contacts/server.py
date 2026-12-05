@@ -67,7 +67,7 @@ class NativeContactsHost(DeclarativeSessionHost):
                 self.application.origin, api_token=actor.token,
                 allow_mutations=self.config.allow_mutations,
                 mutation_journal=self.mutation_journal if self.config.allow_mutations else None,
-                standard_skills=self.config.model_loop and self.config.allow_mutations,
+                standard_skills=self.config.allow_mutations,
             ),
             page_credential=f"{DEMO_SESSION_COOKIE}={actor.session}",
             delegation_prefix="contacts-native", supported_scope=supported_scope,

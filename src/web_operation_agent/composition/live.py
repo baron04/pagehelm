@@ -295,6 +295,7 @@ class LiveProductSession:
         self.navigation_mode = navigation_mode
         self.sensitive_query_keys = sensitive_query_keys
         self.page_write_guard = validate_page_write_guard(page_write_guard)
+        self.channel.page_write_guard = self.page_write_guard
         try:
             self.runner = runner_factory(self.channel)
         except BaseException:

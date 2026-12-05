@@ -95,6 +95,7 @@ class RemoteSessionChannel(ChannelIngress, ChannelPanel, ChannelServer, ChannelS
         self.principal = principal
         self.read_only_mode = bool(read_only_mode)
         self.local_dev_mode = bool(local_dev_mode)
+        self.page_write_guard = ""
         if principal_validator is not None and not callable(principal_validator):
             raise TypeError("principal_validator must be callable or None")
         if principal_validator is not None and principal is None:

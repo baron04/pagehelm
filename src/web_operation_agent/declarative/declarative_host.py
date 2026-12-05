@@ -11,7 +11,6 @@ from typing import Any, Callable
 import uuid
 
 from web_operation_agent.business.control import ReadOnlyControl
-from web_operation_agent.business.forms import NoApplicationForms
 from web_operation_agent.business.mutation import SQLiteMutationJournal
 from web_operation_agent.business.write_admission import parse_write_actors
 from web_operation_agent.composition.binding import bind_application
@@ -67,7 +66,7 @@ class DeclarativeHostConfig:
     max_active_requests: int = 3
     max_active_requests_per_actor: int = 2
     require_task_contract: bool = False
-    model_loop: bool = False
+    model_loop: bool = True
     native_submit_writes: bool = False
     otlp_endpoint: str = ""
     telemetry_service_name: str = "web-operation-agent"
@@ -101,6 +100,8 @@ class DeclarativeHostConfig:
             raise ValueError("max_sessions_per_actor cannot exceed max_sessions")
         if not isinstance(self.model_loop, bool):
             raise ValueError("model_loop must be a boolean")
+        if not self.model_loop:
+            raise ValueError("model_loop must be True; legacy AgentTurnExecutor has been removed")
         if not isinstance(self.require_task_contract, bool):
             raise ValueError("require_task_contract must be a boolean")
         if not isinstance(self.use_env_controls, bool):
@@ -374,6 +375,8 @@ class DeclarativeSessionHost:
         submit_port_key: str = "",
     ) -> dict:
         key = (actor_id, runtime_instance_id)
+        if goal_port_factory is None or profile_factory is None:
+            raise ValueError("DeclarativeSessionHost requires goal_port_factory and profile_factory")
         with self._lock:
             if self._closed:
                 raise RuntimeError("session host is closed")
@@ -415,24 +418,10 @@ class DeclarativeSessionHost:
 
             def runner_factory(channel):
                 from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
-                from web_operation_agent.execution.product import AgentTurnExecutor
 
-                executor_type = AgentTurnExecutor
-                loop_options: dict[str, Any] = {}
-                action_policy = None
-                if self.config.model_loop:
-                    if goal_port_factory is None or profile_factory is None:
-                        raise ValueError("model_loop requires goal_port_factory and profile_factory")
-                    executor_type = ModelDrivenTurnExecutor
-                    goal_port = goal_port_factory(adapter)
-                    if action_policy_factory is not None:
-                        action_policy = action_policy_factory(adapter)
-                    loop_options = {
-                        "goal_port": goal_port,
-                        "profile": profile_factory(adapter, goal_port),
-                        "verify": False,
-                    }
-                executor = executor_type(
+                goal_port = goal_port_factory(adapter)
+                action_policy = action_policy_factory(adapter) if action_policy_factory is not None else None
+                executor = ModelDrivenTurnExecutor(
                     channel=channel,
                     config=self._make_turn_config(
                         supported_scope=supported_scope,
@@ -440,11 +429,7 @@ class DeclarativeSessionHost:
                         step_budget=8,
                         wall_budget_s=90,
                         transport_timeout_s=30,
-                        disabled_actions=frozenset(
-                            {"submit", "back"}
-                            if self.config.model_loop
-                            else {"click", "fill", "select", "submit", "back"}
-                        ),
+                        disabled_actions=frozenset({"submit", "back"}),
                         scope_first_policy=True,
                         policy_block_limit=2,
                         plain_business_answer_min_page_actions=0,
@@ -452,11 +437,7 @@ class DeclarativeSessionHost:
                         require_task_contract=self.config.require_task_contract,
                         require_identity=True,
                         allow_form_prefill=True,
-                        click_policy=(
-                            None
-                            if self.config.model_loop or isinstance(bound.ports.forms, NoApplicationForms)
-                            else bound.ports.forms
-                        ),
+                        click_policy=None,
                         action_policy=action_policy,
                         allow_business_mutations=self.config.allow_mutations,
                         deployment_profile="production",
@@ -467,9 +448,12 @@ class DeclarativeSessionHost:
                     run_id_factory=lambda _message: "native-" + uuid.uuid4().hex[:16],
                     conversation_state=self.production.conversation_state(session_id),
                     write_admission=self.write_admission,
-                    **loop_options,
+                    goal_port=goal_port,
+                    profile=profile_factory(adapter, goal_port),
+                    disabled_page_actions=frozenset({"submit", "back"}),
+                    verify=False,
                 )
-                if self.config.model_loop and self.config.native_submit_writes and submit_port_factory is not None:
+                if self.config.native_submit_writes and submit_port_factory is not None:
                     port = submit_port_factory(adapter)
                     executor.native_submit = port
                     channel.read_only_mode = False
@@ -488,12 +472,13 @@ class DeclarativeSessionHost:
                 runner_factory=runner_factory,
                 session_id=session_id,
                 navigation_mode=bound.descriptor.navigation_mode,
-                page_write_guard=page_write_guard if self.config.model_loop else "",
+                page_write_guard=page_write_guard,
                 sensitive_query_keys=bound.ports.routes.session_handoff_query_keys,
                 principal=principal,
             ).start()
             session.channel.read_only_mode = not (
-                self.config.allow_mutations or (self.config.model_loop and self.config.native_submit_writes)
+                self.config.allow_mutations
+                or (self.config.native_submit_writes and submit_port_factory is not None)
             )
             self._sessions[key] = (session, principal)
             return self._browser_bootstrap(session)

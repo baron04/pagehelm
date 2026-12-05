@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
@@ -247,11 +248,33 @@ class DeclarativeDraftSteps:
             raise ActionAdmissionRefused("unreviewed")
         args, prefix = intent.arguments, form.local_line_prefix if form else ""
         is_line = bool(prefix and label.startswith(prefix) and label.removeprefix(prefix).isdigit())
-        choice_fields = {f.label for f in form.fields if f.choices} if form else set()
-        text_fields = {f.label for f in form.fields if not f.choices and f.updateable} if form else set()
+        el_scope = element.attrs.get("form_scope", "")
+        if form is not None and form.edit_control_scope and el_scope == form.edit_control_scope:
+            scoped_fields = [f for f in form.fields if not f.is_secret and f.updateable]
+        elif form is not None and el_scope == form.control_scope:
+            scoped_fields = [f for f in form.fields if not f.is_secret and (f.in_form or f.updateable)]
+        else:
+            scoped_fields = []
+        choice_specs = {f.label: f for f in scoped_fields if f.choices}
+        text_specs = {f.label: f for f in scoped_fields if not f.choices}
         if intent.action in {"fill", "select"}:
-            is_choice = intent.action == "select" and label in choice_fields and element.role == "combobox" and bool(element.attrs.get("aria-controls"))
-            if not is_choice and (intent.action != "fill" or element.tag != "input" or (label not in text_fields and not is_line) or args.get("commit", True) is not True):
+            choice_spec = choice_specs.get(label)
+            is_choice = (
+                intent.action == "select"
+                and choice_spec is not None
+                and (
+                    (element.role == "combobox" and "combobox" in choice_spec.controls and bool(element.attrs.get("aria-controls")))
+                    or (element.role == "radiogroup" and "radiogroup" in choice_spec.controls)
+                )
+            )
+            text_spec = text_specs.get(label)
+            is_text = (
+                intent.action == "fill"
+                and element.tag == "input"
+                and args.get("commit", True) is True
+                and (is_line or (text_spec is not None and (not element.role or element.role in text_spec.controls)))
+            )
+            if not is_choice and not is_text:
                 raise ActionAdmissionRefused("unsafe_effect")
             step, values = "enter_value", ((label, args["value"]),)
         elif form and form.add_line_button and element.tag == "button" and element.name == form.add_line_button:
@@ -281,7 +304,21 @@ class DeclarativeDraftSteps:
         controls = [e for e in self._controls(observation) if e.attrs.get("form_instance") == instance]
         field_name = {f.label: f.name for f in form.fields}.get(label, "") if form else ""
         matches = [e for e in controls if e.attrs.get("field_label") == label or (field_name and e.attrs.get("field") == field_name)]
-        return len(matches) == 1 and matches[0].attrs.get("selected_option" if intent.action == "select" else "value", "") == value
+        if len(matches) != 1:
+            return False
+        matched = matches[0]
+        if intent.action == "select" and matched.role == "radiogroup":
+            shown = field_value(matched)
+            field_spec = next((f for f in form.fields if f.label == label), None) if form else None
+            declared = tuple(field_spec.choices) if field_spec is not None else ()
+            if not value or not shown or (declared and not any(c.value == value for c in declared)):
+                return False
+            if shown == value:
+                return True
+            if declared and any(c.value == value and c.label == shown for c in declared):
+                return True
+            return False
+        return matched.attrs.get("selected_option" if intent.action == "select" else "value", "") == value
 
     def verify_no_effect(self, permit, intent, receipt, *, observation, context, checkpoint):
         self._actor_verifier(context, checkpoint)
@@ -304,26 +341,72 @@ class DeclarativeReadActions:
     def __init__(
         self, *, application_id: str, origin: str, required_scope: str,
         actor_verifier: Callable[[object, Callable[[], None]], None], pages: tuple[PageSpec, ...] = (),
-        allowed_routes: frozenset[str] = frozenset(), filters: bool = False,
+        allowed_routes: frozenset[str] = frozenset(),
+        record_route_verifier: Callable[[str, object, Callable[[], None]], bool] | None = None,
+        filters: bool = False,
+        allow_click: bool = True,
     ):
         self.application_id, self.origin, self.required_scope, self._actor_verifier = application_id, origin.rstrip("/"), required_scope, actor_verifier
         self._pages, self._filters = {page.route: page for page in pages}, bool(filters)
+        self.actions = frozenset({"goto", "click", "fill"} if (allow_click or filters) else {"goto"})
         self._query_forms = {page.query_form.route: page.query_form for page in pages if page.query_form is not None}
         self._allowed_destinations = frozenset(set(allowed_routes) | {p.route for p in pages if filters or p.query_form is None})
+        self._record_route_verifier = record_route_verifier
         self._queries: dict[str, tuple] = {}
         self.review = f"{application_id}-navigation-v1"
 
     @classmethod
-    def from_adapter(cls, adapter, *, allowed_routes: frozenset[str] = frozenset(), filters: bool = False) -> "DeclarativeReadActions":
+    def from_adapter(cls, adapter, *, allowed_routes: frozenset[str] = frozenset(), filters: bool = False, allow_click: bool = True) -> "DeclarativeReadActions":
+        detail_entities = tuple(
+            (
+                entity,
+                re.compile("^" + re.escape(entity.detail_route_template).replace(r"\{id\}", r"([^/]+)") + "$"),
+            )
+            for entity in adapter.spec.entities
+            if entity.detail_route_template and "{id}" in entity.detail_route_template
+        )
+        declared_page_routes = frozenset(page.route for page in adapter.spec.pages)
+
+        def verify_record_route(destination: str, _context, checkpoint: Callable[[], None]) -> bool:
+            if destination in declared_page_routes:
+                return False
+            executor = getattr(adapter, "_executor", None) or getattr(getattr(adapter, "business_tools", None), "_executor", None)
+            if executor is None or not hasattr(executor, "fetch_rows"):
+                return False
+            for entity, pattern in detail_entities:
+                if pattern.fullmatch(destination) is None:
+                    continue
+                try:
+                    rows = executor.fetch_rows(entity.name)
+                except BusinessToolError:
+                    return False
+                checkpoint()
+                for row in rows:
+                    if isinstance(row, dict) and entity.id_field in row:
+                        if entity.detail_route_template.format(id=row[entity.id_field]) == destination:
+                            return True
+            return False
+
         return cls(
             application_id=adapter.spec.application_id, origin=adapter.descriptor.origin, required_scope=adapter.read_scope,
             actor_verifier=lambda ctx, cp: (cp(), adapter.identity.verify_live_actor(ctx, required_scope=adapter.read_scope, mismatch_error_cls=PrincipalError, mismatch_message="action actor differs from delegated API actor")),
-            pages=tuple(adapter.spec.pages), allowed_routes=allowed_routes, filters=filters,
+            pages=tuple(adapter.spec.pages), allowed_routes=allowed_routes,
+            record_route_verifier=verify_record_route if detail_entities else None,
+            filters=filters,
+            allow_click=allow_click,
         )
 
     def _path(self, url: str) -> str:
         parsed = urlsplit(url)
-        if f"{parsed.scheme}://{parsed.netloc}" != self.origin or parsed.query or parsed.fragment:
+        if (
+            f"{parsed.scheme}://{parsed.netloc}" != self.origin
+            or parsed.query
+            or parsed.fragment
+            or not parsed.path.startswith("/")
+            or "%" in parsed.path
+            or ".." in parsed.path.split("/")
+            or "//" in parsed.path
+        ):
             raise ActionAdmissionRefused("invalid_target")
         return parsed.path
 
@@ -348,7 +431,8 @@ class DeclarativeReadActions:
                 raise ActionAdmissionRefused("unreviewed")
             destination = self._path(urljoin(before.url, element.attrs["href"]))
         if destination not in self._allowed_destinations:
-            raise ActionAdmissionRefused("unreviewed")
+            if self._record_route_verifier is None or not self._record_route_verifier(destination, context, checkpoint):
+                raise ActionAdmissionRefused("unreviewed")
         return ActionPermit(intent.binding_digest, ActionEffect.NAVIGATION, self.review, destination)
 
     def verify(self, permit, intent, receipt, *, observation, context, checkpoint):

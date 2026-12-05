@@ -568,6 +568,17 @@ class TurnHarness:
                 "the session identity is invalid, expired, or belongs to another application",
                 retryable=False,
             ) from exc
+        if self.config.action_policy is not None:
+            guard = (
+                self.application.descriptor.page_write_guard
+                or getattr(self.channel, "page_write_guard", "")
+            )
+            if principal is None or not guard or self.config.click_policy is not None:
+                raise AgentTurnError(
+                    AgentTurnErrorCode.EXECUTION_FAILED,
+                    "action policy requires a guarded principal and replaces click_policy",
+                    retryable=False,
+                )
         entry = self.channel.latest_observation_envelope
         if entry is None and not self.permits_offline_start:
             raise AgentTurnError(
@@ -718,7 +729,10 @@ class TurnHarness:
             control=self.control,
             ledger=ledger,
             run_id=run_id,
-            write_guard_declared=bool(self.application.descriptor.page_write_guard),
+            write_guard_declared=bool(
+                self.application.descriptor.page_write_guard
+                or getattr(self.channel, "page_write_guard", "")
+            ),
         )
         continued = self._continued(turn_message)
         chosen: tuple = ()

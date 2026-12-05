@@ -29,10 +29,8 @@ from web_operation_agent.declarative import (
     TypedWriteSpec,
     build_declarative_profile,
 )
-from web_operation_agent.execution.business_mutations import execute_business_mutation
 from web_operation_agent.execution.product import AgentTurnError, AgentTurnErrorCode, AgentTurnExecution
 from web_operation_agent.execution.receipt import MeasuredChat, TurnReceipt
-from web_operation_agent.execution.runstate import _Turn
 from web_operation_agent.execution.turn_trace import TurnTrace
 from web_operation_agent.goal.skill_writes import SkillWrites
 from web_operation_agent.modeling.chat import FallbackChat
@@ -355,15 +353,15 @@ class DeclarativeProductionAssemblyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     DeclarativeHostConfig(state_dir=Path(td) / "ro", port=0, model_env=ro_env, allow_mutations=True)
 
-    def test_write_rollout_and_persistent_rate_limit_across_model_loop_and_step_executor(self):
+    def test_write_rollout_and_persistent_rate_limit_in_declarative_host(self):
         with tempfile.TemporaryDirectory() as td:
             dispatched: list[dict] = []
             env = _clean_env(WOA_WRITE_ACTORS="tenant-a:alice", WOA_WRITE_LIMIT_PER_HOUR="1")
             with patch.dict(os.environ, env, clear=True):
-                # 1. model_loop=True: unlisted actor refused before approval; listed actor passes once.
+                # 1. model_loop=True (default): unlisted actor refused before approval; listed actor passes once.
                 state_ml = Path(td) / "ml"
                 host1 = DeclarativeSessionHost(
-                    DeclarativeHostConfig(state_dir=state_ml, port=0, allow_mutations=True, model_loop=True),
+                    DeclarativeHostConfig(state_dir=state_ml, port=0, allow_mutations=True),
                     chat_factory=lambda _c, _d, _g: (_StubChat(), None),
                 )
                 try:
@@ -384,7 +382,7 @@ class DeclarativeProductionAssemblyTests(unittest.TestCase):
 
                 # Simulated restart on same state_dir: Alice's 2nd write is rate-limited before approval.
                 host2 = DeclarativeSessionHost(
-                    DeclarativeHostConfig(state_dir=state_ml, port=0, allow_mutations=True, model_loop=True),
+                    DeclarativeHostConfig(state_dir=state_ml, port=0, allow_mutations=True),
                     chat_factory=lambda _c, _d, _g: (_StubChat(), None),
                 )
                 try:
@@ -397,69 +395,9 @@ class DeclarativeProductionAssemblyTests(unittest.TestCase):
                 finally:
                     host2.close()
 
-                # 2. model_loop=False (AgentTurnExecutor / execute_business_mutation): typed audit error codes + record().
-                step_dispatched: list[dict] = []
-                state_step = Path(td) / "step"
-                host_step = DeclarativeSessionHost(
-                    DeclarativeHostConfig(state_dir=state_step, port=0, allow_mutations=True, model_loop=False),
-                    chat_factory=lambda _c, _d, _g: (_StubChat(), None),
-                )
-                try:
-                    bob_s, bob_p = _open_session(host_step, "bob", step_dispatched)
-                    skill_id = next(iter(bob_s.runner.executor.application.ports.operations.skills.artifacts)).skill_id
-                    bob_ledger = state_step / "bob-step.jsonl"
-                    bob_prompts = []
-                    bob_ctx = _make_context(bob_p, bob_s.channel.session_id, "t-bob")
-                    execute_business_mutation(
-                        self._make_step_session(bob_s.runner.executor, SessionLedger(bob_ledger, "rb"), _make_approvals(SessionLedger(bob_ledger, "rb"), bob_p, bob_s.channel.session_id, "t-bob", bob_prompts), skill_id),
-                        _Turn(result=MagicMock(), started_at=time.monotonic(), step=1, messages=[], obs=_OBS, successful_business_tools=0),
-                        {"id": "c-bob", "function": {"name": "create_item", "arguments": "{}"}},
-                        "create_item",
-                        {"intent": "execute", "supporting_skill": skill_id, "name": "Nope"},
-                        bob_ctx,
-                        bob_ctx.audit_projection(),
-                    )
-                    self.assertEqual(bob_prompts, [])
-                    self.assertIn('"error_code": "write_not_enabled"', bob_ledger.read_text(encoding="utf-8"))
-
-                    alice_s, alice_p = _open_session(host_step, "alice", step_dispatched)
-                    alice_ledger_path = state_step / "alice-step.jsonl"
-                    alice_ledger = SessionLedger(alice_ledger_path, "ra")
-                    alice_prompts = []
-                    alice_step = self._make_step_session(
-                        alice_s.runner.executor,
-                        alice_ledger,
-                        _make_approvals(alice_ledger, alice_p, alice_s.channel.session_id, "t-a1", alice_prompts),
-                        skill_id,
-                    )
-                    ctx1 = _make_context(alice_p, alice_s.channel.session_id, "t-a1")
-                    with patch(
-                        "web_operation_agent.execution.business_mutations.observe_after_business_mutation",
-                        return_value=(MagicMock(observation=_OBS), {"state": "clean", "refused_requests": []}, True),
-                    ):
-                        execute_business_mutation(
-                            alice_step,
-                            _Turn(result=MagicMock(), started_at=time.monotonic(), step=1, messages=[], obs=_OBS, successful_business_tools=0),
-                            {"id": "c-a1", "function": {"name": "create_item", "arguments": "{}"}},
-                            "create_item",
-                            {"intent": "execute", "supporting_skill": skill_id, "name": "StepFirst"},
-                            ctx1,
-                            ctx1.audit_projection(),
-                        )
-                    ctx2 = _make_context(alice_p, alice_s.channel.session_id, "t-a2")
-                    execute_business_mutation(
-                        alice_step,
-                        _Turn(result=MagicMock(), started_at=time.monotonic(), step=2, messages=[], obs=_OBS, successful_business_tools=1),
-                        {"id": "c-a2", "function": {"name": "create_item", "arguments": "{}"}},
-                        "create_item",
-                        {"intent": "execute", "supporting_skill": skill_id, "name": "StepSecond"},
-                        ctx2,
-                        ctx2.audit_projection(),
-                    )
-                    self.assertEqual((len(step_dispatched), len(alice_prompts)), (1, 1))
-                    self.assertIn('"error_code": "write_rate_limited"', alice_ledger_path.read_text(encoding="utf-8"))
-                finally:
-                    host_step.close()
+                # 2. Legacy model_loop=False is rejected fail-closed.
+                with self.assertRaisesRegex(ValueError, "model_loop"):
+                    DeclarativeHostConfig(state_dir=Path(td) / "step", port=0, allow_mutations=True, model_loop=False)
 
     def test_real_chat_model_metering_rebinds_factory_subclass_fallback_and_pool(self):
         with _loopback_chat_server() as (base_url, http_calls), tempfile.TemporaryDirectory() as td:
@@ -657,41 +595,6 @@ class DeclarativeProductionAssemblyTests(unittest.TestCase):
                     self.assertNotIn("old-c", remaining)
                 finally:
                     host.close()
-
-    @staticmethod
-    def _make_step_session(executor, ledger: SessionLedger, approvals: ApprovalWatch, skill_id: str):
-        class _FakeStepSession:
-            def __init__(self):
-                self.business_tools = executor.application.business_tools
-                self._approvals = approvals
-                self._loaded_business_skill_ids = {skill_id}
-                self.write_admission = executor.write_admission
-                self.ledger = ledger
-                self.keep_observations = 2
-                self._read_digests = set()
-                self._business_routes = set()
-                self.evidence = MagicMock()
-                self._answers = MagicMock()
-                self._feed = MagicMock()
-                self.page_actions = 0
-                self._evidence_feedback = ""
-                self._clarification_feedback = ""
-
-            def _ground(self, *_args, **_kwargs):
-                return ""
-
-            def _sync_plan_message(self, _messages):
-                return None
-
-            def _render(self, *_args, **_kwargs):
-                return "rendered"
-
-            def _resume(self, _turn, messages, _obs, _successful):
-                self.resumed_messages = messages
-                return messages
-
-        return _FakeStepSession()
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from testapps.contacts.adapter import MinimalContactsAdapter
+from testapps.contacts.adapter import (
+    ContactsModelGoalPort, ContactsReadActions, MinimalContactsAdapter, contacts_profile,
+)
 from testapps.contacts.app import (ACTORS_BY_ID, DEMO_SESSION_COOKIE,
                                    MinimalContactsApplication)
 from web_operation_agent import python_is_supported, supported_python_text
@@ -35,7 +37,8 @@ from web_operation_agent.state.identity import bind_matching_identity
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductSession
 from web_operation_agent.modeling.client import ChatModel, ProviderError, SpendMeter, load_env
 from web_operation_agent.business.mutation import MemoryMutationJournal
-from web_operation_agent.execution.product import AgentTurnConfig, AgentTurnExecution, AgentTurnExecutor
+from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
+from web_operation_agent.execution.product import AgentTurnConfig, AgentTurnExecution
 
 _MODEL_ENV_KEYS = (
     "AGENT_OPENAI_BASE_URL",
@@ -53,19 +56,15 @@ _MODEL_ENV_KEYS = (
 #: after `goto` still shows the old view; waiting once is what the page tells the model to do,
 #: and only the fresh view counts as arriving.
 READ_WALKTHROUGH: tuple[tuple[str, dict], ...] = (
-    ("load_skill", {"skill_id": "minimal.contacts.query"}),
     ("list_contacts", {"name_contains": "Grace Hopper"}),
-    ("goto", {"url": "/contacts/grace-hopper"}),
-    ("wait_for", {"ms": 500}),
-    ("finish", {"outcome": "acted"}),
+    ("goto", {"path": "/contacts/grace-hopper"}),
+    ("finish", {"status": "done", "answer": "Opened Grace Hopper's contact record."}),
 )
 WRITE_WALKTHROUGH: tuple[tuple[str, dict], ...] = (
-    ("load_skill", {"skill_id": "minimal.contacts-create"}),
     ("list_contacts", {"name_contains": "Radia"}),
-    ("create_contact", {"name": "Radia Perlman", "email": "radia@example.test"}),
-    ("goto", {"url": "/contacts/radia-perlman"}),
-    ("wait_for", {"ms": 500}),
-    ("finish", {"outcome": "acted"}),
+    ("propose_operation", {"operation": "create_contact", "inputs": {"name": "Radia Perlman", "email": "radia@example.test"}}),
+    ("goto", {"path": "/contacts/radia-perlman"}),
+    ("finish", {"status": "done", "answer": "Created Radia Perlman and opened her contact record."}),
 )
 
 
@@ -89,7 +88,7 @@ class ScriptedDemoChat:
                                     ensure_ascii=False, default=str))
         replies = self.replies
         if self.calls > len(replies):
-            name, arguments = "finish", {"done": False, "why": "Script exhausted."}
+            name, arguments = "finish", {"status": "cannot", "answer": "Script exhausted."}
         else:
             reply = replies[self.calls - 1]
             if isinstance(reply, list):
@@ -512,7 +511,8 @@ def run_demo(config: DemoConfig) -> dict:
         adapter = MinimalContactsAdapter(
             application.origin, api_token=actor.token,
             allow_mutations=config.allow_mutations, mutation_journal=journal,
-            extra_skills=config.extra_skills)
+            extra_skills=config.extra_skills,
+            standard_skills=config.allow_mutations)
         bound = bind_application(adapter)
         if not adapter.health()["passed"]:
             raise RuntimeError("the synthetic contacts application is not ready")
@@ -535,7 +535,10 @@ def run_demo(config: DemoConfig) -> dict:
         holder: dict[str, LiveConversationRunner] = {}
 
         def runner_factory(channel):
-            executor = AgentTurnExecutor(
+            goal_port = ContactsModelGoalPort(adapter, drafts=False, filters=False)
+            profile = contacts_profile(adapter, goal_port, drafts=False, filters=False)
+            action_policy = ContactsReadActions(adapter, filters=False, allow_click=config.allow_page_click)
+            executor = ModelDrivenTurnExecutor(
                 channel=channel,
                 config=AgentTurnConfig(
                     supported_scope=(
@@ -557,16 +560,14 @@ def run_demo(config: DemoConfig) -> dict:
                     wall_budget_s=max(1, int(config.turn_timeout_s)),
                     transport_timeout_s=min(30, config.turn_timeout_s),
                     approval_ttl_s=config.approval_ttl_s,
-                    disabled_actions=frozenset(
-                        {"fill", "select", "submit", "back"}
-                        if config.allow_page_click else
-                        {"click", "fill", "select", "submit", "back"}),
+                    disabled_actions=frozenset({"submit", "back"}),
                     scope_first_policy=True,
                     policy_block_limit=2,
                     plain_business_answer_min_page_actions=0,
                     max_user_answer_chars=8_000,
                     require_identity=True,
                     allow_form_prefill=True,
+                    action_policy=action_policy,
                     source=config.source,
                     allow_business_mutations=config.allow_mutations,
                     # A synthetic application with an in-memory journal is not a
@@ -578,6 +579,14 @@ def run_demo(config: DemoConfig) -> dict:
                 application=bound,
                 control=ReadOnlyControl(),
                 run_id_factory=lambda _message: "minimal-" + uuid.uuid4().hex[:16],
+                goal_port=goal_port,
+                profile=profile,
+                disabled_page_actions=frozenset(
+                    {"fill", "select", "submit", "back"}
+                    if config.allow_page_click
+                    else {"click", "fill", "select", "submit", "back"}
+                ),
+                verify=False,
             )
             conversation = LiveConversationRunner(channel, executor=executor)
             holder["conversation"] = conversation
@@ -588,9 +597,11 @@ def run_demo(config: DemoConfig) -> dict:
             page_controller_module=bound.descriptor.page_controller_module,
             runner_factory=runner_factory,
             navigation_mode=bound.descriptor.navigation_mode,
+            page_write_guard="/api/page-window",
             sensitive_query_keys=bound.ports.routes.session_handoff_query_keys,
             principal=principal,
         ).start()
+        live.channel.read_only_mode = not config.allow_mutations
         try:
             records, last_url, last_page_text, approvals, panel, operations = _run_browser(
                 config, live, holder["conversation"], actor.session)

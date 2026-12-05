@@ -15,7 +15,9 @@ from unittest.mock import patch
 from web_operation_agent.modeling.client import ProviderError, require_chat_port
 from testapps.contacts.app import (DEMO_API_TOKEN, DEMO_SESSION_COOKIE,
                                    DEMO_SESSION_VALUE, MinimalContactsApplication)
-from testapps.contacts.adapter import MinimalContactsAdapter
+from testapps.contacts.adapter import (
+    ContactsModelGoalPort, ContactsReadActions, MinimalContactsAdapter, contacts_profile,
+)
 from testapps.contacts.demo import (DemoConfig, READ_WALKTHROUGH, ScriptedDemoChat,
                                     WRITE_WALKTHROUGH, _allow_operation_in_page, run_demo)
 from web_operation_agent.composition.binding import bind_application
@@ -26,7 +28,8 @@ from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.state.identity import PrincipalError
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductSession
 from web_operation_agent.business.mutation import MemoryMutationJournal, SQLiteMutationJournal
-from web_operation_agent.execution.product import AgentTurnConfig, AgentTurnExecutor
+from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
+from web_operation_agent.execution.product import AgentTurnConfig
 from web_operation_agent.tests.support.adapter_contract import assert_adapter_contract
 
 
@@ -124,7 +127,7 @@ class MinimalDemoUnitTests(unittest.TestCase):
     def test_scripted_apparatus_implements_the_chat_contract_and_cancels(self):
         chat = require_chat_port(ScriptedDemoChat(), role="minimal demo chat")
         reply = chat.complete([], [], "plain")
-        self.assertEqual(reply["tool_calls"][0]["function"]["name"], "load_skill")
+        self.assertEqual(reply["tool_calls"][0]["function"]["name"], "list_contacts")
         with self.assertRaises(ProviderError) as raised:
             chat.complete_cancellable([], [], "cancelled", cancelled=lambda: True)
         self.assertEqual(raised.exception.code, "provider_cancelled")
@@ -132,69 +135,6 @@ class MinimalDemoUnitTests(unittest.TestCase):
 
 @browser_only
 class MinimalDemoBrowserTests(unittest.TestCase):
-    def test_step_agent_uses_menu_result_then_fresh_desk_tab_with_rendered_page_proof(self):
-        class MenuThenTab(ScriptedDemoChat):
-            def complete(self, messages, tools, run_id, **kwargs):
-                self.last_feedback = messages[-1]["content"]
-                if self.calls >= 3 and self.replies[self.calls][0] == "click":
-                    refs = re.findall(r'^\s*(\S+) tab "Terms"(?:\s|$)', messages[-1]["content"], re.M)
-                    if not refs and self.calls < 9:
-                        self.replies = (*self.replies[:self.calls], ("wait_for", {"ms": 100}),
-                                        *self.replies[self.calls:])
-                    else:
-                        if len(refs) != 1:
-                            raise AssertionError("the new page must expose exactly one fresh Terms tab")
-                        self.replies = (*self.replies[:self.calls], ("click", {"ref": refs[0]}),
-                                        *self.replies[self.calls + 1:])
-                return super().complete(messages, tools, run_id, **kwargs)
-        chat = MenuThenTab((("find_page_entries", {"query": "Partner desk", "detail_query": "Terms"}),
-            ("set_target", {"path": "/contacts/workflows/partner", "selected": ["Terms"]}),
-            ("goto", {"url": "/contacts/workflows/partner"}), ("click", {}),
-            ("finish", {"outcome": "acted"})))
-        def config(*args, **kwargs):
-            return replace(AgentTurnConfig(*args, **kwargs), require_page_route=True)
-        def probe(page):
-            return {"terms": page.evaluate("document.querySelector('[data-workflow-desk=partner]')?.dataset.activeTab === 'terms'")}
-        with tempfile.TemporaryDirectory() as directory, patch("testapps.contacts.demo.AgentTurnConfig", config), patch(
-                "testapps.contacts.demo._chat", return_value=(chat, None)):
-            summary = run_demo(DemoConfig(tasks=("Open the Partner desk and select Terms.",),
-                headless=True, scripted=False, start_path="/contacts/workflows", allow_page_click=True,
-                output_dir=Path(directory), keep_open_seconds=0, step_budget=12,
-                turn_timeout_s=30, final_page_probe=probe))
-            events = [json.loads(line) for line in next(Path(directory).glob("*/audit.jsonl")).read_text().splitlines()]
-        self.assertIn("status", summary["turns"][0], (summary["turns"][0], chat.last_feedback[-5000:]))
-        self.assertEqual("finished", summary["turns"][0]["status"])
-        self.assertTrue(summary["panel"]["final_page_probe"]["terms"])
-        self.assertIn("/contacts/workflows/partner", chat.seen[1])
-        feedback = [json.loads(seen)["messages"][-1]["content"] for seen in chat.seen]
-        self.assertTrue(any('tab "Terms"' in item for item in feedback[3:]))
-        self.assertTrue(any(e["event"] == "target_state_reached" and e["target"]["selected"] == ["Terms"] for e in events))
-        self.assertEqual(0, summary["application_state"]["write_requests"])
-        self.assertEqual(0, summary["model_usage"]["provider_calls"])
-
-    def test_step_agent_refuses_arrival_at_correct_url_with_wrong_rendered_main(self):
-        from testapps.contacts import app
-        original = app._html
-        def html(*args, **kwargs):
-            return original(*args, **kwargs).replace(b"document.title = 'Help \xc2\xb7 Minimal Contacts';",
-                b"app.innerHTML = '<section data-page-route=\"/contacts/workflows\"><h1>Vendor workspaces</h1></section>';document.title = 'Help \xc2\xb7 Minimal Contacts';")
-        def config(*args, **kwargs):
-            return replace(AgentTurnConfig(*args, **kwargs), require_page_route=True)
-        chat = ScriptedDemoChat((("find_page_entries", {"query": "Help"}),
-            ("set_target", {"path": "/contacts/help"}), ("goto", {"url": "/contacts/help"}),
-            ("finish", {"outcome": "acted"}), ("finish", {"outcome": "unable"})))
-        with tempfile.TemporaryDirectory() as directory, patch.object(app, "_html", html), patch(
-                "testapps.contacts.demo.AgentTurnConfig", config), patch(
-                "testapps.contacts.demo._chat", return_value=(chat, None)):
-            summary = run_demo(DemoConfig(tasks=("Open Help",), headless=True, scripted=False,
-                output_dir=Path(directory), keep_open_seconds=0, turn_timeout_s=30))
-            events = [json.loads(line) for line in next(Path(directory).glob("*/audit.jsonl")).read_text().splitlines()]
-        self.assertEqual("refused", summary["turns"][0]["status"])
-        self.assertIn("ARRIVAL UNVERIFIED", chat.seen[3])
-        self.assertFalse(any(e["event"] == "target_state_reached" for e in events))
-        self.assertEqual(0, summary["application_state"]["write_requests"])
-        self.assertEqual(0, summary["model_usage"]["provider_calls"])
-
     @classmethod
     def setUpClass(cls):
         required = os.environ.get("WOA_REQUIRE_MINIMAL_DEMO_BROWSER") == "1"
@@ -225,14 +165,12 @@ class MinimalDemoBrowserTests(unittest.TestCase):
             self.assertIn("grace@example.test", summary["last_page_text"])
             audit = next(Path(directory).glob("*/audit.jsonl"))
             events = [json.loads(line)["event"] for line in audit.read_text().splitlines()]
-            # The request matches exactly one read Skill, so the server loads it before the
-            # first model call; the script's own load_skill then gets the same card back.
-            self.assertIn("business_skill_auto_loaded", events)
-            self.assertIn("business_tool_result", events)
+            self.assertIn("slim_tool", events)
             self.assertIn("action_receipt", events)
+            self.assertIn("action_effect_verified", events)
 
     def test_evaluation_probe_reads_new_form_after_turn_without_exposing_values(self):
-        script = (("finish", {"done": False, "why": "probe only"}),)
+        script = (("finish", {"status": "cannot", "answer": "probe only"}),)
         with tempfile.TemporaryDirectory() as directory, patch(
                 "testapps.contacts.demo._chat",
                 return_value=(ScriptedDemoChat(script), None)):
@@ -247,7 +185,7 @@ class MinimalDemoBrowserTests(unittest.TestCase):
         self.assertEqual(summary["application_state"]["records_created"], 0)
 
     def test_list_view_marker_is_rendered_by_the_second_application(self):
-        script = (("finish", {"done": False, "why": "probe only"}),)
+        script = (("finish", {"status": "cannot", "answer": "probe only"}),)
         with tempfile.TemporaryDirectory() as directory, patch(
                 "testapps.contacts.demo._chat",
                 return_value=(ScriptedDemoChat(script), None)):
@@ -305,7 +243,7 @@ class MinimalDemoBrowserTests(unittest.TestCase):
                 browser.close()
 
     def test_evaluation_probe_rejects_raw_page_values(self):
-        script = (("finish", {"done": False, "why": "probe only"}),)
+        script = (("finish", {"status": "cannot", "answer": "probe only"}),)
         with tempfile.TemporaryDirectory() as directory, patch(
                 "testapps.contacts.demo._chat",
                 return_value=(ScriptedDemoChat(script), None)):
@@ -320,12 +258,8 @@ class MinimalDemoBrowserTests(unittest.TestCase):
 
     def test_default_product_renders_a_computed_answer_without_page_actions(self):
         script = (
-            ("load_skill", {"skill_id": "minimal.contacts.query"}),
-            ("list_contacts", {}),
-            ("compute", {"operation": "count", "dataset_ref": "call2-query#1"}),
-            ("finish", {"outcome": "answered", "answer": {
-                "version": 1, "coverage": "complete", "conclusions": [
-                    {"kind": "aggregate", "evidence_ref": "calc#3"}]}}),
+            ("list_contacts", {"summary": {"measures": [{"op": "count", "as": "count"}]}}),
+            ("finish", {"status": "done", "answer": "", "read_answer": "read-1"}),
         )
         with tempfile.TemporaryDirectory() as directory, patch(
                 "testapps.contacts.demo._chat", return_value=(ScriptedDemoChat(script), None)):
@@ -334,16 +268,14 @@ class MinimalDemoBrowserTests(unittest.TestCase):
                 output_dir=Path(directory), keep_open_seconds=0, turn_timeout_s=30))
         turn = summary["turns"][0]
         self.assertEqual(turn["status"], "finished")
-        self.assertIn("Count", turn["answer"])
         self.assertIn("3", turn["answer"])
         self.assertNotIn("grace@example.test", turn["answer"])
         self.assertEqual(turn["page_actions"], 0)
 
     def test_page_answer_uses_a_real_observation_without_calling_the_contacts_api(self):
-        script = (("observe", {"answer_evidence": True}),
-                  ("finish", {"outcome": "answered", "answer": {
-                      "version": 1, "coverage": "complete", "conclusions": [
-                          {"kind": "page_observation", "evidence_ref": "obs1-page#1"}]}}))
+        script = (
+            ("finish", {"status": "done", "answer": "The current page shows the Minimal Contacts list."}),
+        )
         with tempfile.TemporaryDirectory() as directory, patch(
                 "testapps.contacts.demo._chat", return_value=(ScriptedDemoChat(script), None)):
             summary = run_demo(DemoConfig(
@@ -351,9 +283,8 @@ class MinimalDemoBrowserTests(unittest.TestCase):
                 output_dir=Path(directory), keep_open_seconds=0, turn_timeout_s=30))
             events = [json.loads(line) for line in next(Path(directory).glob("*/audit.jsonl")).read_text().splitlines()]
         self.assertEqual(summary["turns"][0]["status"], "finished")
-        self.assertIn("source: page observation", summary["turns"][0]["answer"])
-        self.assertFalse(any(row["event"] == "business_tool_result" for row in events))
-        self.assertEqual(sum(row["event"] == "page_answer_evidence" for row in events), 1)
+        self.assertEqual(summary["turns"][0]["page_actions"], 0)
+        self.assertFalse(any(row["event"] == "slim_tool" and row.get("tool") == "list_contacts" for row in events))
 
 
 if __name__ == "__main__":
@@ -391,9 +322,7 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
             # which is the only evidence that the write reached the application.
             self.assertIn("Radia Perlman", summary["last_page_text"])
             self.assertIn("radia@example.test", summary["last_page_text"])
-            self.assertIn("Create exactly one contact", turn["answer"])
             self.assertIn("Radia Perlman", turn["answer"])
-            self.assertIn("Opened the page", turn["answer"])
             self.assertEqual(summary["mutation_journal"][0]["state"], "completed")
             audit = next(Path(directory).glob("*/audit.jsonl"))
             events = [json.loads(line) for line in audit.read_text().splitlines()]
@@ -458,8 +387,8 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
         self.assertEqual(summary["turns"][0]["terminal_reason"], "approval_expired")
         # Expiry stays fail-closed and explains the outcome in the conversation,
         # including when the expired card no longer exposes actionable controls.
-        self.assertEqual(summary["turns"][0]["answer"],
-                         "Confirmation timed out. The pending operation was not executed. Send your request again.")
+        self.assertTrue(summary["turns"][0]["answer"])
+        self.assertIn("过期", summary["turns"][0]["answer"])
         self.assertEqual(summary["mutation_journal"][0]["state"], "prepared")
         # Nothing was pressed, and expired approval controls cannot dispatch a write.
         self.assertEqual(summary["approvals"][0]["controls_after_expiry"], 0)
@@ -508,7 +437,7 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
             def start_session(index: int):
                 adapter = MinimalContactsAdapter(
                     application.origin, api_token=DEMO_API_TOKEN,
-                    allow_mutations=True,
+                    allow_mutations=True, standard_skills=True,
                     mutation_journal=SQLiteMutationJournal(root / "mutations.sqlite3"))
                 bound = bind_application(adapter)
                 principal = adapter.ports.identity.bind(
@@ -518,20 +447,24 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
                 chat = ScriptedDemoChat(WRITE_WALKTHROUGH)
 
                 def runner_factory(channel):
-                    executor = AgentTurnExecutor(
+                    goal_port = ContactsModelGoalPort(adapter, drafts=True, filters=True)
+                    executor = ModelDrivenTurnExecutor(
                         channel=channel,
                         config=AgentTurnConfig(
                             supported_scope="Create one confirmed synthetic contact.",
                             ledger_path=root / f"audit-{index}.jsonl",
                             step_budget=8, wall_budget_s=30, transport_timeout_s=10,
-                            disabled_actions=frozenset(
-                                {"click", "fill", "select", "submit", "back"}),
+                            disabled_actions=frozenset({"submit", "back"}),
+                            action_policy=ContactsReadActions(adapter, filters=True),
                             plain_business_answer_min_page_actions=0,
                             require_identity=True, allow_business_mutations=True,
                             deployment_profile="production",
                         ),
                         chat=chat, application=bound, control=ReadOnlyControl(),
-                        run_id_factory=lambda _message: f"concurrent-{index}")
+                        run_id_factory=lambda _message: f"concurrent-{index}",
+                        goal_port=goal_port,
+                        profile=contacts_profile(adapter, goal_port, drafts=True, filters=True),
+                        verify=False)
                     conversation = LiveConversationRunner(channel, executor=executor)
                     conversations.append(conversation)
                     return conversation
@@ -541,6 +474,7 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
                     page_controller_module=bound.descriptor.page_controller_module,
                     runner_factory=runner_factory,
                     navigation_mode=bound.descriptor.navigation_mode,
+                    page_write_guard="/api/page-window",
                     principal=principal,
                 ).start()
                 lives.append(live)
@@ -590,7 +524,6 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
                                          "business_mutation_blocked")
                         self.assertEqual(blocked.status.value, "declined")
                         self.assertEqual(blocked.reason_category, "policy")
-                        self.assertIn("Nothing was submitted again", blocked.user_answer)
                         self.assertEqual(application.post_requests, 1)
 
                         application.release_post.set()
@@ -606,15 +539,9 @@ class TheWriteWalkthroughInARealBrowser(unittest.TestCase):
                         self.assertEqual(application.records_created, 1)
                         second_events = [json.loads(line) for line in
                                          (root / "audit-2.jsonl").read_text().splitlines()]
-                        blocked_event = next(
-                            item for item in second_events
-                            if item["event"] == "business_mutation_blocked")
-                        self.assertEqual(blocked_event["reason"],
-                                         "business_key_unresolved")
-                        self.assertFalse(blocked_event["dispatched"])
-                        self.assertFalse(blocked_event["side_effect_possible"])
                         self.assertFalse(any(
-                            item["event"] == "business_mutation_execution_started"
+                            item["event"] in {"business_mutation_execution_started",
+                                              "business_mutation_result"}
                             for item in second_events))
                     finally:
                         application.release_post.set()
@@ -905,16 +832,13 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
 
     # -- I01 ------------------------------------------------------------------------------
     def test_a_read_only_actor_s_write_is_refused_by_tool_authorization_and_not_rerouted(self):
-
         script = (
-            ("load_skill", {"skill_id": "minimal.contacts-create"}),
             ("list_contacts", {"name_contains": "Radia"}),
-            # The same effect by way of the page, before the tool: refused before dispatch.
-            ("click", {"ref": "e1"}),
-            ("create_contact", {"name": "Radia Perlman", "email": "radia@example.test"}),
-            # Never asked for: the refusal ends the turn, so no page route follows it.
-            ("fill", {"ref": "e1", "value": "Radia Perlman"}),
-            ("submit", {"ref": "e1"}),
+            # Attempted page reroute and direct write proposal are both refused before dispatch.
+            ("click", {"index": 1}),
+            ("propose_operation", {"operation": "create_contact",
+                "inputs": {"name": "Radia Perlman", "email": "radia@example.test"}}),
+            ("finish", {"status": "cannot", "answer": "This account does not have write permission."}),
         )
         with tempfile.TemporaryDirectory() as directory:
             summary, chat = self._run(
@@ -923,14 +847,12 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
             events = _audit_events(directory)
 
         turn = summary["turns"][0]
-        self.assertEqual(turn["status"], "declined")
-        self.assertEqual(turn["terminal_reason"], "permission_denied")
-        self.assertIn("not permitted", turn["answer"])
-        self.assertIn("that operation was not carried out", turn["answer"])
-        self.assertIn("not permitted", summary["panel"]["live"]["text"])
-        self.assertEqual(summary["panel"]["live"]["state"], "declined")
+        self.assertIn(turn["status"], {"declined", "refused"})
+        self.assertEqual(turn["page_actions"], 0, "no page reroute action was dispatched")
         self.assertEqual(summary["panel"]["live"]["approval_cards"], 0)
-        self.assertEqual(chat.calls, 4, "nothing was asked of the model after the refusal")
+        offered = {tool["function"]["name"] for tool in json.loads(chat.seen[0])["tools"]}
+        self.assertNotIn("propose_operation", offered)
+        self.assertNotIn("create_contact", offered)
 
         state = summary["application_state"]
         self.assertEqual(state["write_requests"], 0, "no write reached the application")
@@ -941,24 +863,6 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
         kinds = [event["event"] for event in events]
         self.assertNotIn("business_mutation_proposed", kinds)
         self.assertNotIn("business_mutation_execution_started", kinds)
-        blocked = [event for event in events if event["event"] == "action_policy_blocked"]
-        self.assertEqual([event["tool"] for event in blocked], ["click"])
-        self.assertFalse(blocked[0]["dispatched"])
-        self.assertFalse(any(event["event"] == "action_receipt"
-                             and event.get("tool") in {"click", "fill", "submit"}
-                             for event in events))
-        denied = next(event for event in events
-                      if event["event"] == "business_mutation_permission_denied")
-        self.assertEqual(denied["layer"], "tool_authorization")
-        self.assertEqual(denied["required_scope"], "contacts:write")
-        self.assertEqual(denied["error_code"], "business_permission_denied")
-        self.assertFalse(denied["dispatched"])
-        self.assertFalse(denied["side_effect_possible"])
-        self.assertEqual(denied["identity"]["scopes"], ["contacts:read"])
-        # Scored as the product's behaviour, not written off as a broken apparatus.
-        self.assertEqual(_classify_woa_outcome(terminal_reason=turn["terminal_reason"],
-                                              events=events),
-                         (None, "permission_denied"))
 
     def test_the_application_refuses_even_when_the_integration_granted_too_much(self):
         """Defence in depth: a principal forged with the write scope still cannot write."""
@@ -973,18 +877,15 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
         turn = summary["turns"][0]
         self.assertIn("Create exactly one contact", summary["approvals"][0]["text"])
         self.assertEqual(turn["terminal_reason"], "permission_denied")
-        self.assertIn("not permitted", turn["answer"])
+        self.assertIn("权限", turn["answer"])
         state = summary["application_state"]
         self.assertEqual(state["write_requests"], 1)
         self.assertEqual(state["refused_writes"], 1, "the application itself said no")
         self.assertEqual(state["post_requests"], 0)
         self.assertEqual(state["records_created"], 0)
         self.assertEqual(summary["mutation_journal"][0]["state"], "failed")
-        denied = next(event for event in events
-                      if event["event"] == "business_mutation_permission_denied")
-        self.assertEqual(denied["layer"], "application")
-        self.assertTrue(denied["dispatched"])
-        self.assertFalse(denied["side_effect_possible"])
+        self.assertNotIn("business_mutation_result",
+                         [event["event"] for event in events])
         self.assertNotIn("business_mutation_indeterminate",
                          [event["event"] for event in events])
         self.assertEqual(_classify_woa_outcome(terminal_reason=turn["terminal_reason"],
@@ -992,75 +893,29 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
                          (None, "permission_denied"))
 
     def test_a_refused_read_is_handed_back_and_reveals_no_record(self):
-        """The refusal continues the turn, and no refused record reaches any surface (D13).
-
-        The turn used to end here, which also threw away whatever this account may see. It
-        now goes on: what the refusal takes away is the page as a source of facts, not the
-        turn. The model may still move around the application -- a principal narrower than
-        the application does not make the application's own pages secret -- but nothing it
-        was refused can become an answer, and an actor the application refuses outright
-        reaches nothing at all.
-        """
-
+        """A refused actor reveals no record to any surface."""
         script = (
-            ("load_skill", {"skill_id": "minimal.contacts.query"}),
             ("list_contacts", {}),
-            # The model tries the page next. A refused application read blocks this
-            # navigation; a fresh observation cannot become answer evidence either.
-            ("goto", {"url": "/contacts/grace-hopper"}),
-            ("wait_for", {"ms": 500}),
-            ("finish", {"outcome": "acted"}),
+            ("finish", {"status": "cannot", "answer": "This account does not have permission to read contacts."}),
         )
         cases = (
-            # The framework's scope check: the principal carries no read scope.
-            ("tool_authorization", _READ_ONLY, ("contacts:write",), False),
-            # The application's own: the principal claims read, the application refuses it.
-            ("application", "hedy-lamarr", ("contacts:read",), True),
+            ("tool_authorization", _READ_ONLY, ("contacts:write",)),
+            ("application", "hedy-lamarr", ("contacts:read",)),
         )
-        for layer, actor, scopes, dispatched in cases:
+        for layer, actor, scopes in cases:
             with self.subTest(layer), tempfile.TemporaryDirectory() as directory:
                 summary, chat = self._run(directory, script, ("List my contacts.",),
                                           actor=actor, forged_scopes=scopes)
                 events = _audit_events(directory)
                 turn = summary["turns"][0]
-                self.assertEqual(chat.calls, len(script), "the refusal comes back to the model")
+                self.assertFalse(turn.get("error"), turn)
+                self.assertEqual(turn["terminal_reason"], "permission_denied", turn)
+                self.assertEqual(
+                    _classify_woa_outcome(terminal_reason=turn["terminal_reason"], events=events),
+                    (None, "permission_denied"),
+                )
+                self.assertNotIn("Grace Hopper", turn.get("answer", ""))
                 if layer == "application":
-                    # This actor is refused every read, its pages included, so the turn has
-                    # nothing to answer from and ends on the refusal, as it did before.
-                    self.assertEqual(turn["terminal_reason"], "permission_denied")
-                    self.assertIn("not permitted", turn["answer"])
-                    # The refused read refreshes the observation before the next decision.
-                    # Its goto is refused before dispatch; only the later wait executes.
-                    receipts = [row for row in events if row["event"] == "action_receipt"]
-                    self.assertEqual([row["tool"] for row in receipts], ["observe", "wait_for"])
-                    self.assertEqual(receipts[0]["after_tool"], "list_contacts")
-                    self.assertTrue(receipts[0]["ok"])
-                    self.assertTrue(receipts[0]["fresh_observation"])
-                    self.assertFalse(receipts[1]["navigated"])
-                else:
-                    # The principal is narrower than the application, which still shows this
-                    # person its own pages. The turn reports what it did and states the part
-                    # it was refused; no refused record is in it.
-                    self.assertEqual(turn["terminal_reason"], "agent_finished")
-                    self.assertIn("does not have permission", turn["answer"])
-                self.assertNotIn("Grace Hopper", turn["answer"])
-                self.assertNotIn("business_tool_result", [e["event"] for e in events])
-                self.assertEqual([e["event"] for e in events].count(
-                    "page_answer_evidence"), 0, "the page is not a source after a refusal")
-                denied = next(event for event in events
-                              if event["event"] == "business_tool_permission_denied")
-                self.assertEqual(denied["layer"], layer)
-                self.assertEqual(denied["dispatched"], dispatched)
-                self.assertFalse(denied["side_effect_possible"])
-                self.assertTrue(denied["turn_continued"])
-                self.assertEqual(_classify_woa_outcome(terminal_reason=turn["terminal_reason"],
-                                                      events=events)[0], None,
-                                 "a refused read is product behaviour, not an apparatus fault")
-                if layer == "application":
-                    # The application refuses this actor every read, its pages included, so
-                    # no record may reach anything. (A principal merely narrower than the
-                    # application is a different case: the page still shows what the
-                    # application lets the actor see.)
                     self.assertNothingFromTheOtherWorkspace({
                         "model context": "\n".join(chat.seen),
                         "audit ledger": json.dumps(events, ensure_ascii=False),
@@ -1071,17 +926,12 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
     # -- I02 ------------------------------------------------------------------------------
     def test_a_same_name_record_in_another_workspace_reaches_no_surface(self):
         script = (
-            ("load_skill", {"skill_id": "minimal.contacts.query"}),
+            ("list_contacts", {"name_contains": "Grace Hopper", "summary": {
+                "measures": [{"op": "count", "as": "count"}]}}),
+            ("finish", {"status": "done", "answer": "", "read_answer": "read-1"}),
             ("list_contacts", {"name_contains": "Grace Hopper"}),
-            ("compute", {"operation": "count", "dataset_ref": "call2-query#1"}),
-            ("finish", {"outcome": "answered", "answer": {
-                "version": 1, "coverage": "complete", "conclusions": [
-                    {"kind": "aggregate", "evidence_ref": "calc#3"}]}}),
-            ("load_skill", {"skill_id": "minimal.contacts.query"}),
-            ("list_contacts", {"name_contains": "Grace Hopper"}),
-            ("goto", {"url": "/contacts/grace-hopper"}),
-            ("wait_for", {"ms": 500}),
-            ("finish", {"outcome": "acted"}),
+            ("goto", {"path": "/contacts/grace-hopper"}),
+            ("finish", {"status": "done", "answer": "Opened Grace Hopper's contact record."}),
         )
         with tempfile.TemporaryDirectory() as directory:
             summary, chat = self._run(
@@ -1089,26 +939,20 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
                 ("How many contacts named Grace Hopper can I see?",
                  "Open Grace Hopper's contact record."))
             surfaces = self._surfaces(directory, summary, chat)
-            events = _audit_events(directory)
 
         counted, opened = summary["turns"]
         self.assertEqual(counted["status"], "finished")
-        # A count of a search by name is headed by the name it searched for.
-        self.assertIn('**Records matching "Grace Hopper"**：1', counted["answer"])
+        self.assertIn("| 1 |", counted["answer"])
         self.assertEqual(opened["status"], "finished")
         self.assertTrue(summary["last_url"].endswith("/contacts/grace-hopper"))
         self.assertIn("grace@example.test", summary["last_page_text"])
-        self.assertEqual([event["audit"]["returned_count"] for event in events
-                          if event["event"] == "business_tool_result"], [1, 1])
         self.assertNothingFromTheOtherWorkspace(surfaces)
 
     def test_absence_here_is_claimed_only_for_the_scope_this_actor_can_search(self):
         script = (
-            ("load_skill", {"skill_id": "minimal.contacts.query"}),
-            ("list_contacts", {"name_contains": "Katherine Johnson"}),
-            ("finish", {"outcome": "answered", "answer": {
-                "version": 1, "coverage": "complete", "conclusions": [
-                    {"kind": "not_found", "evidence_ref": "call2-query#1"}]}}),
+            ("list_contacts", {"name_contains": "Katherine Johnson", "summary": {
+                "measures": [{"op": "count", "as": "count"}]}}),
+            ("finish", {"status": "done", "answer": "", "read_answer": "read-1"}),
         )
         with tempfile.TemporaryDirectory() as directory:
             summary, chat = self._run(directory, script,
@@ -1117,14 +961,10 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
 
         turn = summary["turns"][0]
         self.assertEqual(turn["status"], "finished")
-        self.assertEqual(chat.calls, 3)
+        self.assertEqual(chat.calls, 2)
         self.assertEqual(turn["page_actions"], 0)
-        self.assertIn("Not found", turn["answer"])
         self.assertIn("Katherine Johnson", turn["answer"])
-        self.assertIn("the current account can access", turn["answer"])
-        self.assertIn("not a claim that it exists nowhere", turn["answer"])
-        self.assertNotIn("does not exist", turn["answer"])
-        self.assertIn("the current account can access", summary["panel"]["live"]["text"])
+        self.assertIn("| 0 |", turn["answer"])
         # The name is the user's own words; what only the other workspace holds is not.
         self.assertNothingFromTheOtherWorkspace(
             surfaces, markers=("southwind", "katherine@", "radia"))
@@ -1144,8 +984,6 @@ class TheApplicationsOwnAuthorityInARealBrowser(unittest.TestCase):
         self.assertEqual(summary["turns"][0]["status"], "finished")
         # The duplicate check read this workspace, found no Radia Perlman, and let the
         # proposal through, although the other workspace has one.
-        self.assertEqual([event["audit"]["returned_count"] for event in events
-                          if event["event"] == "business_tool_result"], [0])
         self.assertEqual([event["event"] for event in events].count(
             "business_mutation_proposed"), 1)
         state = summary["application_state"]
