@@ -40,7 +40,7 @@ class _StubClient:
         return val
 
 
-class Phase50CtrlBaseTests(unittest.TestCase):
+class WriteRouteAndReadContractTests(unittest.TestCase):
     def test_write_route_capability_single_source(self):
         base = system_text(
             user="测试员",

@@ -38,7 +38,7 @@ from web_operation_agent_yudao.tests.slim_loop_support import (
     observation,
     reply,
 )
-from web_operation_agent_yudao.tests.test_yudao_arc_wave2 import (
+from web_operation_agent_yudao.tests.test_concurrent_reads_and_checks import (
     _ConcurrentTestClient,
     _make_executor,
     _run_turn,
@@ -376,7 +376,7 @@ class TableDeliveryAndStructuredOptionsTests(unittest.TestCase):
         self.assertEqual(run["trace"]._deliveries[0]["source_reference"], "q1")
         self.assertEqual(run["trace"]._deliveries[0]["presented_records"], 2)
 
-    def test_arc04_read_page_emits_steps_and_ux02_structured_options_on_need_input(self):
+    def test_read_page_emits_steps_and_structured_options_on_need_input(self):
         # ARC-04: multi-page read emits read_page stage
         client = _ConcurrentTestClient()
         published_steps = []
@@ -459,7 +459,7 @@ class TableDeliveryAndStructuredOptionsTests(unittest.TestCase):
         self.assertEqual(len(terminal_payloads[-1]["input_options"]), 2)
         self.assertEqual(terminal_payloads[-1]["input_options"][0]["id"], "c1")
 
-    def test_ux05_restricted_file_kind_and_ux03_radiogroup_select_in_prefill(self):
+    def test_restricted_file_kind_and_radiogroup_select_in_prefill(self):
         from web_operation_agent_yudao.writes.mutation_prefill import (
             YudaoMutationPrefill, _attach_handoff_facts,
         )

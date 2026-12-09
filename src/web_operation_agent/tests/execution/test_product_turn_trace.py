@@ -131,7 +131,7 @@ class TurnTraceTests(unittest.TestCase):
         self.assertEqual((False, True, True, True),
                          (old.exists(), new.exists(), audit.exists(), other.exists()))
 
-    def test_arc08_route_stage_tool_and_stop_reason_fields_write_cleanly(self):
+    def test_route_stage_tool_and_stop_reason_fields_write_cleanly(self):
         trace = TurnTrace(self.root / "turns", self.handoffs)
         trace.note_first_route("table_read")
         trace.note_first_route("other_later")

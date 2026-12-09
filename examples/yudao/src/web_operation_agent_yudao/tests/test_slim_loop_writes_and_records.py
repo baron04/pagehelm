@@ -946,7 +946,7 @@ class HostConfigTests(unittest.TestCase):
                             state_dir=Path(tmp)))
 
 
-class Phase47Step1BaseTests(unittest.TestCase):
+class SlimLoopWriteAndRecordGuardTests(unittest.TestCase):
     def test_clean_user_answer_strips_internal_receipts_and_redacts_initial_passwords(self):
         from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
         from web_operation_agent_yudao.executor.slim_loop import _clean_user_answer

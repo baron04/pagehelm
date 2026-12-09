@@ -409,7 +409,7 @@ class ScopedModuleContextTests(unittest.TestCase):
         hits_wms = search_write_directory("新建仓库", docs=docs, page_route="/wms/receipt-order")
         self.assertEqual(hits_wms[0]["entity"], "wms/warehouse")
 
-    def test_p56c_002_crm_page_suppresses_product_convention_and_ranks_search_api(self):
+    def test_crm_page_suppresses_product_convention_and_ranks_search_api(self):
         from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
 
         convs = load_conventions(REFERENCE_CONVENTIONS)
@@ -508,7 +508,7 @@ class ScopedModuleContextTests(unittest.TestCase):
         first_api_line = next(line for line in txt.splitlines() if line.startswith("GET "))
         self.assertIn("/admin-api/crm/product/page", first_api_line)
 
-    def test_p56c_004_warehouse_sort_does_not_bypass_hub_homonym_check(self):
+    def test_warehouse_sort_does_not_bypass_hub_homonym_check(self):
         hub_obs = SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=())
         amb = check_hub_cross_module_write_ambiguity(
             entity="erp/warehouse",
@@ -594,7 +594,7 @@ class ScopedModuleContextTests(unittest.TestCase):
         self.assertIn("toggle_record_status", rules)
         self.assertNotIn("create_record", rules)
 
-    def test_p56_r3_suggest_non_destructive_subsumption_and_page_filtering(self):
+    def test_suggest_non_destructive_subsumption_and_page_filtering(self):
         from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge
 
         prod_docs = {
@@ -735,7 +735,7 @@ class ScopedModuleContextTests(unittest.TestCase):
         sup_terms = {t for s in res.suppressed for t in getattr(s.convention, "terms", ())}
         self.assertIn("产品", sup_terms)
 
-    def test_p56_r3_precheck_runs_before_missing_required_field_on_hub_warehouse(self):
+    def test_precheck_runs_before_missing_required_field_on_hub_warehouse(self):
         from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
 
         loop = object.__new__(YudaoTurnExecutor)
@@ -758,7 +758,7 @@ class ScopedModuleContextTests(unittest.TestCase):
         self.assertEqual(res.error_code, "cross_module_ambiguous")
         self.assertEqual(len(res.input_options), 2)
 
-    def test_p56_integrated_skills_only_load_skill_precheck_and_wrong_row_guard(self):
+    def test_integrated_skills_only_load_skill_precheck_and_wrong_row_guard(self):
         from web_operation_agent.execution.model_loop_contracts import LoopToolResult
         from web_operation_agent.execution.list_order import OrdinalResolution, DeliveredListItem
         from web_operation_agent_yudao.executor.domain_toolpacks import YUDAO_DOMAIN_PACKS, format_domain_contract

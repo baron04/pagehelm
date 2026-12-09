@@ -1,4 +1,4 @@
-"""Unit tests for Wave 2 Yudao ARC-09 (concurrent reads) and ARC-12 (check specs & telemetry)."""
+"""Unit tests for Yudao concurrent pure reads, check specs, and telemetry."""
 from __future__ import annotations
 
 import contextlib
@@ -436,7 +436,7 @@ def _run_turn(executor: YudaoTurnExecutor, prompt: str, ledger: Ledger, principa
     }
 
 
-class Arc09ConcurrentReadTests(unittest.TestCase):
+class ConcurrentReadTests(unittest.TestCase):
     def test_only_explicit_pure_read_tools_expose_concurrent_prepare_commit(self):
         client = _ConcurrentTestClient()
         executor, _, _, _ = _make_executor(client, replies=[])
@@ -641,7 +641,7 @@ def proc_commit_helper(executor: YudaoTurnExecutor, op, prepared):
     return proc.commit_read(prepared, {"kind": "客户", "name": "星河科技"}, context=context)
 
 
-class Arc12YudaoChecksTests(unittest.TestCase):
+class YudaoCheckSpecsTests(unittest.TestCase):
     def test_yudao_check_specs_are_complete_and_valid(self):
         required = {
             "read_only_question",

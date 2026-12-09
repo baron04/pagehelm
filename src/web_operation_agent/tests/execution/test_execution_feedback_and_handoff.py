@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for Wave 3 core execution, business, and UX contracts."""
+"""Unit tests for core execution observation feedback, progress projection, and form handoff contracts."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -62,7 +62,7 @@ class _ScriptedChat:
         return item
 
 
-class _Wave3Fixture(LoopFixture):
+class _FeedbackLoopFixture(LoopFixture):
     def __init__(self, tmpdir: Path, replies, handler):
         super().__init__(replies, handler)
         self._trace = TurnTrace(tmpdir / "turns", SessionHandoffPolicy(()))
@@ -87,7 +87,7 @@ class _Wave3Fixture(LoopFixture):
         self.noted.append(facts)
 
 
-class Wave3Acc05Tests(unittest.TestCase):
+class SettledActionFeedbackTests(unittest.TestCase):
     def test_settled_action_updates_obs_feeds_summary_and_suppresses_immediate_observe(self):
         with tempfile.TemporaryDirectory() as tmp:
             dispatched = []
@@ -112,7 +112,7 @@ class Wave3Acc05Tests(unittest.TestCase):
                 fx._tool_receipts.append(receipt)
                 return LoopToolResult("selected Open", kind="page")
 
-            fx = _Wave3Fixture(
+            fx = _FeedbackLoopFixture(
                 Path(tmp),
                 [
                     reply(call("select", index=1, value="Open")),
@@ -130,7 +130,7 @@ class Wave3Acc05Tests(unittest.TestCase):
             self.assertTrue(fx.ledger.of_kind("observe_suppressed"))
 
 
-class Wave3Acc13Tests(unittest.TestCase):
+class FieldOutcomePropagationTests(unittest.TestCase):
     def test_field_outcomes_propagate_without_masking(self):
         with tempfile.TemporaryDirectory() as tmp:
             def handler(fx, name, arguments):
@@ -154,7 +154,7 @@ class Wave3Acc13Tests(unittest.TestCase):
                 fx._tool_receipts.append(receipt)
                 return LoopToolResult("option unavailable", kind="page", state="refused", error_code="option_unavailable")
 
-            fx = _Wave3Fixture(
+            fx = _FeedbackLoopFixture(
                 Path(tmp),
                 [
                     reply(call("fill", index=2, value="abc")),
@@ -173,7 +173,7 @@ class Wave3Acc13Tests(unittest.TestCase):
             self.assertEqual(fx.turn["form_field_outcomes"]["previous_fields"], {"Remark": "old"})
 
 
-class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
+class ProgressTableAndHandoffProjectionTests(unittest.TestCase):
     def _channel(self):
         published = []
         return NS(
@@ -183,7 +183,7 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
             publish=lambda kind, payload, turn_id="": published.append((kind, payload, turn_id)),
         )
 
-    def test_arc04_publishes_settle_awaiting_approval_and_read_page(self):
+    def test_publishes_settle_awaiting_approval_and_read_page(self):
         channel = self._channel()
         h = TurnHarness.detached()
         h.channel = channel
@@ -200,7 +200,7 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
             ],
         )
 
-    def test_arc06_finish_table_projection_and_full_turntrace_delivery(self):
+    def test_finish_table_projection_and_full_turntrace_delivery(self):
         rows = [[f"r{i}", f"Customer-{i}-{'x' * 180}"] for i in range(60)]
         table = {"title": "客户明细", "columns": ["ID", "Name"], "rows": rows, "total_rows": 60}
         with tempfile.TemporaryDirectory() as tmp:
@@ -209,7 +209,7 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
             h.channel = channel
             h.config = NS(max_user_answer_chars=8000)
 
-            fx = _Wave3Fixture(
+            fx = _FeedbackLoopFixture(
                 Path(tmp),
                 [
                     reply(call("sql_query")),
@@ -241,10 +241,10 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
             projected = project_event(TaskEvent(1, "e00000001", "s-1", 1, "progress", "t-1", term), at=1)
             self.assertEqual(len(projected["table"]["rows"]), 60)
 
-    def test_arc07_verified_mutation_synthesizes_summary_on_provider_error_and_never_on_indeterminate(self):
+    def test_verified_mutation_synthesizes_summary_on_provider_error_and_never_on_indeterminate(self):
         # 1. Verified mutation + final summary ProviderError -> deterministic agent_finished summary
         with tempfile.TemporaryDirectory() as tmp:
-            fx = _Wave3Fixture(
+            fx = _FeedbackLoopFixture(
                 Path(tmp),
                 [ProviderError("timeout", code="provider_deadline")],
                 lambda *_: None,
@@ -268,7 +268,7 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
 
         # 2. Indeterminate or unverified write -> strictly NEVER synthesized as agent_finished
         with tempfile.TemporaryDirectory() as tmp:
-            fx = _Wave3Fixture(
+            fx = _FeedbackLoopFixture(
                 Path(tmp),
                 [TimeoutError("timed out")],
                 lambda *_: None,
@@ -290,7 +290,7 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
         ):
             with self.subTest(bad_turn_fields=bad_turn_fields):
                 with tempfile.TemporaryDirectory() as tmp:
-                    fx = _Wave3Fixture(
+                    fx = _FeedbackLoopFixture(
                         Path(tmp),
                         [ProviderError("timeout", code="provider_deadline")],
                         lambda *_: None,
@@ -303,7 +303,7 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
                     self.assertEqual(fx.state.terminal_reason, "agent_refused")
                     self.assertIn("模型请求失败", answer)
 
-    def test_ux02_need_input_options_and_ux03_ux05_offer_prefill_and_handoff_payload(self):
+    def test_need_input_options_and_offer_prefill_and_handoff_payload(self):
         # UX-02: need_input options -> published on needs_input progress payload & projected by panel_view
         with tempfile.TemporaryDirectory() as tmp:
             channel = self._channel()
@@ -314,7 +314,7 @@ class Wave3Arc04Arc06Arc07UxTests(unittest.TestCase):
                 {"id": "c1", "label": "Acme Corp", "prompt": "选择 Acme Corp"},
                 {"id": "c2", "label": "Beta Ltd", "prompt": "选择 Beta Ltd"},
             ]
-            fx = _Wave3Fixture(
+            fx = _FeedbackLoopFixture(
                 Path(tmp),
                 [reply(call("finish", status="need_input", answer="请选择目标客户：", options=opts))],
                 lambda *_: None,

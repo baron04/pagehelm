@@ -14,7 +14,7 @@ function mockBox(root: Element) {
   }
 }
 
-describe('P56-T14 Wave 1 frontend controls (D4 / D5 / D6)', () => {
+describe('Yudao picker dialog and Element Plus form controls', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
   })

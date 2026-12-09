@@ -362,8 +362,8 @@ class ControlPlanRedaction(unittest.TestCase):
         self.assertEqual(plan.redacted()["ticket_count"], 1)
 
 
-class Wave3ActionReceiptContracts(unittest.TestCase):
-    def test_wave3_optional_receipt_fields(self):
+class OptionalActionReceiptContracts(unittest.TestCase):
+    def test_optional_receipt_fields(self):
         base = S.ActionReceipt(
             schema_version=1, command_id="c-base", action="click",
             args_echo={"ref": "e1"}, ok=True,

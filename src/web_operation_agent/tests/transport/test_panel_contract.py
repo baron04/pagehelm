@@ -365,8 +365,8 @@ class ASessionEndIsSaidNotCoded(unittest.TestCase):
                 self.assertIsNone(re.search(r"[A-Za-z_]{3,}", entry["text"]))
 
 
-class Wave3PanelContractProjectionTests(unittest.TestCase):
-    def test_wave3_step_stages_and_transient_markers(self):
+class PanelStepAndHandoffProjectionTests(unittest.TestCase):
+    def test_step_stages_and_transient_markers(self):
         self.assertEqual(describe_step({"stage": "read_page"}), "正在翻页查看")
         self.assertEqual(describe_step({"stage": "read_page", "page": 3}), "正在翻页查看（第 3 页）")
         self.assertEqual(describe_step({"stage": "settle"}), "正在等待页面稳定")
@@ -378,7 +378,7 @@ class Wave3PanelContractProjectionTests(unittest.TestCase):
             assert entry is not None
             self.assertEqual(bool(entry.get("transient")), expect_transient)
 
-    def test_wave3_table_input_options_and_handoff_projections(self):
+    def test_table_input_options_and_handoff_projections(self):
         finished_payload = {
             "state": "finished",
             "message": "共 2 条记录",

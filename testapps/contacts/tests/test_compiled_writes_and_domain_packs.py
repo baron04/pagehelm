@@ -1,4 +1,4 @@
-"""Phase 51 neutral contract proofs on Minimal Contacts and core compiled writes."""
+"""Neutral contract tests on Minimal Contacts for compiled writes and domain toolpacks."""
 from __future__ import annotations
 
 import json
@@ -95,7 +95,7 @@ class _DummyPort:
         return str(raw_val), str(raw_val), None
 
 
-class Phase51ContractTests(unittest.TestCase):
+class CompiledWritesAndDomainPacksContractTests(unittest.TestCase):
     def setUp(self):
         self.app = MinimalContactsApplication().start()
         self.addCleanup(self.app.close)

@@ -1,4 +1,4 @@
-"""Tests for ARC-03 (TurnHarness & ModelTurnState), ARC-08 (trace/audit/debug_trace), and ARC-09 (concurrent pure-read hook)."""
+"""Tests for TurnHarness & ModelTurnState, trace/audit/debug_trace, and concurrent pure-read hooks."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -150,7 +150,7 @@ def _bound_adapter():
     return bind_application(adapter)
 
 
-class Arc03CompositionAndStateTests(unittest.TestCase):
+class TurnHarnessCompositionAndStateTests(unittest.TestCase):
 
     def test_model_turn_state_supports_typed_fields_and_mapping_compat(self):
         state = ModelTurnState(read_only=True)
@@ -182,7 +182,7 @@ class Arc03CompositionAndStateTests(unittest.TestCase):
         self.assertEqual(copied["not_executed"], [("click", "Save", "unreviewed")])
 
 
-class Arc08TelemetryAndDebugTraceTests(unittest.TestCase):
+class TelemetryAndDebugTraceTests(unittest.TestCase):
     def _run_turn(self, *, local_dev_mode: bool, turn_traces: bool):
         url = "https://ledger.example/invoices"
 
@@ -284,7 +284,7 @@ class Arc08TelemetryAndDebugTraceTests(unittest.TestCase):
         self.assertEqual(projected["debug_trace"]["tokens"]["total"], 130)
 
 
-class Arc09ConcurrentPureReadHookTests(unittest.TestCase):
+class ConcurrentPureReadHookTests(unittest.TestCase):
     def test_concurrent_pure_reads_refresh_once_run_in_parallel_and_commit_in_order(self):
         url = "https://ledger.example/invoices"
         barrier = threading.Barrier(2, timeout=3.0)

@@ -107,7 +107,7 @@ def _ctx():
     )
 
 
-class Phase47Step2Tests(unittest.TestCase):
+class DomainPlaybooksAndTypedWritesTests(unittest.TestCase):
     def test_domain_packs_and_operation_specs_reference_only_real_tools(self):
         self.assertGreaterEqual(len(YUDAO_DOMAIN_PACKS), 8)
         client = FakeClient()

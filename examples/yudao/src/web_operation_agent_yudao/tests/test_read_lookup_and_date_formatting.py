@@ -210,7 +210,7 @@ class MiniClient:
         raise AssertionError(f"unexpected GET {path} {params}")
 
 
-class Phase47SuppTests(unittest.TestCase):
+class ReadLookupAndDateFormattingTests(unittest.TestCase):
     def test_rules_index_skips_line_table_discovery_gets(self):
         client = MiniClient()
         goal = YudaoGoalData(client, _mini_docs)

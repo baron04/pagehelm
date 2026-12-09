@@ -107,7 +107,7 @@ class _MockWriteClient:
         return nullcontext()
 
 
-class Phase51G0Tests(unittest.TestCase):
+class WriteLoopAndTableVerificationTests(unittest.TestCase):
     def setUp(self) -> None:
         p1 = patch("web_operation_agent_yudao.writes.convention_catalog._prune_clean_flat_catalog", side_effect=lambda cat: cat)
         p2 = patch("web_operation_agent_yudao.writes.convention_writes._prune_clean_flat_catalog", side_effect=lambda cat: cat)

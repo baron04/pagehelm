@@ -235,7 +235,7 @@ class HostConcurrencyTests(_BaseHostTest):
 
 
 class HostDrainTests(_BaseHostTest):
-    def test_arc02_drain_refuses_new_work_and_waits_or_marks_indeterminate(self):
+    def test_drain_refuses_new_work_and_waits_or_marks_indeterminate(self):
         with patch("web_operation_agent_yudao.host.native_server.ChatModel") as mock_chat:
             mock_chat.return_value.model = "qwen3.8-flash"
             host = self._make_host(native_writes=True, shutdown_drain_timeout_s=1.0)

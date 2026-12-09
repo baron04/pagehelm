@@ -51,7 +51,7 @@ class _FakeGoalData:
         self.invalidated.append(entities)
 
 
-class P56T14Wave1Tests(unittest.TestCase):
+class CleanFlatAndLosslessWriteTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # D1: Partition-enum searchable tables + unsearchable disclosure
     # ------------------------------------------------------------------
@@ -984,7 +984,7 @@ class P56T14Wave1Tests(unittest.TestCase):
         prod2, uid2 = _resolve_product_and_unit(c, "正则尼龙电缆拖链 4×12 mm（ID=998648）")
         self.assertEqual((prod2["id"], uid2), (998648, 5))
 
-    def test_wave2b_find_record_hub_options_no_valueerror_and_same_name_create_guard(self):
+    def test_find_record_hub_options_no_valueerror_and_same_name_create_guard(self):
         from collections import OrderedDict
         from contextlib import nullcontext
         from web_operation_agent.business.write_service import OperationOutcome
@@ -1127,7 +1127,7 @@ class P56T14Wave1Tests(unittest.TestCase):
         ex.turn_context = SimpleNamespace(current_request="再建一条同名联系人")
         self.assertIsNone(ex._check_duplicate_verified_create(s2, "crm_contact_create", {"name": "周明轩", "customer": "远辰益诚", "mobile": "13720261004"}, turn={}))
 
-    def test_wave2c_fix_c_noun_label_and_uncertain_update(self):
+    def test_noun_label_and_uncertain_update(self):
         from collections import OrderedDict
         from web_operation_agent_yudao.executor.page_module_context import (
             check_hub_cross_module_write_ambiguity,
@@ -1224,7 +1224,7 @@ class P56T14Wave1Tests(unittest.TestCase):
             )
         )
 
-    def test_wave2c_fix_d_ungrounded_kind_and_multi_read_guard(self):
+    def test_ungrounded_kind_and_multi_read_guard(self):
         from collections import OrderedDict
         from contextlib import nullcontext
         from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
@@ -1369,7 +1369,7 @@ class P56T14Wave1Tests(unittest.TestCase):
             )
         )
 
-    def test_wave2d_fix1_noop_update_form_handoff_refused(self):
+    def test_noop_update_form_handoff_refused(self):
         from contextlib import nullcontext
         from web_operation_agent.execution.model_loop_contracts import LoopToolResult
         from web_operation_agent.schemas.common import SCHEMA_VERSIONS
@@ -1797,7 +1797,7 @@ class P56T14Wave1Tests(unittest.TestCase):
         self.assertEqual(r9.error_code, "noop_form_already_matches")
         self.assertEqual(disp9, [])
 
-    def test_wave2d_fix2_non_convention_hub_homonym_banner_and_option_ranking(self):
+    def test_non_convention_hub_homonym_banner_and_option_ranking(self):
         from web_operation_agent_yudao.executor.page_module_context import prioritize_find_record_hits
 
         hub_obs = SimpleNamespace(page_route="/index", url="http://localhost:40001/index", elements=())
@@ -1845,7 +1845,7 @@ class P56T14Wave1Tests(unittest.TestCase):
         self.assertIn("组织默认约定", banner2)
         self.assertEqual(len(opts2), 4)
 
-    def test_wave2e_fix1_post_sql_omitted_requested_column_warning(self):
+    def test_post_sql_omitted_requested_column_warning(self):
         from web_operation_agent_yudao.executor.slim_loop import YudaoLoopProcedures
 
         class _Proc(YudaoLoopProcedures):
@@ -1924,7 +1924,7 @@ class P56T14Wave1Tests(unittest.TestCase):
             "",
         )
 
-    def test_wave2e_fix2_session_multi_read_guard_and_uncertain_refusal(self):
+    def test_session_multi_read_guard_and_uncertain_refusal(self):
         from collections import OrderedDict
         from web_operation_agent.execution.model_loop_contracts import LoopToolResult
         from web_operation_agent_yudao.executor.slim_loop import YudaoTurnExecutor
