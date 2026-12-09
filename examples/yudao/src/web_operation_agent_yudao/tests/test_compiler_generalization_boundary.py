@@ -206,7 +206,7 @@ public class PmsProjectController {
         tables = TurnTables(BASELINE_SESSION_HANDOFFS)
         self.addCleanup(tables.close)
         ctx_tuple = (tables, "2026-10-25", "Asia/Shanghai")
-        sys_txt = system_text(user="u", date="2026-10-25", tz="Asia/Shanghai", runtime_source=False)
+        sys_txt = system_text(user="u", date="2026-10-25", tz="Asia/Shanghai")
         self.assertIn("第4季度(Q4)", sys_txt)
         note = _precomputed_dates("昨天新建订单并统计本季度与上季度", ctx_tuple)
         self.assertIn("第4季度 / Q4", note)

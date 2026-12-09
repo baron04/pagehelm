@@ -73,7 +73,7 @@ from web_operation_agent_yudao.host.application import YudaoApplication
 from web_operation_agent_yudao.reads.client import YudaoAccount
 from web_operation_agent_yudao.host.native_server import YudaoHost
 from web_operation_agent_yudao.conventions import REFERENCE_CONVENTIONS
-from web_operation_agent_yudao.rules.repository import repository_source
+from web_operation_agent_yudao.rules.repository import repository_tree
 from web_operation_agent_yudao.writes.convention_catalog import build_yudao_operation_specs
 from importlib.resources import files
 app = YudaoApplication("http://127.0.0.1:48080", YudaoAccount("synthetic", "synthetic"), {})
@@ -84,7 +84,7 @@ assert app.business_tools.mutation_tool_names == frozenset()
 assert len(build_yudao_operation_specs().specs) > 50
 assert REFERENCE_CONVENTIONS.is_file() and YudaoHost
 assert files("web_operation_agent_yudao").joinpath("policies/repository.json").is_file()
-assert not repository_source(None, "").runtime_source
+assert callable(repository_tree)
 print("the Yudao wheel composes generic reads with its conventions and source policy outside the checkout")
 PYUD
   ) || return 1

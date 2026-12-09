@@ -509,12 +509,9 @@ def skills_text(catalog, *, knowledge: bool = True) -> str:
 
 
 def system_text(*, user: str, date: str, tz: str, conventions=(), catalog=(), knowledge: bool = True,
-                runtime_source: bool = True, compiled_rules: bool = False) -> str:
+                compiled_rules: bool = False) -> str:
     """What the model is told once a conversation. The part about writes is there only when
-    this actor is offered an operation; without it the text is the read-only turn's.
-    Without runtime source reading the fixed reply about implementation questions is
-    told here, because the common loop appends the source instructions only when the
-    deployment offers the tools (D3)."""
+    this actor is offered an operation; without it the text is the read-only turn's."""
     calendar = ""
     try:
         day = datetime.fromisoformat(date).date()
@@ -528,8 +525,7 @@ def system_text(*, user: str, date: str, tz: str, conventions=(), catalog=(), kn
     if catalog:
         text = text.replace("你能做三类事", "你能做四类事", 1).replace(
             "\n\n通用规则：", WRITE_RULES + skills_text(catalog, knowledge=knowledge) + "\n\n通用规则：", 1)
-    if not runtime_source:
-        text += SYSTEM_COMPILED_RULES_ONLY if compiled_rules else SYSTEM_NO_SOURCE
+    text += SYSTEM_COMPILED_RULES_ONLY if compiled_rules else SYSTEM_NO_SOURCE
     return text + conventions_text(conventions)
 
 

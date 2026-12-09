@@ -54,7 +54,6 @@ from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.live import (LiveConversationRunner, LiveProductCapacityError,
                                                   LiveProductServer)
 from web_operation_agent.composition.production import ProductionAssembly, ProductionControlsConfig
-from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.modeling.client import ChatModel
 from web_operation_agent.state.identity import PrincipalError
 from web_operation_agent.state.store import SQLiteSessionStore
@@ -62,7 +61,7 @@ from web_operation_agent.state.store import SQLiteSessionStore
 from .application import YudaoApplication, YudaoIdentityPort
 from ..reads.client import YudaoClient, YudaoReadRefused
 from ..conventions import REFERENCE_CONVENTIONS
-from ..rules.repository import repository_source
+from ..rules.repository import repository_tree
 from .turn import yudao_turn_config
 from ..rules.ui_source import UiSource
 
@@ -119,7 +118,6 @@ class YudaoHostConfig:
     ui_source: Path | None = None
     source_root: Path | None = None
     source_release: str = ""
-    source_commits: tuple[tuple[str, str], ...] = ()
     #: One per signed-in person; a session is about a megabyte. What bounds use is model
     #: spend, which the daily allowance bounds per person.
     max_sessions: int = 300
@@ -184,10 +182,6 @@ class YudaoHostConfig:
     #: Optional process-wide daily and monthly reference spend caps (CNY). None disables.
     daily_total_cap_cny: float | None = None
     monthly_total_cap_cny: float | None = None
-    #: User-facing source lookup and reading over the configured release. Off for the
-    #: deployment (D3): implementation questions get the prompt's fixed reply, and the
-    #: build-time scanners use the release tree through their own CLIs, not this switch.
-    runtime_source: bool = False
 
     def __post_init__(self):
         from ..executor.model_page_policy import DEPLOYMENT_OPTIONAL_HANDLERS
@@ -219,8 +213,6 @@ class YudaoHostConfig:
             raise ValueError("slim_skill_knowledge is on or off")
         if not isinstance(self.warm_index, bool):
             raise ValueError("warm_index is on or off")
-        if not isinstance(self.runtime_source, bool):
-            raise ValueError("runtime_source is on or off")
         if type(self.local_dev_mode) is not bool:
             raise ValueError("local_dev_mode must be explicit")
         if (isinstance(self.turn_trace_days, bool) or not isinstance(self.turn_trace_days, int)
@@ -337,9 +329,8 @@ class YudaoHost:
         self._api_documents = None
         self._documents_lock = threading.Lock()
         self.ui = UiSource.read(config.ui_source) if config.ui_source else None
-        self.source = repository_source(config.source_root, config.source_release,
-                                        commits=config.source_commits,
-                                        runtime=config.runtime_source)
+        if config.source_root is not None:
+            repository_tree(config.source_root, config.source_release)
         self.rule_source = None
         if config.source_root and config.source_release and (Path(config.source_root) / "server").is_dir():
             from ..rules.source import YudaoSource
@@ -802,7 +793,7 @@ class YudaoHost:
                         raise DataRefused("当前页面读取身份或租约已失效。", read_failed=True) from exc
                 app.goal_port.page_reader = page_reader
             turn_config = yudao_turn_config(run_dir, timeout_s=self.config.turn_timeout_s,
-                                           source=self.source, click_policy=app.native_tab_policy,
+                                           click_policy=app.native_tab_policy,
                                            form_prefill=self.live_forms,
                                            page_filtering=False,
                                            native_writes=self.config.native_writes or self.config.native_write_preparation)
@@ -1169,11 +1160,6 @@ def main(argv=None) -> int:
     ap.add_argument("--ui-source", type=Path)
     ap.add_argument("--source-root", type=Path)
     ap.add_argument("--source-release", default="")
-    ap.add_argument("--source-commit", action="append", default=[], metavar="REPOSITORY=FULL_COMMIT",
-                    help="repeat for ui/server repositories, or use root for a single Git repository")
-    ap.add_argument("--runtime-source", action="store_true",
-                    help="offer user-facing source lookup and reading over --source-root; off by "
-                         "default (D3), and build-time scanners never read this flag")
     ap.add_argument("--gateway-port", type=int, default=48091)
     ap.add_argument("--bootstrap-port", type=int, default=48092)
     ap.add_argument("--native-read-policy", type=Path)
@@ -1218,9 +1204,6 @@ def main(argv=None) -> int:
     ap.add_argument("--turn-trace-days", type=int, default=YudaoHostConfig.turn_trace_days,
                     help="days to keep each turn's record of what the model was given and answered; 0 keeps none")
     a = ap.parse_args(argv)
-    commits = tuple(tuple(value.split("=", 1)) for value in a.source_commit)
-    if any(len(item) != 2 for item in commits):
-        ap.error("--source-commit requires REPOSITORY=FULL_COMMIT")
     env = {k: os.environ[k] for k in _MODEL_ENV_KEYS if os.environ.get(k)}
     raw_toml: dict[str, object] = {}
     toml_overrides: dict[str, object] = {}
@@ -1301,7 +1284,7 @@ def main(argv=None) -> int:
             api_base=a.api_base, public_origin=a.public_origin,
             public_agent_url=a.public_agent_url or a.public_origin.rstrip("/") + "/woa-agent",
             state_dir=a.state_dir, ui_source=a.ui_source, source_root=a.source_root,
-            source_release=a.source_release, source_commits=commits, gateway_port=a.gateway_port,
+            source_release=a.source_release, gateway_port=a.gateway_port,
             bootstrap_port=a.bootstrap_port, model=a.model, model_env=env,
             native_read_policy=a.native_read_policy, native_page_policy=a.native_page_policy,
             native_page_admission=a.native_page_admission,
@@ -1334,8 +1317,7 @@ def main(argv=None) -> int:
             ),
             shutdown_drain_timeout_s=a.shutdown_drain_timeout_s,
             turn_timeout_s=int(toml_overrides.get("turn_timeout_s", YudaoHostConfig.turn_timeout_s)),
-            turn_trace_days=a.turn_trace_days,
-            runtime_source=a.runtime_source)
+            turn_trace_days=a.turn_trace_days)
         from .deployment_validation import validate_native_deployment
         validate_native_deployment(config)
     except ValueError as exc:

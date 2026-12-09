@@ -47,15 +47,6 @@ Internal actions (`handoff_form`, `reveal`, `form_model`, `form_submit`) are dis
 | `propose_operation` | `operation`, `inputs` | Proposes a dedicated typed write through `WritePipeline` approval, single-flight dispatch, and same-actor readback (resident compiled writes such as `update_record` / `create_record` / `toggle_record_status` remain direct tools) |
 | `request_submit` | `index` | Invokes `WritePipeline.run_submit_pipeline`: reads the form/row action, checks provenance, displays approval card, clicks once after approval, and reads back (page forms downgrade to prefill handover by default when `allow_form_submit=False`) |
 
-### Optional `SourceTree` Retrieval Tools
-
-Enabled only when the host injects an allowlisted `SourceTree` (`runtime_source=True`):
-
-- `lookup_source(query)`: Lexical search over allowlisted files (returns bounded `source#N` excerpts).
-- `lookup_source_history(kind, ...)`: Reads bounded local Git metadata (`owners`, `blame`, `commits`, `changes`), returning `history#N`.
-- `read_source(path, start_line, end_line)`: Line-range read of an allowlisted source file.
-- `open_source_route(url)` / `open_source_candidate(candidate_id, bindings)`: Opens only read-only view routes confirmed in allowlisted source.
-
 ## 2. `GoalPort` Capability Declarations
 
 `src/web_operation_agent/goal/ports.py` separates mandatory baseline capabilities from optional capabilities declared via `capabilities()`. When an optional capability is omitted, the core explains the limit to the user; adapters must never fake support.

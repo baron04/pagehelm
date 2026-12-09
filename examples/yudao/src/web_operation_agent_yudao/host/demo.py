@@ -25,7 +25,6 @@ from urllib.parse import urlsplit
 
 from web_operation_agent.business.control import ReadOnlyControl
 from web_operation_agent.composition.binding import bind_application
-from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.composition.live import LiveConversationRunner, LiveProductSession
 from web_operation_agent.execution.product import AgentTurnExecution
 from web_operation_agent.modeling.client import ChatModel, SpendMeter, load_env
@@ -36,7 +35,6 @@ from .application import YudaoApplication
 from ..conventions import REFERENCE_CONVENTIONS
 from ..reads.client import YudaoAccount
 from ..rules.ui_source import UiSource
-from ..rules.repository import repository_source
 from .turn import yudao_turn_config
 
 _MODEL_ENV_KEYS = ("AGENT_OPENAI_BASE_URL", "AGENT_OPENAI_API_KEY", "AGENT_OPENAI_MODEL",
@@ -231,8 +229,6 @@ class YudaoSession:
     headed: bool = False
     #: Fixes the date relative periods count from (an evaluation's reference day).
     today: date | None = None
-    #: The deployment's repository lookup (`SourceCapability`), when offered.
-    source: SourceCapability | None = None
     #: The organisation's conventions file; None runs without them.
     conventions: Path | None = REFERENCE_CONVENTIONS
     batch_id: str = ""
@@ -255,7 +251,6 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
     """Run the tasks; return each turn's record, the final page's address, the addresses
     the runtime reported along the way, and what the model calls cost."""
     api_base = (session.api_base or session.origin).rstrip("/")
-    source = _session_source(session)
     from web_operation_agent.business.mutation import SQLiteMutationJournal
     session.run_dir.mkdir(parents=True, exist_ok=True)
     app = YudaoApplication(session.origin, session.account, session.api_docs,
@@ -291,7 +286,7 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
             chat=chat, application=bound, control=ReadOnlyControl(),
             run_id_factory=lambda _m: "yudao-" + uuid.uuid4().hex[:16])
         config = replace(yudao_turn_config(run_dir, timeout_s=int(session.turn_timeout_s),
-            source=source, native_writes=session.native_writes), step_budget=session.step_budget)
+            native_writes=session.native_writes), step_budget=session.step_budget)
         knowledge = ActorKnowledge(
             app.client,
             lambda: session.api_docs,
@@ -418,13 +413,6 @@ def run_session(session: YudaoSession, *, chat=None, meter=None, on_write_card=N
     return summary
 
 
-def _session_source(session: YudaoSession) -> SourceCapability:
-    """Repository lookup is the only source a session takes; compiled rules are not offered."""
-    if session.source is not None and not isinstance(session.source, SourceCapability):
-        raise TypeError("session sources must be SourceCapability")
-    return session.source or SourceCapability.none()
-
-
 class SessionStageTimeout(RuntimeError):
     """A browser wait that ran out, named by what it waited for."""
 
@@ -513,7 +501,6 @@ def main(argv=None) -> int:
         api_docs=read_api_docs(api_base), tasks=tuple(args.task),
         run_dir=args.run_dir or Path.cwd() / ".artifacts" / f"yudao-demo-{uuid.uuid4().hex[:8]}",
         api_base=api_base, ui=ui_source(args.ui_source, args.source_root),
-        source=repository_source(args.source_root, args.source_release),
         conventions=None if args.no_conventions else REFERENCE_CONVENTIONS,
         model_env=model_env(args.model_env), model=args.model, start_path=args.start_path,
         turn_timeout_s=args.turn_timeout_s, headed=args.headed))

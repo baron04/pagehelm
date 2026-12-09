@@ -18,9 +18,8 @@ from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
 from web_operation_agent.execution.product import AgentTurnConfig
 from web_operation_agent.execution.events import TurnEvents
 from web_operation_agent.tests import browser_only
-from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent_yudao.reads.client import YudaoAccount
-from web_operation_agent_yudao.host.demo import YudaoSession, _next_outcome, _session_source
+from web_operation_agent_yudao.host.demo import YudaoSession, _next_outcome
 
 
 def _reply(name, args):
@@ -58,15 +57,6 @@ class DemoSourceTests(unittest.TestCase):
         facts = events.snapshot("normal-turn")
         self.assertFalse(facts["delivery_complete"])
         self.assertNotIn("final_result_visible_observed", [e["kind"] for e in facts["events"]])
-
-    def test_compiled_rules_are_not_a_session_source(self):
-        session = YudaoSession("http://synthetic.invalid", YudaoAccount("synthetic", "unused"),
-                               {}, (), Path("/tmp/unused"))
-        for supplied in (None, SourceCapability.none()):
-            self.assertEqual(_session_source(replace(session, source=supplied)), SourceCapability.none())
-        compiled = SimpleNamespace(rules=lambda entities: ({}, {}), release="synthetic")
-        with self.assertRaises(TypeError):
-            _session_source(replace(session, source=compiled))
 
 
 @browser_only

@@ -8,7 +8,6 @@ _EXPORTS = {
     "ListView": ".ui_source",
     "UiSource": ".ui_source",
     "YudaoSource": ".source",
-    "repository_source": ".repository",
     "repository_tree": ".repository",
 }
 

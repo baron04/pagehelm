@@ -85,7 +85,6 @@ class ModelTurnState(MutableMapping[str, Any]):
     final: str = ""
     skills: set[str] = field(default_factory=set)
     observation_cache: dict[str, Any] | None = None
-    sources: Any = None
     prepared: bool = False
     prepared_knowledge: str | None = None
     runtime_used: bool = False
@@ -136,7 +135,7 @@ class ModelTurnState(MutableMapping[str, Any]):
 
     _TYPED_FIELDS = frozenset({
         "reads", "marked", "trace", "touched", "done", "stalled", "writes", "written",
-        "corrections", "final", "skills", "observation_cache", "sources", "prepared",
+        "corrections", "final", "skills", "observation_cache", "prepared",
         "prepared_knowledge", "runtime_used", "issued_targets", "read_sequence", "read_only",
         "tool_texts", "model_calls", "tool_calls", "forced_summary_at", "forced_summary_kind",
         "pending_delivery", "pending_numeric_finish",
@@ -373,7 +372,6 @@ class TurnHarness:
         conversation_state: ConversationState | None = None,
         disabled_page_actions: frozenset[str] = frozenset(),
         turn_events=None,
-        permits_offline_start: bool = False,
     ):
         if config.allow_business_mutations:
             from ..business.mutation import MutationJournalDurability
@@ -399,7 +397,6 @@ class TurnHarness:
         self.conversation_state = conversation_state or ConversationState()
         self.disabled_page_actions = frozenset(disabled_page_actions)
         self.turn_events = turn_events
-        self.permits_offline_start = bool(permits_offline_start)
         # Per-turn action fence and receipt state
         self.tool_receipts: list[ActionReceipt] = []
         self.verified_action_commands: dict[str, str] = {}
@@ -424,7 +421,6 @@ class TurnHarness:
         obj.conversation_state = ConversationState()
         obj.disabled_page_actions = frozenset()
         obj.turn_events = None
-        obj.permits_offline_start = False
         obj.tool_receipts = []
         obj.verified_action_commands = {}
         obj.admission = None
@@ -584,13 +580,13 @@ class TurnHarness:
                     retryable=False,
                 )
         entry = self.channel.latest_observation_envelope
-        if entry is None and not self.permits_offline_start:
+        if entry is None:
             raise AgentTurnError(
                 AgentTurnErrorCode.OBSERVATION_UNAVAILABLE,
                 "the browser has not supplied a page observation",
                 retryable=True,
             )
-        if entry is not None and turn_message.page_url != entry.observation.url:
+        if turn_message.page_url != entry.observation.url:
             raise AgentTurnError(
                 AgentTurnErrorCode.STALE_MESSAGE,
                 "the task was submitted from a page other than the latest observation",

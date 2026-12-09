@@ -328,7 +328,6 @@ def _make_executor(
             max_user_answer_chars=4000,
             wall_budget_s=120.0,
             ledger_path=str(Path(ledger_dir) / "ledger.jsonl") if ledger_dir else "",
-            source=NS(runtime_source=False),
         ),
         chat=_TestChat(*replies),
         application=bound_app,

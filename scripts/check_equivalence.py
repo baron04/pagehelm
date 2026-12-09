@@ -52,7 +52,6 @@ from web_operation_agent.business.errors import (
 )
 from web_operation_agent.business.mutation import MemoryMutationJournal
 from web_operation_agent.composition.binding import bind_application
-from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.execution.model_loop import ModelDrivenTurnExecutor
 from web_operation_agent.execution.product import AgentTurnConfig
 from web_operation_agent.execution import harness
@@ -1263,7 +1262,6 @@ def _run_yudao_scenario(
         turn_config = yudao_turn_config(
             tmp_path,
             timeout_s=120,
-            source=SourceCapability.none(),
             click_policy=None,
             form_prefill=enable_prefill,
             native_writes=native_writes,

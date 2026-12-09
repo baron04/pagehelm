@@ -47,7 +47,6 @@ from .loop_guard import (
     merge_receipt_form_outcomes,
 )
 from .model_loop_contracts import AnswerTarget, DeliveryFeedback, LoopToolResult, PageActionOutcome
-from .model_sources import SOURCE_NAMES
 from dataclasses import dataclass
 from .product import page_observation_failure
 
@@ -410,15 +409,6 @@ class ModelLoopDispatchMixin:
                 # This validator reports installed schema paths and bounds, never supplied
                 # values or unexpected keys. Give the Agent the exact structural correction.
                 return LoopToolResult("工具参数有误：" + str(exc), state="refused", error_code="invalid_arguments")
-        if name in SOURCE_NAMES and turn.get("sources") is not None:
-            context = s.approvals.context(s.step, name)
-            context.require_live(application_id=self.application.descriptor.application_id)
-            s.budget.check()
-            with s.receipt.stage("source"):
-                result = turn["sources"].execute(name, args)
-            s.budget.check()
-            context.require_live(application_id=self.application.descriptor.application_id)
-            return result
         offline = s.obs is None
         unavailable = self._bind_page(s, turn)
         if unavailable is not None:
@@ -458,16 +448,13 @@ class ModelLoopDispatchMixin:
         """Application-neutral route category for ARC-08 telemetry."""
         if name == "finish":
             return "finish"
-        if name in SOURCE_NAMES:
-            return "source"
         if result is not None and result.kind:
             return result.kind
         return self._procedure_kind(name) or "tool"
 
     def _supports_concurrent_read(self, name: str, turn) -> bool:
         """Return True when `name` can prepare pure reads across worker threads."""
-        if (name in SOURCE_NAMES
-                or name in {"finish", "request_submit", "propose_operation"}):
+        if name in {"finish", "request_submit", "propose_operation"}:
             return False
         writes = turn.get("writes")
         if writes is not None and any(d.name == name for d in writes.available_definitions()):

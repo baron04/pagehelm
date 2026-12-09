@@ -21,7 +21,6 @@ from testapps.contacts.adapter import (
 from testapps.contacts.demo import (DemoConfig, READ_WALKTHROUGH, ScriptedDemoChat,
                                     WRITE_WALKTHROUGH, _allow_operation_in_page, run_demo)
 from web_operation_agent.composition.binding import bind_application
-from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.business.runtime import (BusinessMutationIndeterminate,
                                           BusinessToolError)
 from web_operation_agent.business.control import ReadOnlyControl
@@ -87,7 +86,6 @@ def _chromium_launches() -> bool:
 class MinimalDemoUnitTests(unittest.TestCase):
     def test_evaluation_entry_and_probe_are_bounded(self):
         self.assertEqual(DemoConfig().start_path, "/contacts")
-        self.assertIsInstance(DemoConfig().source, SourceCapability)
         with self.assertRaisesRegex(ValueError, "start_path"):
             DemoConfig(start_path="/contacts/unknown")
         with self.assertRaisesRegex(TypeError, "final_page_probe"):

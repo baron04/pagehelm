@@ -82,12 +82,6 @@ from ..modeling.provider import ProviderError
 from ..schemas import PageObservation
 from .model_loop_contracts import LoopToolResult, PageActionOutcome
 from .model_loop_dispatch import _safe_identity_error_reason, answer_targets_for
-from .model_sources import (
-    TurnSources,
-    SOURCE_TOOLS,
-    SOURCE_INSTRUCTIONS,
-    source_finish_tool,
-)
 from .native_submit import NativeSubmitMixin, REQUEST_SUBMIT_TOOL
 from .value_source import note_candidates
 from .submit_contract import scalar_text
@@ -275,10 +269,6 @@ class ModelDrivenTurnExecutor(
         """Optionally attach application evidence to a completed tool response."""
         return text
 
-    @property
-    def permits_offline_start(self):
-        return self.config.source.runtime_source
-
     def _ensure_harness(self) -> TurnHarness:
         harness = getattr(self, "harness", None)
         if harness is None:
@@ -405,7 +395,6 @@ class ModelDrivenTurnExecutor(
             conversation_state=self.conversation_state,
             disabled_page_actions=self.disabled_page_actions,
             turn_events=turn_events,
-            permits_offline_start=self.permits_offline_start,
         )
         self.profile, self.model_steps, self.verify = profile, model_steps, bool(verify)
         self.skill_knowledge, self.turn_traces = bool(skill_knowledge), bool(turn_traces)
@@ -430,7 +419,6 @@ class ModelDrivenTurnExecutor(
         """Execute one already-dequeued wire turn via composed `TurnHarness`."""
         self._flush_post_handoff_watch()
         harness = self._ensure_harness()
-        harness.permits_offline_start = self.permits_offline_start
         harness.turn_events = self.turn_events
         state, current = harness.bind_turn(message)
         try:
@@ -575,11 +563,6 @@ class ModelDrivenTurnExecutor(
             instructions += ("\n工具提供列表交付引用时，按工具约定选择 finish.read_answer、answer 留空；"
                              "实际列表正文由程序交付，不要重新抄写。")
         instructions += "\n应用知识与操作说明：\n" + self.profile.instructions
-        sources = (TurnSources(self.config.source, SessionHandoffPolicy.extending(
-            self.application.ports.routes.session_handoff_query_keys), s.ledger)
-            if self.config.source.runtime_source else None)
-        if sources is not None:
-            instructions += SOURCE_INSTRUCTIONS
         profile = getattr(self, "profile", None)
         suppress_catalog = bool(getattr(profile, "suppress_system_operation_catalog", False))
         if writes is not None and not suppress_catalog:
@@ -630,7 +613,6 @@ class ModelDrivenTurnExecutor(
         self._messages = [{"role": "system", "content": instructions}, *earlier]
         turn = ModelTurnState(
             writes=writes,
-            sources=sources,
             prepared=s.obs is not None,
             read_only=not s.approvals.mutations_enabled,
         )
@@ -940,7 +922,6 @@ class ModelDrivenTurnExecutor(
         )
         return [
             *tools,
-            *(SOURCE_TOOLS if turn.get("sources") is not None else ()),
             self._finish_tool(turn),
             *dynamic_tools,
             *tail_dom_tools,
@@ -957,7 +938,7 @@ class ModelDrivenTurnExecutor(
                 "选择本轮工具提供的完整列表正文，由服务端原样排版交付。使用时status=done、answer为空；"
                 "已经请求列表交付后，done必须选择一份，不得自行改抄或用规律摘要代替。"
                 "读取不完整或显示预算不足时改用cannot，说明未完成部分。"}
-        return source_finish_tool(tool) if turn.get("sources") is not None else tool
+        return tool
 
     def _bind_page(self, s, turn):
         if s.obs is None:
@@ -1287,16 +1268,6 @@ class ModelDrivenTurnExecutor(
                                 if title else f"共 {total_rows} 条记录，详见下方表格。"
                             )
                             args = {**args, "answer": auto_ans}
-                    if turn.get("sources") is not None:
-                        args = {**args, "answer": turn["sources"].finish(args,
-                            runtime_used=turn["runtime_used"], user_text=prompt,
-                            max_chars=self.config.max_user_answer_chars)}
-                        if turn["sources"].used:
-                            release_text = getattr(getattr(turn["sources"], "source", None), "release", "")
-                            if release_text:
-                                turn["tool_texts"].append(str(release_text))
-                        if selected is not None and rendering.text not in args["answer"]:
-                            raise BusinessToolRequestError("source composition would omit read-answer rows")
                 except BusinessToolRequestError:
                     has_items = "items" in self._finish_tool(turn)["function"]["parameters"].get("properties", ())
                     feedback = DeliveryFeedback(
@@ -1319,22 +1290,6 @@ class ModelDrivenTurnExecutor(
                                 "请按 finish 的定义提供交付项、状态和回执。"
                                 if has_items else "请按 finish 的定义提供 status 与 answer。"
                             ))})
-                    position += 1
-                    continue
-                except (ValueError, KeyError):
-                    feedback = DeliveryFeedback("source_conclusion_refused",
-                        "源码结论须引用本轮同类型证据及原文支持；当前交付尚未核实。")
-                    corrected = self._delivery_correction(s, turn, args, feedback)
-                    if corrected is not None:
-                        finish = corrected
-                        self._messages.append({"role":"tool", "tool_call_id":call.get("id"),
-                                               "content":"本轮以未完成结束。"})
-                        position += 1
-                        continue
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                        "content": "没有结束：source_conclusions 必须引用本轮同类型证据，support 必须是原文，"
-                                   "statement 不得包含代码、路径或哈希。请核对工具结果。"
-                                   " error_code=source_conclusion_refused"})
                     position += 1
                     continue
                 finish = self._closing(s, turn, args)

@@ -47,15 +47,6 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 | `propose_operation` | `operation`、`inputs` | 经 `WritePipeline` 审批、互斥派发与同账号回读核验发起专用类型化写提案（`update_record` / `create_record` / `toggle_record_status` 等常驻编译写保持直调工具） |
 | `request_submit` | `index` | 触发 `WritePipeline.run_submit_pipeline`：读取表单或行内动作、校验值来源、展示审批卡，批准后点击一次并回读（页面表单默认 `allow_form_submit=False`，自动降级为预填交接） |
 
-### 按需启用的 `SourceTree` 源码检索工具
-
-仅在宿主启动时显式注入白名单 `SourceTree`（`runtime_source=True`）时可用：
-
-- `lookup_source(query)`：在白名单文件内词法检索（返回受限 `source#N` 摘要）。
-- `lookup_source_history(kind, ...)`：读取受限本地 Git 元数据（`owners` / `blame` / `commits` / `changes`），返回 `history#N`。
-- `read_source(path, start_line, end_line)`：按行范围只读读取白名单源码文件。
-- `open_source_route(url)` / `open_source_candidate(candidate_id, bindings)`：仅允许打开经白名单源码证实为只读查看的页面路由。
-
 ## 二、`GoalPort` 能力声明契约
 
 `src/web_operation_agent/goal/ports.py` 将数据端口划分为必填能力与通过 `capabilities()` 显式声明的可选能力。适配器未声明某项可选能力时，核心直接向用户说明不支持，适配器不应伪造声明。

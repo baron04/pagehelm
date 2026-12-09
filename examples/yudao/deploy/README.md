@@ -203,18 +203,11 @@ actor-bound reader. The browser demo (`host/demo.py`) runs the generic tool loop
 reader for comparisons.
 
 Native-host `--source-root` holds `ui/` and `server/`; `--source-release` identifies the
-deployed snapshot. `repository.py` indexes the code and documentation allowlist in
-`policies/repository.json` once at startup and returns bounded exact-byte citations.
-It does not compile `YudaoSource` or require a SourceMap. Repository access is optional:
-without these flags the ordinary read tools still work. An explicitly missing root or
-release fails startup. User-facing source lookup and reading additionally require
-`--runtime-source`; without that flag the host still validates the release binding but
-offers no source tools, and the turn prompt tells the model to answer implementation
-questions with the fixed statement that this deployment does not describe its source.
-Build-time scanners read the release tree through their own CLIs, never through this
-flag. Static ownership requires a declaration in code or documentation;
-business record owners are not engineering owners. Snapshot-only deployments explicitly
-refuse Git-history questions rather than substitute application operation logs.
+deployed snapshot. `repository_tree` validates the allowlist in `policies/repository.json`
+for build-time scanners (`get_effects`, `filter_semantics`) and on-demand form analysis.
+An explicitly missing root or release fails startup, and user-facing runtime source
+lookup is not offered; the turn prompt tells the model to answer implementation questions
+with the fixed statement that this deployment does not describe its source.
 `SourceFormReader` is an adapter-owned, on-demand raw Vue template reader for scalar
 field labels, bindings and literal length limits. It reads only an already located,
 allowlisted component, keeps exact-byte citations and rechecks source bytes before reusing
@@ -455,15 +448,6 @@ than through a prefilled form; the page's own submit controls stay unpressed. Th
 check is given the turn's verified writes. An account that is offered no operation is told
 nothing about writes, and its turn is the read-only one.
 
-Git history is optional and requires actual local repositories matching the deployed
-source bytes. Repeat `--source-commit ui=<full-commit>` and
-`--source-commit server=<full-commit>` for separate repositories below `--source-root`,
-or use `--source-commit root=<full-commit>` for a single repository. Each history hit
-retains its own repository and deployment commit; two repositories do not acquire a
-fictional shared commit. Missing Git objects, allowlisted source drift, or a repository
-outside the source boundary refuse this explicit configuration. History queries retain
-the source allowlist, and a diff target must belong to the selected repository.
-
 Route **all browser admin API traffic** and `/woa/page-guard/` through that proxy before
 starting the host with the option, exposing the proxy port on loopback and injecting the
 early page-facts module alongside `cloud/yudao-loader.js` inside your reverse proxy's
@@ -526,11 +510,10 @@ not report partial or missing aggregate data as zero. Only qualified record temp
 yield record addresses; a collection address is not a record address. The deployment
 serves the pinned PageController under `/woa/` (copied from a verified tarball and checked
 with `require_served_directory`). The browser demo signs a browser in as the evaluation
-account, injects the assistant, submits tasks through the panel and meters model calls;
-`--source-root` and `--source-release` offer repository lookup:
+account, injects the assistant, submits tasks through the panel and meters model calls:
 
 ```bash
-python -m web_operation_agent_yudao.host.demo --account evaluator --source-root $YUDAO_CACHE --source-release v2026.09 --model-env ../../.env --task "为什么我看不到合同的提交审核按钮？"
+python -m web_operation_agent_yudao.host.demo --account evaluator --ui-source $YUDAO_CACHE/ui --model-env ../../.env --task "查看当前客户总数"
 ```
 
 - Line tables are offered (the `lines` capability): a record's detail carries them (an order's `items`, a contract's `products`), and the API documentation gives every nested item one shared schema, so each table is found by reading one record's detail and its columns are named as the page's own tables label them. A question about one record's lines reads its detail; a question across all lines reads the details of every record the account may read, up to 400, kept for fifteen seconds.

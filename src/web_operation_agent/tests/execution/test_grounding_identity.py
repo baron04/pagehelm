@@ -167,45 +167,5 @@ class SuccessfulCandidates(unittest.TestCase):
         self.assertEqual(st.current.step.intent, STEP_B["intent"])
 
 
-def _key(idx, app):
-    """The citation key the index actually built for one application's controller."""
-    return next(k for k in idx.requests if k.startswith(f"{app}/controller.xml"))
-
-
-class WebappIdentityInCitations(unittest.TestCase):
-    """A citation for one application's `edit` request cannot support another's."""
-
-    @staticmethod
-    def _map():
-        from web_operation_agent.schemas import (SCHEMA_VERSIONS, EvidenceRef, SourceMap,
-                                                 SourceRelation)
-
-        def rel(subject, obj, path, lines):
-            ref = EvidenceRef(repository_id="r", release="rel", path=path,
-                              start_line=lines[0], end_line=lines[1], sha256="0" * 64)
-            return SourceRelation(kind="request_handler", subject=subject, object=obj,
-                                  evidence=(ref,))
-        return SourceMap(schema_version=SCHEMA_VERSIONS["SourceMap"], attestation_id="x",
-                         repository_id="r", release="rel",
-                         relations=[rel("alpha/edit", "alpha.EditSvc", "alpha/controller.xml",
-                                        (10, 12)),
-                                    rel("beta/edit", "beta.EditSvc", "beta/controller.xml",
-                                        (20, 22))])
-
-    def test_its_own_applications_evidence_supports_it(self):
-        from web_operation_agent.planning.contract_validation import SupportIndex, _segment_from_template
-        idx = SupportIndex(self._map(),
-                           segment=_segment_from_template(FIXTURE_ROUTE_PORT.contract_route_template))
-        self.assertTrue(idx.supports([_key(idx, "beta")], "edit", "beta"))
-
-    def test_a_citation_about_another_application_does_not_support_the_step(self):
-        """Request identity includes the application when names overlap."""
-        from web_operation_agent.planning.contract_validation import SupportIndex, _segment_from_template
-        idx = SupportIndex(self._map(),
-                           segment=_segment_from_template(FIXTURE_ROUTE_PORT.contract_route_template))
-        self.assertFalse(idx.supports([_key(idx, "alpha")], "edit", "beta"),
-                         "alpha's evidence is not evidence about beta's request")
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from ..composition.sources import SourceCapability
 from ..goal.read_tools import DataReadTools
 from .click_policy import ClickPolicy
 from .action_admission import ApplicationActionPolicy
@@ -178,13 +177,6 @@ class AgentTurnConfig:
     #: application itself shows.
     time_zone: str = ""
     max_user_answer_chars: int = 4_000
-    #: What this deployment's compiled source lets the turn do, as one value handed over by
-    #: the application distribution. It is a capability rather than a set of flags because
-    #: the flags only make sense together, and because a turn that spreads them can pick
-    #: three of four -- which is exactly what this field replaced: the product turn built a
-    #: `SourceCapability` of its own out of two of the adapter's four settings, so an
-    #: adapter that declared cited runtime lookup got a deployment without it.
-    source: SourceCapability = SourceCapability.none()
     #: An application's decision, per page and per element, to allow a click the action
     #: policy otherwise disables. See `execution.click_policy`. None keeps click as
     #: `disabled_actions` says.
@@ -255,8 +247,6 @@ class AgentTurnConfig:
                 f"disabled actions are not browser tools: {sorted(unknown_disabled)}")
         if "observe" in self.disabled_actions:
             raise ValueError("observe cannot be disabled: policy refusals need a fresh page")
-        if not isinstance(self.source, SourceCapability):
-            raise TypeError("source must be a SourceCapability")
         if self.data_reads is not None and not isinstance(self.data_reads, DataReadTools):
             raise TypeError("data_reads must be DataReadTools or None")
         if self.data_reads is not None and not self.require_identity:

@@ -95,64 +95,6 @@ class NativeHostTests(unittest.TestCase):
         host.bootstrap("synthetic-a-new", "1", "renewed")
         self.assertEqual(self.documents.call_count, 2)
 
-    def test_native_source_answer_completes_without_browser_or_business_metadata(self):
-        from web_operation_agent.tests.support.business import _Chat
-        from web_operation_agent_yudao.rules.ui_source import UiSource
-        root = Path(self.tmp.name) / "source"
-        root.mkdir()
-        self.config = replace(self.config, source_root=root, warm_index=False, runtime_source=True)
-        path = self.config.source_root / "ui/src/utils/refund.ts"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("export const batchLimit = 125;\n")
-        self.documents.side_effect = AssertionError("business metadata is unavailable")
-        question = "代码中的batchLimit是多少？"
-        chat = _Chat([
-            ("lookup_source", {"query": "batchLimit"}),
-            ("finish", {"status": "done", "answer": "ignored", "source_conclusions": [
-                {"kind": "source_excerpt", "evidence_ref": "source#1", "statement": "batchLimit定义为125。",
-                 "support": "export const batchLimit = 125;"}]}),
-        ])
-        chat.model = "scripted/no-model"
-        chat.egress_policy = ProviderEgressPolicy(session_handoff_keys=SESSION_HANDOFF_KEYS)
-        self.chat.return_value = chat
-        with patch("web_operation_agent_yudao.host.native_server.UiSource.read", return_value=UiSource(
-                records={"/crm/customer": "/crm/customer/detail/{id}"})), patch(
-                "web_operation_agent_yudao.host.guard_proxy.NativeGuardProxy"), patch(
-                "web_operation_agent.execution.harness.RemoteBrowserClient.start",
-                side_effect=AssertionError("browser transport is unavailable")):
-            host = self.host()
-            host.bootstrap("synthetic-a", "1", "source-only")
-            session = host._sessions[("1", "1", "source-only")].session
-            result = session.runner.executor.execute({"message_id": "source-question",
-                "text": question, "page_url": self.config.public_origin + "/crm/customer"})
-        self.assertEqual(result.terminal_reason, "agent_finished")
-        self.assertIsNone(result.entry_observation_id)
-        self.assertIsNone(session.channel.latest_observation_envelope)
-        self.documents.assert_not_called()
-        self.assertIn("125", result.user_answer)
-
-    def test_user_facing_source_reading_is_off_by_default_and_explicitly_flagged_on(self):
-        # D3：--source-root 服务构建期用途；用户态源码工具默认关闭，关闭时提示词
-        # 要求实现类问题用固定答复说明本部署不提供源码说明。
-        root = Path(self.tmp.name) / "source"
-        (root / "ui/src/utils").mkdir(parents=True)
-        (root / "ui/src/utils/refund.ts").write_text("export const batchLimit = 125;\n")
-        for value in (1, "true", None):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                replace(self.config, runtime_source=value)
-        self.config = replace(self.config, source_root=root, warm_index=False)
-        host = self.host()
-        host.bootstrap("synthetic-a", "1", "tab")
-        executor = next(iter(host._sessions.values())).session.runner.executor
-        self.assertFalse(executor.config.source.runtime_source)
-        self.assertIn("本部署不提供源码说明", executor.profile.instructions)
-        self.config = replace(self.config, runtime_source=True)
-        flagged = self.host()
-        flagged.bootstrap("synthetic-b", "1", "tab")
-        enabled = next(iter(flagged._sessions.values())).session.runner.executor
-        self.assertTrue(enabled.config.source.runtime_source)
-        self.assertNotIn("本部署不提供源码说明", enabled.profile.instructions)
-
     def test_pages_hold_their_own_sessions_and_a_renewal_keeps_its_page_s(self):
         host = self.host()
         first = host.bootstrap("synthetic-a", "1", "tab-a")
@@ -191,7 +133,6 @@ class NativeHostTests(unittest.TestCase):
         executor = host._sessions[("1", "1", "tab")].session.runner.executor
         self.assertIsInstance(executor, ModelDrivenTurnExecutor)
         self.assertIsInstance(executor.harness, TurnHarness)
-        self.assertFalse(executor.config.source.runtime_source)
         self.assertIsNotNone(executor.goal_port)
         self.assertIn("submit", executor.config.disabled_actions)
         self.assertNotIn("goto", executor.config.disabled_actions)
@@ -964,45 +905,10 @@ class NativeCliTests(unittest.TestCase):
             self.assertTrue(host.config.warm_index)
             self.assertTrue(host.config.native_writes)
             self.assertTrue(host.config.native_edit_prefill)
-            self.assertFalse(host.config.runtime_source)   # D3：用户态源码工具默认关闭
             host.server.start.assert_called_once()
             host._warm_api_docs.assert_called_once()
             http.return_value.shutdown.assert_called_once()
             host.close.assert_called_once()
-
-    def test_the_runtime_source_flag_reaches_the_host_config(self):
-        from types import SimpleNamespace as NS
-        from unittest.mock import Mock
-        from web_operation_agent_yudao.host import native_server as native
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            fence = root / "fence.json"
-            fence.write_text(json.dumps({"schema_version": 2, "release": "synthetic", "mode": "method-fence",
-                                         "writing_gets": [], "scan": {}}))
-            pages = root / "pages.json"
-            pages.write_text(json.dumps({"schema_version": 1, "release": "synthetic", "review": "synthetic",
-                "handlers": [{"kind": "navigation", "route": "/contacts", "controls": [],
-                              "evidence": "synthetic", "sha256": "a"*64}]}))
-            host = Mock()
-            host.server.base_url = "http://synthetic.invalid"
-            def compose(config):
-                host.config = config
-                return host
-            def thread(**kwargs):
-                return NS(start=lambda: kwargs["target"]())
-            args = ["--api-base", "http://synthetic.invalid", "--public-origin", "http://synthetic.invalid",
-                    "--state-dir", directory, "--source-release", "synthetic", "--native-read-policy", str(fence),
-                    "--native-page-policy", str(pages), "--runtime-source"]
-            with patch.dict(native.os.environ, {"AGENT_OPENAI_API_KEY": "synthetic-unused",
-                    "AGENT_OPENAI_MODEL": "scripted/no-model"}, clear=True), \
-                    patch.object(native, "YudaoHost", side_effect=compose), \
-                    patch("web_operation_agent.modeling.spend.price_for", return_value={}), \
-                    patch.object(native, "ThreadingHTTPServer") as http, \
-                    patch.object(native.threading, "Thread", side_effect=thread), \
-                    patch.object(native.threading, "Event") as event, patch.object(native.signal, "signal"):
-                event.return_value.wait.side_effect = KeyboardInterrupt
-                self.assertEqual(0, native.main(args))
-            self.assertTrue(host.config.runtime_source)
 
     def test_config_and_mode_cli_flags_populate_host_config(self):
         from types import SimpleNamespace as NS

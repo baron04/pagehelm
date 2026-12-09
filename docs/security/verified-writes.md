@@ -79,9 +79,9 @@ Redaction runs across URLs, DOM observations, audit journals, trace exports, and
 3. **Trace export pre-write check (`src/web_operation_agent/state/traceview.py`):**
    - Rescans projected fields at `url_decode_depth=3` before writing replay HTML; refuses raw output if any credential pattern remains.
 
-## 5. Optional `SourceTree` Allowlist
+## 5. Build-Time `SourceTree` Allowlist
 
-When source-assisted inspection is enabled, `SourceTree` (`src/web_operation_agent/planning/sourcetree.py`) restricts reads to an explicit allowlist:
+When build-time source scanning or on-demand form analysis is enabled, `SourceTree` (`src/web_operation_agent/planning/sourcetree.py`) restricts reads to an explicit allowlist:
 
 - Policy files (`policies/<name>.json`) carry no local paths; the host injects `source_root` at startup.
 - Policies configure `allow_globs`, `deny_globs`, and `max_bytes_per_read` (default `262144` bytes), excluding `.env`, databases, uploads, and user data.

@@ -1,12 +1,11 @@
 """One production turn configuration, reused by qualification runs."""
 from pathlib import Path
 
-from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.execution.product import AgentTurnConfig
 
 
 def yudao_turn_config(run_dir: Path, *, timeout_s: int,
-                      source: SourceCapability, click_policy=None, form_prefill: bool = False,
+                      click_policy=None, form_prefill: bool = False,
                       page_filtering: bool = False, deterministic_reads: bool = False,
                       native_writes: bool = False) -> AgentTurnConfig:
     reads = ("Use inspect_data to see current entities and fields, then resolve_data for "
@@ -23,23 +22,15 @@ def yudao_turn_config(run_dir: Path, *, timeout_s: int,
         "values or computing again. ")
     return AgentTurnConfig(
         supported_scope=(
-            "Answer source and documentation questions from cited repository evidence; "
-            "read current business records as the signed-in actor and open exact pages "
-            "returned by read tools. " + reads + "Pure source "
-            "questions need no business metadata or page navigation. A request may combine "
-            "source questions, data reads and page navigation. Source describes the "
-            "deployed implementation, not current records or execution authority. "
-            "Do not substitute business operation logs for Git history, or record "
-            "owners for declared engineering ownership. " +
+            "Read current business records as the signed-in actor and open exact pages "
+            "returned by read tools. " + reads +
             ("Reviewed typed mutations may be proposed only for execute intent with a loaded supporting Skill; "
              "each effect requires its own fresh approval and application readback. Never submit a form. " if native_writes else
              "No record mutations or form submission are enabled. ") +
-            "For source search, start with the user's own terms and language; this "
-            "lexical index does not translate queries. Use identifiers when known. "
             "For a pure page-opening request, find_page_entries returns current "
             "application paths; keep those paths relative rather than adding an origin."),
         ledger_path=run_dir / "audit.jsonl", wall_budget_s=timeout_s,
-        transport_timeout_s=30, require_identity=True, source=source,
+        transport_timeout_s=30, require_identity=True,
         disabled_actions=frozenset({"click", "submit", "back", "apply_facet"}
                                   | (set() if form_prefill or page_filtering else {"fill", "select"})),
         allow_form_prefill=form_prefill,

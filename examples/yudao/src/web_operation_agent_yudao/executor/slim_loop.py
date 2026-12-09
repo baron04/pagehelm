@@ -1793,8 +1793,6 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
         profile = ModelLoopProfile(
             system_text(user=actor_name or "当前用户", date=_today(today, time_zone), tz=time_zone,
                         conventions=(),
-                        runtime_source=bool(getattr(getattr(kwargs.get("config"), "source", None),
-                                                    "runtime_source", False)),
                         compiled_rules=has_compiled_rules)
                 + page_scope_notice(review), procedures,
             lambda observation, marked: page_text(observation, handoffs=knowledge.handoffs, marked=marked,

@@ -99,7 +99,7 @@ With `enable_sql=True`, `build_declarative_profile(...)` automatically loads col
 To clarify domain terminology across modules or disambiguate same-name records before answering or writing:
 
 - Declare domain packs and concise module terminology via `switch_domain` / active domain contracts so terminology disambiguation is injected on demand.
-- Attach allowlisted `SourceTree` / `SourceCompiler` preconditions only over reviewed source directories (excluding secrets, uploads, databases, and user data).
+- Attach allowlisted `SourceTree` build-time scanners only over reviewed source directories (excluding secrets, uploads, databases, and user data).
 - When 2–4 real same-actor records match a query, return clickable disambiguation options via `finish(status="need_input", options=[...])`.
 
 ## 5. Opt-In Verified Writes (`WritePipeline`)

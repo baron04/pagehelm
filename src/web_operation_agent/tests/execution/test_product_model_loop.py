@@ -944,15 +944,6 @@ class DeliveryCorrectionTests(unittest.TestCase):
         self.assertEqual(executor.state.terminal_reason,"agent_refused")
         self.assertEqual(len(executor.state.chat.seen),2)
 
-    def test_repeated_invalid_source_delivery_closes_without_another_model_call(self):
-        executor=self.fixture(self.finish(),self.finish())
-        def refuse(*_):raise ValueError("untrusted diagnostic")
-        executor._finish_feedback=refuse
-        answer=executor.run()
-        self.assertIn("标为未交付",answer)
-        self.assertNotIn("untrusted diagnostic",answer)
-        self.assertEqual(len(executor.state.chat.seen),2)
-
     def test_typed_provider_failure_after_feedback_keeps_an_incomplete_terminal(self):
         from web_operation_agent.modeling.provider import ProviderError
         executor=self.fixture(self.finish())

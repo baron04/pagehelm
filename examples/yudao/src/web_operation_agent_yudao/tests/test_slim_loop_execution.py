@@ -886,8 +886,7 @@ class LoopTests(unittest.TestCase):
         self.assertIs(YudaoTurnExecutor, SlimTurnExecutor)
         self.assertIs(YudaoTurnExecutor, TableReadTurnExecutor)
         self.assertEqual(SYSTEM_READ, TABLE_READ_RULES)
-        self.assertLessEqual(len(system_text(user="u", date="2026-10-19", tz="Asia/Shanghai",
-                                            runtime_source=False)), 3000)
+        self.assertLessEqual(len(system_text(user="u", date="2026-10-19", tz="Asia/Shanghai")), 3000)
         self.assertIn("交付中的值须来自本轮回执", SYSTEM)
         self.assertNotIn("deliver=true", SYSTEM)
         self.assertNotIn("read_answer", SYSTEM)
@@ -910,12 +909,9 @@ class LoopTests(unittest.TestCase):
             self.assertIn("缺入口不等于无权限", text)
             self.assertIn("不能核实时用 cannot 或追问", text)
 
-    def test_without_runtime_source_the_model_is_told_the_fixed_reply(self):
-        # D3：用户态源码问答不上线；实现类问题用固定答复说明。
-        told = system_text(user="u", date="2026-10-13", tz="Asia/Shanghai", runtime_source=False)
+    def test_system_prompt_includes_fixed_no_source_reply(self):
+        told = system_text(user="u", date="2026-10-13", tz="Asia/Shanghai")
         self.assertIn("本部署不提供源码说明", told)
-        plain = system_text(user="u", date="2026-10-13", tz="Asia/Shanghai")
-        self.assertNotIn("本部署不提供源码说明", plain)
 
     def test_after_a_step_that_changes_the_page_the_rest_of_the_reply_is_not_run(self):
         def tool(s, name, args, turn):

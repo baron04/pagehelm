@@ -79,9 +79,9 @@ PageHelm 在 URL 边界、DOM 快照、审计日志、回放导出与模型请�
 3. **Trace 回放写出复检（`src/web_operation_agent/state/traceview.py`）**：
    - 导出回放 HTML 前再次以 `url_decode_depth=3` 扫描全部投影字段；若检出残留凭据模式，拒绝写出原文，仅保留事件结果状态。
 
-## 五、按需启用的 `SourceTree` 源码白名单
+## 五、构建期 `SourceTree` 源码白名单
 
-开启源码辅助查错时，`SourceTree`（`src/web_operation_agent/planning/sourcetree.py`）将可读范围限制在显式白名单内：
+启用构建期源码扫描或按需表单分析时，`SourceTree`（`src/web_operation_agent/planning/sourcetree.py`）将可读范围限制在显式白名单内：
 
 - 源码策略文件（`policies/<name>.json`）不包含本地绝对路径，必须由宿主在启动时注入 `source_root`。
 - 策略声明 `allow_globs`、`deny_globs` 与单文件上限 `max_bytes_per_read`（默认 `262144` 字节），默认排除 `.env`、数据库文件、用户上传目录与业务内容。

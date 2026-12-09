@@ -755,9 +755,11 @@ class WriteTurnTests(unittest.TestCase):
         self.assertIn("operation_spec_proposed", [event["event"] for event in state.ledger.events])
 
     def test_writes_are_told_only_to_an_actor_who_is_offered_an_operation(self):
+        from web_operation_agent_yudao.executor.page_prompts import SYSTEM_NO_SOURCE
         plain = system_text(user="u", date="2026-10-13", tz="Asia/Shanghai")
         self.assertEqual(plain, SYSTEM.format(user="u",
-            date="2026-10-13 周二；ISO周[2026-10-12,2026-10-19)；第4季度(Q4)", tz="Asia/Shanghai"))
+            date="2026-10-13 周二；ISO周[2026-10-12,2026-10-19)；第4季度(Q4)", tz="Asia/Shanghai")
+            + SYSTEM_NO_SOURCE)
         rw_writes = SkillWrites(self.application, self.state().approvals)
         self.assertGreaterEqual(len(rw_writes.available_definitions()), 56)
         self.assertIsNotNone(rw_writes.operation_registry())
@@ -775,8 +777,7 @@ class WriteTurnTests(unittest.TestCase):
         executor = self.executor()
         executor._messages, executor.conventions, executor.actor_name = [], (), ""
         executor.today, executor.time_zone, executor.chat = "2026-10-13", "Asia/Shanghai", None
-        from web_operation_agent.composition.sources import SourceCapability
-        executor.config = NS(wall_budget_s=60, source=SourceCapability.none())
+        executor.config = NS(wall_budget_s=60)
         executor.conversation_state = conversation if conversation is not None else ConversationState()
         return executor
 

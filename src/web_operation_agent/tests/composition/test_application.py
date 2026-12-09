@@ -6,7 +6,6 @@ import unittest
 from web_operation_agent.composition.binding import bind_application
 from web_operation_agent.composition.descriptor import ApplicationDescriptor
 from web_operation_agent.composition.ports import DeclaredRoutePort
-from web_operation_agent.composition.sources import SourceCapability
 from web_operation_agent.business.runtime import BusinessToolContractError, BusinessToolResult
 from web_operation_agent.tests.support.application import _InvoiceAdapter, _InvoiceExecutor
 
@@ -158,70 +157,7 @@ class ApplicationAdapterTests(unittest.TestCase):
             routes.compose_contract_route("accounting", "findPayments")
 
 
-class SourceCapabilityTests(unittest.TestCase):
-    """Four settings that only make sense together, and only with a map behind them."""
-
-    def _map(self):
-        from web_operation_agent.schemas import SCHEMA_VERSIONS, SourceMap
-        return SourceMap(schema_version=SCHEMA_VERSIONS["SourceMap"],
-                         attestation_id="fixture", repository_id="fixture/invented",
-                         release="v0", relations=[])
-
-    def test_no_compiler_means_no_source_settings_at_all(self):
-        capability = SourceCapability.none()
-        self.assertEqual(capability.session_kwargs(), {
-            "source_map": None, "source_contract": False,
-            "runtime_source": False, "source_affordance_mode": "off"})
-
-    def test_a_source_backed_setting_without_a_map_is_refused(self):
-        for kwargs in ({"source_contract": True}, {"runtime_source": True},
-                       {"source_affordance_mode": "auto"}):
-            with self.subTest(kwargs=kwargs):
-                with self.assertRaisesRegex(ValueError, "version-bound SourceMap"):
-                    SourceCapability(**kwargs)
-
-    def test_an_unknown_affordance_mode_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "source_affordance_mode"):
-            SourceCapability(source_map=self._map(), source_affordance_mode="sometimes")
-
-    def test_the_empty_affordance_mode_needs_no_map(self):
-        # "empty" is the paired control: the interface exists and returns nothing, which is
-        # how a comparison keeps the tool surface identical across arms.
-        self.assertEqual(SourceCapability(source_affordance_mode="empty").source_map, None)
-
-    def test_a_session_takes_the_capability_itself_not_its_keywords(self):
-        """`session_kwargs()` survives for adapters that still spread it; turn config does not.
-
-        Spreading four keywords is how a composition came to enable three of them. The
-        turn config accepts only the whole value, so there is nothing to pick from.
-        """
-        import inspect
-        from web_operation_agent.execution.product import AgentTurnConfig
-        accepted = set(inspect.signature(AgentTurnConfig.__init__).parameters)
-        self.assertIn("source", accepted)
-        self.assertEqual(accepted & set(SourceCapability.none().session_kwargs()), set())
-
-    def test_raw_reader_is_optional_and_bound_to_the_lookup_release(self):
-        class Lookup:
-            release = "v0"
-            def search(self, query, *, limit=8, route=None):
-                return ()
-
-        class Reader:
-            release = "v0"
-            def read(self, path, *, start_line, end_line):
-                raise AssertionError("configuration never reads source")
-
-        lookup, reader = Lookup(), Reader()
-        self.assertIsNone(SourceCapability(runtime_source=True, lookup=lookup).reader_lookup())
-        self.assertIs(reader, SourceCapability(runtime_source=True, lookup=lookup,
-                                              reader=reader).reader_lookup())
-        reader.release = "v1"
-        with self.assertRaisesRegex(ValueError, "own release"):
-            SourceCapability(runtime_source=True, lookup=lookup, reader=reader)
-        with self.assertRaisesRegex(TypeError, "SourceReader"):
-            SourceCapability(runtime_source=True, lookup=lookup, reader=object())
-
+class OperationRegistryBindingTests(unittest.TestCase):
     def test_binding_rejects_mismatched_operation_registry_or_provider(self):
         from dataclasses import replace
         from web_operation_agent.business.operation_spec import OperationRegistry

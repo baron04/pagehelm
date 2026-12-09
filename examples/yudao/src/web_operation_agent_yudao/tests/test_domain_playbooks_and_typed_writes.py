@@ -145,8 +145,8 @@ class DomainPlaybooksAndTypedWritesTests(unittest.TestCase):
         self.assertLessEqual(len(broad.feedback), 12_500)
 
         # Prompt boundary: compiled_rules=True permits entity_rules while keeping code implementation D3 refusal
-        no_src = system_text(user="u", date="2026-10-25", tz="Asia/Shanghai", runtime_source=False, compiled_rules=False)
-        with_rules = system_text(user="u", date="2026-10-25", tz="Asia/Shanghai", runtime_source=False, compiled_rules=True)
+        no_src = system_text(user="u", date="2026-10-25", tz="Asia/Shanghai", compiled_rules=False)
+        with_rules = system_text(user="u", date="2026-10-25", tz="Asia/Shanghai", compiled_rules=True)
         self.assertIn("源码规则或提交历史时，用固定答复", no_src)
         self.assertIn("entity_rules 查询编译期规则", with_rules)
         self.assertNotIn("源码规则或提交历史时，用固定答复", with_rules)
