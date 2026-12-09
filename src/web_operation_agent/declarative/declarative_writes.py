@@ -18,6 +18,7 @@ from web_operation_agent.composition.business_operations import RegisteredOperat
 from web_operation_agent.composition.ports import MutationReconciliation
 from web_operation_agent.execution.submit_contract import ActionRequest, SubmitConventions
 from web_operation_agent.state.identity import PrincipalError
+from .declarative_client import strip_secret_fields
 from .openapi import EntitySpec
 
 
@@ -270,13 +271,30 @@ class DeclarativeConventionWritePort:
     def read_record(self, entity: str, record_id) -> dict | None:
         if entity in self._toggles:
             t = self._toggles[entity]
-            return self.executor.client.get_record(t.detail_endpoint_template.format(id=record_id), detail_key=t.detail_key)
+            espec = self._all_entities.get(entity)
+            extra_secrets = espec.secret_fields if espec is not None else frozenset()
+            return self.executor.client.get_record(
+                t.detail_endpoint_template.format(id=record_id),
+                detail_key=t.detail_key,
+                extra_secret_keys=extra_secrets,
+            )
         espec = self._all_entities.get(entity)
         if espec is None:
             return None
         if espec.record_reader is not None:
-            return espec.record_reader(self.executor, record_id)
-        return self.executor.client.get_record(espec.detail_endpoint_template.format(id=record_id), detail_key=espec.detail_key) if espec.detail_endpoint_template else None
+            doc = espec.record_reader(self.executor, record_id)
+            if isinstance(doc, dict) and espec.secret_fields:
+                return strip_secret_fields(doc, extra_secret_keys=espec.secret_fields)
+            return doc
+        return (
+            self.executor.client.get_record(
+                espec.detail_endpoint_template.format(id=record_id),
+                detail_key=espec.detail_key,
+                extra_secret_keys=espec.secret_fields,
+            )
+            if espec.detail_endpoint_template
+            else None
+        )
 
     def _resolve_reference_value(self, ref_entity: str, raw_value: Any) -> tuple[Any, str, dict | None]:
         ref_spec = self._all_entities.get(ref_entity)

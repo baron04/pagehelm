@@ -69,6 +69,9 @@ class CollectionReadResult:
     total_rows: int | None = None
 
 
+_ENVELOPE_TOTAL_KEYS = ("total", "totalCount", "total_count", "count")
+
+
 def extract_dotted_path(payload: Any, path: str) -> Any:
     """Resolve a dotted key path (e.g. ``data.list``) without executing expressions."""
     if not path:
@@ -79,6 +82,28 @@ def extract_dotted_path(payload: Any, path: str) -> Any:
             return None
         cur = cur[part]
     return cur
+
+
+def _infer_envelope_total(payload: Any, collection_key: str) -> int | None:
+    """Extract an integer total from an envelope mapping when ``total_path`` was omitted."""
+    if not isinstance(payload, Mapping):
+        return None
+    containers: list[Mapping[str, Any]] = []
+    if collection_key and "." in collection_key:
+        parent_path, _, _ = collection_key.rpartition(".")
+        parent = extract_dotted_path(payload, parent_path)
+        if isinstance(parent, Mapping):
+            containers.append(parent)
+    containers.append(payload)
+    collection_leaf = collection_key.rsplit(".", 1)[-1] if collection_key else ""
+    for key in _ENVELOPE_TOTAL_KEYS:
+        if key == collection_leaf:
+            continue
+        for container in containers:
+            val = container.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                return int(val)
+    return None
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -95,15 +120,16 @@ def valid_record_id(rid: Any) -> bool:
     return isinstance(rid, str) and bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", rid))
 
 
-def strip_secret_fields(value: Any) -> Any:
+def strip_secret_fields(value: Any, *, extra_secret_keys: frozenset[str] | set[str] = frozenset()) -> Any:
+    extra_cf = frozenset(str(k).casefold() for k in extra_secret_keys) if extra_secret_keys else frozenset()
     if isinstance(value, dict):
         return {
-            k: strip_secret_fields(v)
+            k: strip_secret_fields(v, extra_secret_keys=extra_cf)
             for k, v in value.items()
-            if not DEFAULT_SECRET_FIELD_PATTERN.search(str(k))
+            if not DEFAULT_SECRET_FIELD_PATTERN.search(str(k)) and str(k).casefold() not in extra_cf
         }
     if isinstance(value, list):
-        return [strip_secret_fields(item) for item in value]
+        return [strip_secret_fields(item, extra_secret_keys=extra_cf) for item in value]
     return value
 
 
@@ -229,6 +255,7 @@ class DeclarativeRestClient:
         expected: set[str],
         max_rows: int,
         raise_on_overflow: bool,
+        extra_secret_keys: frozenset[str] = frozenset(),
     ) -> tuple[int, bool]:
         if not isinstance(source, list):
             raise BusinessToolError("the application API returned an invalid collection")
@@ -251,7 +278,7 @@ class DeclarativeRestClient:
             if len(rows) >= max_rows:
                 return added, True
             seen.add(rid_key)
-            rows.append(strip_secret_fields(raw))
+            rows.append(strip_secret_fields(raw, extra_secret_keys=extra_secret_keys))
             added += 1
         return added, False
 
@@ -265,6 +292,7 @@ class DeclarativeRestClient:
         max_rows: int = 10_000,
         params: Mapping[str, Any] | None = None,
         pagination: PaginationSpec | None = None,
+        extra_secret_keys: frozenset[str] = frozenset(),
     ) -> CollectionReadResult:
         """Read a collection with optional dotted envelope, pagination, truncation, and same-actor scenes."""
         base_params = dict(params or {})
@@ -282,10 +310,26 @@ class DeclarativeRestClient:
                 expected=expected,
                 max_rows=max_rows,
                 raise_on_overflow=True,
+                extra_secret_keys=extra_secret_keys,
             )
-            total_raw = extract_dotted_path(payload, pagination.total_path) if (pagination and pagination.total_path) else None
-            total_rows = int(total_raw) if isinstance(total_raw, int) and not isinstance(total_raw, bool) else len(rows)
-            return CollectionReadResult(rows=rows, truncated=False, fetched_rows=len(rows), total_rows=total_rows)
+            total_raw = (
+                extract_dotted_path(payload, pagination.total_path)
+                if (pagination and pagination.total_path)
+                else _infer_envelope_total(payload, collection_key)
+            )
+            total_rows = (
+                int(total_raw)
+                if isinstance(total_raw, int) and not isinstance(total_raw, bool) and total_raw >= len(rows)
+                else len(rows)
+            )
+            truncated = total_rows > len(rows)
+            return CollectionReadResult(
+                rows=rows,
+                truncated=truncated,
+                truncated_reason="partial_page" if truncated else "",
+                fetched_rows=len(rows),
+                total_rows=total_rows,
+            )
 
         row_cap = min(max_rows, pagination.max_rows)
         deadline = time.monotonic() + float(pagination.total_timeout_s)
@@ -301,6 +345,8 @@ class DeclarativeRestClient:
             offset = 0
             cursor: Any = ""
             pages_fetched = 0
+            scene_fetched = 0
+            scene_total: int | None = None
             while True:
                 if time.monotonic() > deadline:
                     truncated, truncated_reason = True, "timeout"
@@ -326,9 +372,14 @@ class DeclarativeRestClient:
                 pages_fetched += 1
                 source = extract_dotted_path(payload, collection_key) if collection_key else payload
                 page_len = len(source) if isinstance(source, list) else 0
-                if pagination.total_path and len(scenes) == 1:
-                    raw_total = extract_dotted_path(payload, pagination.total_path)
-                    if isinstance(raw_total, int) and not isinstance(raw_total, bool):
+                raw_total = (
+                    extract_dotted_path(payload, pagination.total_path)
+                    if pagination.total_path
+                    else _infer_envelope_total(payload, collection_key)
+                )
+                if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total >= 0:
+                    scene_total = raw_total
+                    if len(scenes) == 1:
                         reported_total = raw_total
 
                 _added, hit_cap = self._validate_and_append_rows(
@@ -339,7 +390,9 @@ class DeclarativeRestClient:
                     expected=expected,
                     max_rows=row_cap,
                     raise_on_overflow=False,
+                    extra_secret_keys=extra_secret_keys,
                 )
+                scene_fetched += page_len
                 if hit_cap:
                     truncated, truncated_reason = True, "max_rows"
                     break
@@ -353,17 +406,19 @@ class DeclarativeRestClient:
                         break
                     cursor = next_cursor
                 elif pagination.style == "page":
-                    if reported_total is not None and page_num * pagination.page_size >= reported_total:
+                    if pagination.total_path and scene_total is not None and scene_total > 0 and scene_fetched >= scene_total:
                         break
                     if page_len < pagination.page_size:
                         break
                     page_num += 1
                 elif pagination.style == "offset":
                     offset += page_len
-                    if reported_total is not None and offset >= reported_total:
+                    if pagination.total_path and scene_total is not None and scene_total > 0 and offset >= scene_total:
                         break
                     if page_len < pagination.page_size:
                         break
+            if not truncated and scene_total is not None and scene_total > scene_fetched:
+                truncated, truncated_reason = True, "partial_page"
             if truncated:
                 break
 
@@ -372,7 +427,7 @@ class DeclarativeRestClient:
             truncated=truncated,
             truncated_reason=truncated_reason,
             fetched_rows=len(rows),
-            total_rows=reported_total if reported_total is not None else (None if truncated else len(rows)),
+            total_rows=reported_total if (reported_total is not None and reported_total >= len(rows)) else (None if truncated else len(rows)),
         )
 
     def get_collection(
@@ -385,6 +440,7 @@ class DeclarativeRestClient:
         max_rows: int = 10_000,
         params: Mapping[str, Any] | None = None,
         pagination: PaginationSpec | None = None,
+        extra_secret_keys: frozenset[str] = frozenset(),
     ) -> list[dict]:
         return self.get_collection_result(
             path,
@@ -394,9 +450,16 @@ class DeclarativeRestClient:
             max_rows=max_rows,
             params=params,
             pagination=pagination,
+            extra_secret_keys=extra_secret_keys,
         ).rows
 
-    def get_record(self, path: str, *, detail_key: str = "") -> dict | None:
+    def get_record(
+        self,
+        path: str,
+        *,
+        detail_key: str = "",
+        extra_secret_keys: frozenset[str] = frozenset(),
+    ) -> dict | None:
         request = urllib.request.Request(self.origin + path, headers=self._headers())
         try:
             with urllib.request.urlopen(request, timeout=self.timeout_s) as resp:
@@ -410,7 +473,7 @@ class DeclarativeRestClient:
         except (OSError, ValueError, urllib.error.URLError) as exc:
             raise BusinessToolError("the application API is unavailable") from exc
         doc = payload.get(detail_key) if (detail_key and isinstance(payload, dict)) else payload
-        return strip_secret_fields(doc) if isinstance(doc, dict) else None
+        return strip_secret_fields(doc, extra_secret_keys=extra_secret_keys) if isinstance(doc, dict) else None
 
     def put_once(self, path: str, payload: dict) -> dict:
         request = urllib.request.Request(

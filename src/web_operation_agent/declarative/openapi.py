@@ -72,6 +72,7 @@ class FieldSpec:
     display_unit: str = ""
     date_kind: str = ""
     allow_self_actor: bool = False
+    secret: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -103,10 +104,15 @@ class FieldSpec:
             }
             object.__setattr__(self, "form_kind", form_map.get(self.kind, "text"))
 
+        if self.secret:
+            object.__setattr__(self, "updateable", False)
+            object.__setattr__(self, "in_form", False)
+
     @property
     def is_secret(self) -> bool:
         return bool(
-            DEFAULT_SECRET_FIELD_PATTERN.search(self.name)
+            self.secret
+            or DEFAULT_SECRET_FIELD_PATTERN.search(self.name)
             or (self.label and DEFAULT_SECRET_FIELD_PATTERN.search(self.label))
         )
 
@@ -142,6 +148,7 @@ class EntitySpec:
     list_filter_description: str = ""
     convention_update: bool = False
     volatile_fields: frozenset[str] = frozenset()
+    secret_fields: frozenset[str] = frozenset()
     summary_source_label: str = ""
     page_views: tuple[str, ...] = ("list", "detail")
     page_title: str = ""
@@ -166,6 +173,10 @@ class EntitySpec:
         if not self.search_text:
             tokens = [self.name, self.label, *self.aliases]
             object.__setattr__(self, "search_text", " ".join(dict.fromkeys(t for t in tokens if t)))
+        declared_secrets = frozenset(self.secret_fields) | frozenset(
+            f.name for f in self.fields if f.is_secret
+        )
+        object.__setattr__(self, "secret_fields", declared_secrets)
 
     def field_by_name(self, name: str) -> FieldSpec | None:
         return next((f for f in self.fields if f.name == name), None)
@@ -291,7 +302,7 @@ def _json_response_schema(doc: Mapping[str, Any], operation: Mapping[str, Any]) 
 
 def _field_from_openapi(name: str, raw_prop: Mapping[str, Any], *, required: bool, id_field: str) -> FieldSpec:
     oa_type = str(raw_prop.get("type") or "string")
-    oa_format = str(raw_prop.get("format") or "")
+    oa_format = str(raw_prop.get("format") or "").strip()
     title = str(raw_prop.get("title") or name.replace("_", " ").title())
     choices: tuple[FormChoice, ...] = ()
     enum_vals = raw_prop.get("enum")
@@ -308,7 +319,13 @@ def _field_from_openapi(name: str, raw_prop: Mapping[str, Any], *, required: boo
         kind, controls = ("date" if oa_format == "date" else "datetime"), ("textbox",)
     else:
         kind, controls = "text", ("textbox",)
-    secret = bool(DEFAULT_SECRET_FIELD_PATTERN.search(name) or DEFAULT_SECRET_FIELD_PATTERN.search(title))
+    secret = bool(
+        raw_prop.get("writeOnly") is True
+        or oa_format.lower() == "password"
+        or DEFAULT_SECRET_FIELD_PATTERN.search(name)
+        or DEFAULT_SECRET_FIELD_PATTERN.search(title)
+    )
+    read_only = raw_prop.get("readOnly") is True
     date_kind = str(raw_prop.get("x-woa-date-kind") or ("date" if oa_format == "date" else "datetime" if oa_format == "date-time" else ""))
     unit_scale_raw = raw_prop.get("x-woa-unit-scale", 1)
     unit_scale = unit_scale_raw if isinstance(unit_scale_raw, int) and not isinstance(unit_scale_raw, bool) and unit_scale_raw >= 1 else 1
@@ -319,13 +336,15 @@ def _field_from_openapi(name: str, raw_prop: Mapping[str, Any], *, required: boo
         min_length=raw_prop.get("minLength") if isinstance(raw_prop.get("minLength"), int) else None,
         minimum=raw_prop.get("minimum") if isinstance(raw_prop.get("minimum"), (int, float)) else None,
         maximum=raw_prop.get("maximum") if isinstance(raw_prop.get("maximum"), (int, float)) else None,
-        choices=choices, controls=controls, updateable=(name != id_field and not secret),
+        choices=choices, controls=controls, updateable=(name != id_field and not secret and not read_only),
+        in_form=(not secret and not read_only),
         enum_type=str(raw_prop.get("x-woa-enum-type") or ""),
         reference_entity=str(raw_prop.get("x-woa-reference-entity") or ""),
         unit_scale=unit_scale,
         display_unit=str(raw_prop.get("x-woa-display-unit") or ""),
         date_kind=date_kind,
         allow_self_actor=bool(raw_prop.get("x-woa-allow-self-actor", False)),
+        secret=secret,
     )
 
 
@@ -381,17 +400,15 @@ def entities_from_openapi(
         ov = dict(overrides.get(entity_name, {}))
         id_field = str(ov.get("id_field") or item_schema.get("x-woa-id-field") or "id")
         required_names = set(item_schema.get("required") or ())
-        parsed_fields = [
-            fspec
-            for fname, fschema in item_schema["properties"].items()
-            for fspec in (
-                _field_from_openapi(
-                    str(fname), _resolve_ref(document, fschema),
-                    required=str(fname) in required_names, id_field=id_field,
-                ),
+        all_parsed = [
+            _field_from_openapi(
+                str(fname), _resolve_ref(document, fschema),
+                required=str(fname) in required_names, id_field=id_field,
             )
-            if not fspec.is_secret
+            for fname, fschema in item_schema["properties"].items()
         ]
+        secret_names = frozenset(f.name for f in all_parsed if f.is_secret)
+        parsed_fields = [f for f in all_parsed if not f.is_secret]
         if not parsed_fields:
             continue
 
@@ -417,7 +434,8 @@ def entities_from_openapi(
             "list_endpoint": path, "detail_endpoint_template": detail_template,
             "update_endpoint_template": update_template, "collection_key": collection_key,
             "detail_key": detail_key, "read_scope": default_read_scope, "write_scope": default_write_scope,
-            "convention_update": has_put, "list_route": "/" + entity_name.lstrip("/"),
+            "convention_update": has_put, "secret_fields": secret_names,
+            "list_route": "/" + entity_name.lstrip("/"),
             "detail_route_template": "/" + entity_name.lstrip("/") + "/{id}",
         }
         field_overrides = ov.pop("field_overrides", None)
@@ -429,6 +447,9 @@ def entities_from_openapi(
         extra_fields = ov.pop("extra_fields", ())
         if extra_fields:
             spec_kwargs["fields"] = (*spec_kwargs["fields"], *extra_fields)
+        extra_secrets = ov.pop("secret_fields", None)
+        if extra_secrets:
+            spec_kwargs["secret_fields"] = frozenset(spec_kwargs["secret_fields"]) | frozenset(extra_secrets)
         spec_kwargs.update(ov)
         entities.append(EntitySpec(**spec_kwargs))
 

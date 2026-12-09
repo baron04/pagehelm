@@ -9,7 +9,7 @@ import type {HandoffRestrictedControl} from '../contract/panel'
 import browserContract from '@contract/browser_contract.json'
 import {listboxCombobox, selectedComboboxOption} from './combobox'
 import {formInstance} from './formInstance'
-import type {FormModelRead} from './formModel'
+import {canonicalJson, type FormModelRead} from './formModel'
 import {
   explicitAttribute, formControlLabel, formControlScope, formFieldName,
   isSensitiveFormControl, type ElementLike,
@@ -26,6 +26,7 @@ export interface CapturedFieldValue {
   modelProp?: string
   hasModelKey?: boolean
   previousModelValue?: unknown
+  previousFormModel?: Record<string, unknown>
 }
 
 interface UndoFieldEntry {
@@ -227,6 +228,11 @@ export class FormFillTracker {
     baselineText: string
     undo: UndoFieldEntry
   }>()
+  private readonly baselineByForm = new Map<string, {
+    container: Element
+    instance: string | null
+    model: Record<string, unknown>
+  }>()
 
   constructor(private readonly redactor: Redactor) {}
 
@@ -234,9 +240,20 @@ export class FormFillTracker {
     return `${formInstance(element) ?? ''}::${formControlScope(element) ?? ''}::${fieldKey}`
   }
 
+  private formBaselineContainer(element: Element): Element {
+    return element.closest('[role="dialog"], dialog, form') ?? element.parentElement ?? element
+  }
+
+  private formBaselineKey(element: Element): string {
+    return `${formInstance(element) ?? ''}::${formControlScope(element) ?? ''}`
+  }
+
   private pruneDisconnectedBaselines(): void {
     for (const [key, item] of this.baselineByField) {
       if (!item.element.isConnected) this.baselineByField.delete(key)
+    }
+    for (const [key, item] of this.baselineByForm) {
+      if (!item.container.isConnected) this.baselineByForm.delete(key)
     }
   }
 
@@ -299,6 +316,7 @@ export class FormFillTracker {
       try {
         const modelRead = readFormModel(element)
         if (modelRead) {
+          const previousFormModel = clonePlainValue(modelRead.model)
           const modelProp = resolveModelProp(element, modelRead, this.redactor)
           if (modelProp && modelProp !== 'id') {
             const hasModelKey = Object.hasOwn(modelRead.model, modelProp)
@@ -307,7 +325,10 @@ export class FormFillTracker {
               modelProp,
               hasModelKey,
               previousModelValue: hasModelKey ? clonePlainValue(modelRead.model[modelProp]) : undefined,
+              previousFormModel,
             }
+          } else {
+            modelMeta = {previousFormModel}
           }
         }
       } catch {
@@ -347,6 +368,20 @@ export class FormFillTracker {
     const state = this.ensureTurn(turnId)
     state.undone = false
     this.scanFormContainer(turnId, element)
+    if (typeof Element !== 'undefined' && element instanceof Element && before.previousFormModel) {
+      const fKey = this.formBaselineKey(element)
+      const container = this.formBaselineContainer(element)
+      const currentInstance = formInstance(element)
+      const existingForm = this.baselineByForm.get(fKey)
+      if (!existingForm || existingForm.container !== container ||
+          !existingForm.container.isConnected || existingForm.instance !== currentInstance) {
+        this.baselineByForm.set(fKey, {
+          container,
+          instance: currentInstance,
+          model: clonePlainValue(before.previousFormModel),
+        })
+      }
+    }
     if (!Object.hasOwn(state.previousFields, fieldKey)) {
       if (typeof Element !== 'undefined' && element instanceof Element) {
         const bKey = this.baselineKey(element, fieldKey)
@@ -495,29 +530,81 @@ export class FormFillTracker {
         return false
       }
     }
-    const clearUndoneBaselines = (): void => {
+    const clearUndoneBaselines = (wholeFormContainer: Element | null, wholeFormInstance: string | null): void => {
       for (const entry of entries) {
         const bKey = this.baselineKey(entry.element, entry.fieldKey)
         const held = this.baselineByField.get(bKey)
         if (held?.element === entry.element) this.baselineByField.delete(bKey)
+        const fKey = this.formBaselineKey(entry.element)
+        const heldForm = this.baselineByForm.get(fKey)
+        if (heldForm && heldForm.container === this.formBaselineContainer(entry.element)) {
+          this.baselineByForm.delete(fKey)
+        }
+      }
+      if (wholeFormContainer) {
+        for (const [bKey, held] of this.baselineByField) {
+          if (this.formBaselineContainer(held.element) === wholeFormContainer &&
+              formInstance(held.element) === wholeFormInstance) {
+            this.baselineByField.delete(bKey)
+          }
+        }
+        for (const other of this.turns.values()) {
+          if (other !== state && !other.undone && other.formContainer === wholeFormContainer) {
+            other.undone = true
+          }
+        }
       }
     }
     if (options.restoreFormModel && options.readFormModel) {
-      const anchor = entries[0]!.element as ElementLike
+      const anchorEl = entries[0]!.element
+      const anchor = anchorEl as ElementLike
       const modelRead = options.readFormModel(anchor)
       if (modelRead) {
         const values: Record<string, unknown> = {}
-        const unset: string[] = []
-        const allMappable = entries.every(entry => {
-          if (!entry.modelTracked || !entry.modelProp || entry.modelProp === 'id') return false
-          if (entry.hasModelKey) {
-            if (!Object.hasOwn(modelRead.model, entry.modelProp)) return false
-            values[entry.modelProp] = clonePlainValue(entry.previousModelValue)
-            return true
+        const unsetSet = new Set<string>()
+        const allMappable = entries.every(entry =>
+          Boolean(entry.modelTracked && entry.modelProp && entry.modelProp !== 'id'))
+        const fKey = this.formBaselineKey(anchorEl)
+        const anchorContainer = this.formBaselineContainer(anchorEl)
+        const anchorInstance = formInstance(anchorEl)
+        const formBaseline = this.baselineByForm.get(fKey)
+        const hasWholeBaseline = Boolean(
+          allMappable && formBaseline &&
+          formBaseline.container === anchorContainer &&
+          formBaseline.container.isConnected &&
+          formBaseline.instance === anchorInstance,
+        )
+        if (hasWholeBaseline && formBaseline) {
+          const skipWholeKey = (key: string): boolean =>
+            !key || key === 'id' || key === '__proto__' || key === 'constructor' || key === 'prototype' ||
+            this.redactor.isSensitiveName(key) || modelRead.withheld.includes(key)
+          for (const [key, baseVal] of Object.entries(formBaseline.model)) {
+            if (skipWholeKey(key)) continue
+            if (baseVal === undefined) {
+              if (Object.hasOwn(modelRead.model, key)) unsetSet.add(key)
+              continue
+            }
+            if (!Object.hasOwn(modelRead.model, key) ||
+                canonicalJson(modelRead.model[key]) !== canonicalJson(baseVal)) {
+              values[key] = clonePlainValue(baseVal)
+            }
           }
-          unset.push(entry.modelProp)
-          return true
-        })
+          for (const key of Object.keys(modelRead.model)) {
+            if (skipWholeKey(key) || Object.hasOwn(values, key) || unsetSet.has(key)) continue
+            if (!Object.hasOwn(formBaseline.model, key) || formBaseline.model[key] === undefined) {
+              unsetSet.add(key)
+            }
+          }
+        } else if (allMappable) {
+          for (const entry of entries) {
+            if (entry.hasModelKey) {
+              values[entry.modelProp] = clonePlainValue(entry.previousModelValue)
+            } else {
+              unsetSet.add(entry.modelProp)
+            }
+          }
+        }
+        const unset = [...unsetSet]
         if (allMappable && (Object.keys(values).length > 0 || unset.length > 0)) {
           const ok = await options.restoreFormModel(anchor, {
             expected: modelRead.model,
@@ -527,7 +614,7 @@ export class FormFillTracker {
           })
           if (ok) {
             state.undone = true
-            clearUndoneBaselines()
+            clearUndoneBaselines(hasWholeBaseline ? anchorContainer : null, anchorInstance)
             options.onRestored?.()
             return true
           }
@@ -570,7 +657,7 @@ export class FormFillTracker {
       }
     }
     state.undone = true
-    clearUndoneBaselines()
+    clearUndoneBaselines(null, null)
     options.onRestored?.()
     return true
   }
@@ -578,5 +665,6 @@ export class FormFillTracker {
   clear(): void {
     this.turns.clear()
     this.baselineByField.clear()
+    this.baselineByForm.clear()
   }
 }

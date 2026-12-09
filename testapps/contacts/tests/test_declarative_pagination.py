@@ -208,6 +208,91 @@ class DeclarativePaginationContractTests(unittest.TestCase):
             self.assertFalse(res.truncated)
             self.assertEqual(len(res.rows), 25)
 
+    def test_unpaginated_envelope_total_marks_partial_page_truncation(self):
+        client = DeclarativeRestClient(self.srv.origin, api_token="tok-1")
+        # Default /api/page returns 10 rows with data.total = 25 even when pagination is None.
+        res_nested = client.get_collection_result("/api/page", collection_key="data.list", pagination=None)
+        self.assertTrue(res_nested.truncated)
+        self.assertEqual(res_nested.truncated_reason, "partial_page")
+        self.assertEqual(res_nested.fetched_rows, 10)
+        self.assertEqual(res_nested.total_rows, 25)
+
+        # Explicit style="none" with total_path also marks truncation when total_rows > len(rows).
+        res_explicit = client.get_collection_result(
+            "/api/offset",
+            collection_key="results",
+            pagination=PaginationSpec(style="none", total_path="count"),
+        )
+        self.assertTrue(res_explicit.truncated)
+        self.assertEqual(res_explicit.truncated_reason, "partial_page")
+        self.assertEqual(res_explicit.fetched_rows, 10)
+        self.assertEqual(res_explicit.total_rows, 25)
+
+        # When all rows fit in one response (limit=30 -> 25 rows, count=25), truncated stays False.
+        res_complete = client.get_collection_result(
+            "/api/offset",
+            collection_key="results",
+            params={"limit": 30},
+            pagination=None,
+        )
+        self.assertFalse(res_complete.truncated)
+        self.assertEqual(res_complete.truncated_reason, "")
+        self.assertEqual(res_complete.fetched_rows, 25)
+        self.assertEqual(res_complete.total_rows, 25)
+
+        # EntityReadPort consistency AND DeclarativeReadExecutor.execute() list tool surface truncation.
+        spec = EntitySpec(
+            name="items",
+            label="Items",
+            fields=(
+                FieldSpec("id", "ID", kind="integer", required=True),
+                FieldSpec("name", "Name", required=True),
+            ),
+            list_endpoint="/api/page",
+            collection_key="data.list",
+            list_tool_name="list_items",
+            pagination=None,
+        )
+        executor = DeclarativeReadExecutor(
+            application_id="test.unpaged", client=client, entities=(spec,), pages=()
+        )
+        port = DeclarativeEntityReadPort(executor, (spec,), application_id="test.unpaged")
+        ent = port.catalog().entities[0]
+        page = port.query(EntityQuery(entity=ent, fields=port.fields(ent), filters=(), offset=0, limit=20))
+        self.assertIn("truncated (partial_page)", page.consistency)
+
+        list_res = executor.execute("list_items", {})
+        self.assertEqual(
+            list_res.content["completeness"],
+            {"source_complete": False, "result_truncated": True, "incomplete_reason": "partial_page"},
+        )
+        self.assertEqual(list_res.content["source_total"], 25)
+        self.assertFalse(list_res.audit["source_complete"])
+        self.assertFalse(list_res.evidence[0].covers_whole_scope)
+
+        # Multi-scene style="none" and server-capped paginated reads also mark partial_page truncation.
+        res_scene = client.get_collection_result(
+            "/api/page",
+            collection_key="data.list",
+            params={"pageSize": 5},
+            pagination=PaginationSpec(style="none", scene_param="sceneType", scene_values=(1,)),
+        )
+        self.assertTrue(res_scene.truncated)
+        self.assertEqual(res_scene.truncated_reason, "partial_page")
+        self.assertEqual(res_scene.fetched_rows, 5)
+        self.assertEqual(res_scene.total_rows, 8)
+
+        # Server silently caps pageSize=200 to 10 when param not honored -> infer total & mark partial_page.
+        res_capped = client.get_collection_result(
+            "/api/page",
+            collection_key="data.list",
+            pagination=PaginationSpec(style="page", page_size=200, size_param="ignoredSize"),
+        )
+        self.assertTrue(res_capped.truncated)
+        self.assertEqual(res_capped.truncated_reason, "partial_page")
+        self.assertEqual(res_capped.fetched_rows, 10)
+        self.assertEqual(res_capped.total_rows, 25)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -573,6 +573,124 @@ describe('ACC-13 + UX-03 + UX-05: form fill tracking, undoFormFill, restricted c
       allowInvalid: true,
     })
   })
+
+  it('restores cascade-derived and cleared model fields back to whole-form baseline across turns', async () => {
+    document.body.innerHTML = ''
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.innerHTML = `
+      <form class="el-form">
+        <label for="c-cust">客户</label>
+        <input id="c-cust" role="combobox" readonly aria-controls="lb-c-cust" value="" />
+        <ul id="lb-c-cust" role="listbox"><li role="option" aria-selected="false">合成星河</li></ul>
+        <label for="c-note">备注</label>
+        <input id="c-note" name="remark" type="text" value="初始备注" />
+      </form>
+    `
+    document.body.appendChild(dialog)
+    const custInput = document.getElementById('c-cust') as HTMLInputElement
+    const noteInput = document.getElementById('c-note') as HTMLInputElement
+    for (const el of [custInput, noteInput]) {
+      el.getBoundingClientRect = () => ({width: 140, height: 28} as DOMRect)
+    }
+
+    const tracker = new FormFillTracker(redactor)
+    const model: Record<string, unknown> = {
+      id: 77,
+      customerId: undefined,
+      price: 100,
+      legacyCoupon: 'VIP-OLD',
+      remark: '初始备注',
+      password: 'secret',
+    }
+    const readFormModel = () => ({
+      model: Object.fromEntries(
+        Object.entries(model).filter(([k, v]) => k !== 'password' && v !== undefined),
+      ),
+      items: [
+        {prop: 'customerId', label: '客户', display: ''},
+        {prop: 'price', label: '单价', display: ''},
+        {prop: 'remark', label: '备注', display: ''},
+      ],
+      mode: 'update' as const,
+      record_id: '77',
+      title: '编辑订单',
+      check: 'chk-cascade',
+      withheld: ['password'],
+      invalid: [],
+    })
+    const restoreCalls: unknown[] = []
+    const restoreFormModel = vi.fn(async (_el: unknown, req: unknown) => {
+      restoreCalls.push(req)
+      const typed = req as {values?: Record<string, unknown>; unset?: string[]; allowInvalid?: boolean}
+      expect(typed.allowInvalid).toBe(true)
+      for (const [k, v] of Object.entries(typed.values ?? {})) model[k] = v
+      for (const k of typed.unset ?? []) model[k] = undefined
+      return true
+    })
+
+    // Turn 1: selecting customer triggers reactive @change cascade that mutates price,
+    // adds derived discount, and clears legacyCoupon to undefined.
+    const beforeCustT1 = tracker.captureCurrentValue(custInput, readFormModel)
+    model.customerId = 42
+    model.price = 88
+    model.discount = 0.88
+    delete model.legacyCoupon
+    custInput.value = '合成星河'
+    tracker.recordApplied('t-cascade-1', '客户', custInput, beforeCustT1, '合成星河')
+
+    // Turn 2: editing remark on the same open form must retain Turn 1's whole-form baseline!
+    const beforeNoteT2 = tracker.captureCurrentValue(noteInput, readFormModel)
+    model.remark = '第二轮备注'
+    noteInput.value = '第二轮备注'
+    tracker.recordApplied('t-cascade-2', '备注', noteInput, beforeNoteT2, '第二轮备注')
+
+    await expect(tracker.undoTurn('t-cascade-2', {readFormModel, restoreFormModel})).resolves.toBe(true)
+    expect(model.id).toBe(77)
+    expect(model.password).toBe('secret')
+    expect(model.customerId).toBeUndefined()
+    expect(model.price).toBe(100)
+    expect(model.legacyCoupon).toBe('VIP-OLD')
+    expect(model.discount).toBeUndefined()
+    expect(model.remark).toBe('初始备注')
+    expect(restoreCalls[0]).toMatchObject({
+      values: {
+        remark: '初始备注',
+        price: 100,
+        legacyCoupon: 'VIP-OLD',
+      },
+      allowInvalid: true,
+    })
+    expect(((restoreCalls[0] as {unset?: string[]}).unset ?? []).sort()).toEqual(['customerId', 'discount'])
+
+    // Regression: editing a cascade-mutated field (price: 100 -> 88 -> 95) must still undo to 100,
+    // and clearing stale per-field baselines allows subsequent manual edits (customerId=99) to be preserved.
+    const priceLabel = document.createElement('label')
+    priceLabel.setAttribute('for', 'c-price')
+    priceLabel.textContent = '单价'
+    const priceInput = document.createElement('input')
+    priceInput.id = 'c-price'
+    priceInput.name = 'price'
+    priceInput.value = '100'
+    priceInput.getBoundingClientRect = () => ({width: 140, height: 28} as DOMRect)
+    dialog.querySelector('form')!.append(priceLabel, priceInput)
+
+    // User manually sets customerId=99 before Turn 3 starts.
+    model.customerId = 99
+    model.price = 100
+    const beforeCustT3 = tracker.captureCurrentValue(custInput, readFormModel)
+    model.customerId = 55
+    model.price = 88 // cascade
+    tracker.recordApplied('t-cascade-3', '客户', custInput, beforeCustT3, '新客户')
+    const beforePriceT3 = tracker.captureCurrentValue(priceInput, readFormModel)
+    model.price = 95 // direct edit after cascade
+    priceInput.value = '95'
+    tracker.recordApplied('t-cascade-3', '单价', priceInput, beforePriceT3, '95')
+
+    await expect(tracker.undoTurn('t-cascade-3', {readFormModel, restoreFormModel})).resolves.toBe(true)
+    expect(model.customerId).toBe(99)
+    expect(model.price).toBe(100)
+  })
 })
 
 describe('hidden overlay ancestors and zero-rect browser dialogs', () => {

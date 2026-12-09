@@ -46,7 +46,7 @@ from web_operation_agent.business.page_entries import (
 from web_operation_agent.business.runtime import BusinessToolResult
 from web_operation_agent.execution.events import observed_interval
 from web_operation_agent.state.identity import OperationContext
-from .declarative_client import CollectionReadResult, DeclarativeRestClient
+from .declarative_client import CollectionReadResult, DeclarativeRestClient, strip_secret_fields
 from .declarative_writes import DeclarativeTypedWriteHandler, TypedWriteSpec
 from .openapi import EntitySpec, PageSpec
 
@@ -278,7 +278,12 @@ class DeclarativeReadExecutor:
         if spec is None:
             raise BusinessToolError("unknown entity")
         if spec.row_fetcher is not None:
-            rows = spec.row_fetcher(self)
+            raw_rows = spec.row_fetcher(self)
+            rows = (
+                [strip_secret_fields(r, extra_secret_keys=spec.secret_fields) if isinstance(r, dict) else r for r in raw_rows]
+                if spec.secret_fields
+                else raw_rows
+            )
             return CollectionReadResult(rows=rows, truncated=False, fetched_rows=len(rows), total_rows=len(rows))
         req_keys = tuple(f.name for f in spec.fields if f.in_entity and f.required)
         return self.client.get_collection_result(
@@ -288,6 +293,7 @@ class DeclarativeReadExecutor:
             required_keys=req_keys,
             params=params,
             pagination=spec.pagination,
+            extra_secret_keys=spec.secret_fields,
         )
 
     @observed_interval("application")
@@ -335,7 +341,10 @@ class DeclarativeReadExecutor:
         query = args.get(spec.list_filter_param, "") if spec.list_filter_param else ""
         if not isinstance(query, str) or len(query) > 120 or re.search(r"[\x00-\x1f\x7f]", query):
             raise BusinessToolError(f"{spec.list_filter_param or 'query'} must be a string of at most 120 characters")
-        source, filter_field, id_field = self.fetch_rows(spec.name), (spec.list_filter_field or spec.name_field), spec.id_field
+        read_result = self.fetch_rows_result(spec.name)
+        source, filter_field, id_field = read_result.rows, (spec.list_filter_field or spec.name_field), spec.id_field
+        source_complete = not read_result.truncated
+        source_total = read_result.total_rows if read_result.total_rows is not None else len(source)
         matched = [
             {**raw, **({"ui_path": spec.detail_route_template.format(id=raw[id_field])} if spec.detail_route_template else {})}
             for raw in source if not query or query.casefold() in str(raw.get(filter_field, "")).casefold()
@@ -344,7 +353,7 @@ class DeclarativeReadExecutor:
         conditions = (f"{filter_field} case-insensitive substring {query!r}",) if query else ("no filter",)
         scope = self._scope(context)
         origin = Origin(kind="typed", reference=name, observed_at=datetime.now(timezone.utc).isoformat(), scope=scope + "; " + "; ".join(conditions))
-        evidence: list[Any] = [QueryEvidence(evidence_id="query#1", origin=origin, collection=spec.name, looked_for=query, conditions=conditions, matched_count=len(matched), records_scanned=len(source), covers_whole_scope=True)]
+        evidence: list[Any] = [QueryEvidence(evidence_id="query#1", origin=origin, collection=spec.name, looked_for=query, conditions=conditions, matched_count=len(matched), records_scanned=len(source), covers_whole_scope=source_complete)]
         ev_fields, ref_prefix = tuple(f.name for f in spec.fields if f.name != id_field and f.in_entity and not f.is_secret), (spec.subject_reference or spec.name)
         for row in matched:
             for field in ev_fields:
@@ -354,8 +363,18 @@ class DeclarativeReadExecutor:
                 else:
                     evidence.append(RecordEvidence(evidence_id=f"record#{len(evidence)}", origin=origin, record_id=f"{ref_prefix}/{row[id_field]}", field_name=field, field_meaning=field, field_was_read=False))
         return BusinessToolResult(
-            content={spec.collection_key or spec.name: matched, "matched_count": len(matched), "source_total": len(source), "scope": scope, "completeness": {"source_complete": True, "result_truncated": False, "incomplete_reason": ""}},
-            audit={"application": self.application_id, "operation": name, "returned_count": len(matched), "source_complete": True},
+            content={
+                spec.collection_key or spec.name: matched,
+                "matched_count": len(matched),
+                "source_total": source_total,
+                "scope": scope,
+                "completeness": {
+                    "source_complete": source_complete,
+                    "result_truncated": read_result.truncated,
+                    "incomplete_reason": read_result.truncated_reason,
+                },
+            },
+            audit={"application": self.application_id, "operation": name, "returned_count": len(matched), "source_complete": source_complete},
             allowed_routes=routes, evidence=tuple(evidence),
         )
 

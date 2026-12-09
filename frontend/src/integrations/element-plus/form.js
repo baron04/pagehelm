@@ -584,7 +584,7 @@ export async function restoreElFormModel(element, request, {findComponent, readM
   const values = cloneElFormModel(request.values)
   const badKey = key => key === 'id' || key === '__proto__' || key === 'constructor' || key === 'prototype' || FORM_SECRET.test(key)
   if (!model || values.unreadable || values.withheld.length || Object.keys(values.data).some(key =>
-      badKey(key) || !Object.hasOwn(model, key))) return false
+      badKey(key) || (!allowInvalid && !Object.hasOwn(model, key)))) return false
   const unset = []
   for (const key of rawUnset) {
     if (typeof key !== 'string' || !key || badKey(key) || Object.hasOwn(values.data, key)) return false
@@ -615,13 +615,23 @@ export async function restoreElFormModel(element, request, {findComponent, readM
     }
     return val
   }
-  try {
+  const applyBaselineValues = () => {
+    for (const key of unset) model[key] = undefined
     for (const key of keys) {
       model[key] = cloneFormValue(values.data[key])
     }
-    for (const key of unset) model[key] = undefined
+  }
+  try {
+    applyBaselineValues()
     await Promise.resolve()
     if (allowInvalid) {
+      const mid = readModel(element)
+      if (mid && !mid.unreadable && !sameElFormStructure(mid.model, expected)) {
+        // Reactive watchers triggered by unsetting/restoring a driving key can overwrite
+        // derived fields in the first microtask; one idempotent reapply settles them.
+        applyBaselineValues()
+        await Promise.resolve()
+      }
       if (typeof clearValidate === 'function') {
         try { clearValidate([...keys, ...unset]) } catch { clearValidate() }
       }

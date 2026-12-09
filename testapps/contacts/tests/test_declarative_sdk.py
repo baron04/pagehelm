@@ -364,6 +364,174 @@ class DeclarativeSDKTests(unittest.TestCase):
         self.assertEqual(items.detail_key, "item")
         self.assertEqual(FRONTEND_PRESETS["element-plus"].helpers_dir, "frontend/src/integrations/element-plus")
 
+    def test_openapi_respects_read_only_write_only_and_password_format(self):
+        doc = {
+            "openapi": "3.0.3",
+            "paths": {
+                "/api/accounts": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "accounts": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "object",
+                                                        "required": ["id", "name"],
+                                                        "properties": {
+                                                            "id": {"type": "integer", "title": "ID"},
+                                                            "name": {"type": "string", "title": "Account Name"},
+                                                            "creator": {
+                                                                "type": "string",
+                                                                "title": "Creator",
+                                                                "readOnly": True,
+                                                            },
+                                                            "pin": {
+                                                                "type": "string",
+                                                                "title": "Unlock Code",
+                                                                "format": "PASSWORD",
+                                                            },
+                                                            "recovery_answer": {
+                                                                "type": "string",
+                                                                "title": "Recovery Answer",
+                                                                "writeOnly": True,
+                                                            },
+                                                        },
+                                                    },
+                                                }
+                                            },
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    }
+                },
+                "/api/accounts/{id}": {
+                    "get": {"responses": {"200": {"description": "OK"}}},
+                    "put": {"responses": {"200": {"description": "Updated"}}},
+                },
+            },
+        }
+        entities = entities_from_openapi(
+            doc,
+            default_read_scope="accounts:read",
+            default_write_scope="accounts:write",
+        )
+        self.assertEqual(len(entities), 1)
+        accounts = entities[0]
+        by_name = {f.name: f for f in accounts.fields}
+        self.assertEqual(set(by_name), {"id", "name", "creator"})
+        self.assertNotIn("pin", by_name)
+        self.assertNotIn("recovery_answer", by_name)
+        self.assertTrue(by_name["name"].updateable)
+        self.assertFalse(by_name["creator"].updateable)
+        self.assertFalse(by_name["creator"].in_form)
+        self.assertTrue(by_name["creator"].in_entity)
+        self.assertEqual(accounts.secret_fields, frozenset({"pin", "recovery_answer"}))
+
+        # Runtime list & detail reads must strip OpenAPI password/writeOnly fields even when names lack "secret"/"password".
+        class _AccServer:
+            def __init__(self):
+                class H(BaseHTTPRequestHandler):
+                    def log_message(self, fmt, *args):
+                        return None
+
+                    def do_GET(self):
+                        if self.path == "/api/accounts":
+                            body = json.dumps({
+                                "accounts": [
+                                    {
+                                        "id": 1,
+                                        "name": "Ops",
+                                        "creator": "admin",
+                                        "pin": "987654",
+                                        "recovery_answer": "blue-cat",
+                                    }
+                                ]
+                            }).encode("utf-8")
+                        elif self.path == "/api/accounts/1":
+                            body = json.dumps({
+                                "id": 1,
+                                "name": "Ops",
+                                "creator": "admin",
+                                "pin": "987654",
+                                "recovery_answer": "blue-cat",
+                            }).encode("utf-8")
+                        else:
+                            self.send_response(404)
+                            self.end_headers()
+                            return
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+                self.origin = f"http://127.0.0.1:{self._httpd.server_port}"
+                self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+
+            def __enter__(self):
+                self._thread.start()
+                return self
+
+            def __exit__(self, *_exc):
+                self._httpd.shutdown()
+                self._httpd.server_close()
+
+        entities_with_tool = entities_from_openapi(
+            doc,
+            entity_overrides={"accounts": {"list_tool_name": "list_accounts"}},
+            default_read_scope="accounts:read",
+            default_write_scope="accounts:write",
+        )
+        spec = DeclarativeAppSpec(
+            application_id="accounts-app",
+            display_name="Accounts",
+            entities=entities_with_tool,
+            pages=(),
+            page_resolver=lambda _c: ResolvedActor("u-1", frozenset({"accounts:read", "accounts:write"})),
+            delegated_resolver=lambda: ResolvedActor("u-1", frozenset({"accounts:read", "accounts:write"})),
+            default_read_scope="accounts:read",
+            default_write_scope="accounts:write",
+        )
+        with _AccServer() as acc_srv:
+            adapter = DeclarativeApplicationAdapter(
+                spec,
+                acc_srv.origin,
+                api_token="tok-acc",
+                allow_mutations=True,
+                convention_updates=True,
+                mutation_journal=MemoryMutationJournal(),
+            )
+            op_spec = next(
+                s for s in adapter.ports.operations.operation_registry.specs
+                if s.name == "update_record" and s.entity == "accounts"
+            )
+            self.assertEqual(op_spec.field_labels, ("Account Name",))
+            upd_def = next(d for d in adapter.ports.operations.tools.definitions if d.name == "update_record")
+            self.assertNotIn("Creator", upd_def.description)
+            self.assertNotIn("creator", upd_def.input_json)
+
+            principal = adapter.identity.bind(adapter.identity.page_identity("sid=ok"), delegation_id="d-acc")
+            list_res = adapter._executor.execute("list_accounts", {}, context=_op_ctx(principal))
+            dumped = json.dumps(list_res.content, ensure_ascii=False)
+            self.assertNotIn("987654", dumped)
+            self.assertNotIn("blue-cat", dumped)
+            self.assertNotIn("pin", dumped)
+            self.assertNotIn("recovery_answer", dumped)
+
+            rec = adapter._executor.client.get_record(
+                "/api/accounts/1", extra_secret_keys=entities_with_tool[0].secret_fields
+            )
+            self.assertEqual(rec, {"id": 1, "name": "Ops", "creator": "admin"})
+
     def test_identity_port_fail_closed_permissions_and_bounded_caches(self):
         self.assertEqual(ResolvedActor("u-1").permissions, frozenset())
         self.assertEqual(ResolvedActor("u-1", None).permissions, frozenset())

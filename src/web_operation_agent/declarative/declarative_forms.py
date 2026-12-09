@@ -101,7 +101,7 @@ class DeclarativeFormPort:
             reference=form.reference, title=form.title, route=form.route,
             fields=tuple(
                 ApplicationFormField(f.name, f.label, kind=f.form_kind, controls=f.controls, required=f.required, choices=f.choices, binding=f.binding)
-                for f in form.fields if f.in_form
+                for f in form.fields if f.in_form and not f.is_secret
             ),
             scope=form.scope_description, control_scope=form.control_scope, submit_label=form.submit_label,
         )

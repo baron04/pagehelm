@@ -966,7 +966,10 @@ export function executePageCommand(ctx: TurnControllerContext, command: ActionCo
           if (el) {
             ctx.formFillTracker.scanFormContainer(turnId, el)
             const key = ctx.formFillTracker.resolveFieldKey(el, ref)
-            const cur = ctx.formFillTracker.captureCurrentValue(el)
+            const cur = ctx.formFillTracker.captureCurrentValue(
+              el,
+              node => readPageFormModel(node, ctx.page.formModelReader, ctx.page.sourceAccepter).read,
+            )
             ctx.formFillTracker.recordApplied(turnId, key, el, cur, cur.value)
           }
         } catch {
@@ -992,7 +995,9 @@ export function executePageCommand(ctx: TurnControllerContext, command: ActionCo
       const element = ctx.page.element(command.args?.ref)
       if (!ctx.restoreElementFormModel) throw new Error('bad_arguments: form restoration unavailable')
       const validating = command.args?.kind === 'validate'
-      const request = validating ? {expected: ctx.page.formModel(command.args?.ref)?.model, values: {}} : command.args
+      const request = validating
+        ? {expected: ctx.page.formModel(command.args?.ref)?.model, values: {}}
+        : {expected: command.args?.expected, values: command.args?.values}
       return ctx.restoreElementFormModel(element, request).then(ok => {
         if (!ok && !validating) throw new Error('bad_arguments: form restoration or validation failed')
         const form = ctx.page.formModel(command.args?.ref)

@@ -2,7 +2,7 @@ import {afterEach, describe, expect, it} from 'vitest'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
 import {annotateElRangeEndControls, isElDateRangeInput, isElMonthRangeInput, isElRangePickerInput, nativeMonthRangeCell, nativeMonthRangeStep, nativeRangeDateCell, nativeRangeDateStep} from '../src/integrations/element-plus/date-picker.js'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
-import {annotateElRequiredControls, installElOverlayOffset, pressElConfirmButton, readElConfirmBox, readElFormFacets} from '../src/integrations/element-plus/form.js'
+import {annotateElRequiredControls, installElOverlayOffset, pressElConfirmButton, readElConfirmBox, readElFormFacets, readElFormModel, restoreElFormModel} from '../src/integrations/element-plus/form.js'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
 import {findElSelectWrapperForClick, resolveElControlElement} from '../src/integrations/element-plus/select.js'
 // @ts-expect-error Generic Element Plus modules ship as framework-free JS.
@@ -369,5 +369,90 @@ describe('generic Element Plus integration helpers', () => {
     expect(out[0]).toBe('[1]<input id=req-code aria-required="true" />')
     expect(out[1]).toBe('[2]<button>辅助 />')
     expect(out[2]).toBe('[3]<input id=opt-remark />')
+  })
+
+  it('restores deleted and cascade-derived keys in restoreElFormModel when allowInvalid=true', async () => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const form = document.createElement('form')
+    form.className = 'el-form'
+    const input = document.createElement('input')
+    form.appendChild(input)
+    dialog.appendChild(form)
+    document.body.appendChild(dialog)
+    cleanups.push(() => dialog.remove())
+    for (const el of [dialog, form, input]) {
+      el.getBoundingClientRect = () => ({width: 200, height: 40, top: 0, bottom: 40, left: 0, right: 200, x: 0, y: 0, toJSON: () => ({})})
+    }
+
+    const model: Record<string, unknown> = {
+      id: 12,
+      customerId: 42,
+      price: 88,
+      discount: 0.9,
+      password: 'secret',
+    }
+    const owner = {type: {name: 'Page'}, isMounted: true, isUnmounted: false, isDeactivated: false, appContext: {}, job: {flags: 0}, subTree: {}}
+    const elForm = {
+      ...owner,
+      type: {name: 'ElForm'},
+      props: {model},
+      exposed: {clearValidate: () => undefined, validate: async () => true},
+      subTree: {el: form},
+    }
+    const findComponent = (el: Element, name: string) =>
+      el === form && name === 'ElForm' ? {owner, instance: elForm} : undefined
+    const readModel = (el: Element) => readElFormModel(el, {findComponent})
+
+    const before = readModel(input)
+    const ok = await restoreElFormModel(
+      input,
+      {
+        expected: before.model,
+        values: {price: 100, legacyCoupon: 'VIP-OLD'},
+        unset: ['customerId', 'discount'],
+        allowInvalid: true,
+      },
+      {findComponent, readModel},
+    )
+    expect(ok).toBe(true)
+    expect(model.id).toBe(12)
+    expect(model.password).toBe('secret')
+    expect(model.price).toBe(100)
+    expect(model.legacyCoupon).toBe('VIP-OLD')
+    expect(model.customerId).toBeUndefined()
+    expect(model.discount).toBeUndefined()
+
+    // Reactive watcher simulation: clearing customerId schedules a microtask that clobbers price -> 0.
+    // Idempotent second reapply in restoreElFormModel settles price back to 100.
+    const backing: Record<string, unknown> = {id: 12, customerId: 42, price: 88, password: 'secret'}
+    let watcherRuns = 0
+    const reactiveModel = new Proxy(backing, {
+      set(target, prop, value) {
+        const prev = target[prop as string]
+        target[prop as string] = value
+        if (prop === 'customerId' && prev !== value && value === undefined) {
+          watcherRuns += 1
+          queueMicrotask(() => { target.price = 0 })
+        }
+        return true
+      },
+    })
+    elForm.props.model = reactiveModel
+    const beforeReactive = readModel(input)
+    const okReactive = await restoreElFormModel(
+      input,
+      {
+        expected: beforeReactive.model,
+        values: {price: 100},
+        unset: ['customerId'],
+        allowInvalid: true,
+      },
+      {findComponent, readModel},
+    )
+    expect(okReactive).toBe(true)
+    expect(watcherRuns).toBe(1)
+    expect(backing.customerId).toBeUndefined()
+    expect(backing.price).toBe(100)
   })
 })
