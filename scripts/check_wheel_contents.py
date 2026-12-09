@@ -35,7 +35,6 @@ DISTRIBUTIONS = {
             "web_operation_agent/business/dispatch_evidence.py",
             "web_operation_agent/execution/events.py",
             "web_operation_agent/goal/read_tools.py",
-            "web_operation_agent/goal/read_schemas.py",
             "web_operation_agent/goal/resolve/read_evidence.py",
             "web_operation_agent/execution/action_admission.py",
             "web_operation_agent/execution/harness.py",
