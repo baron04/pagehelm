@@ -26,7 +26,7 @@ MODEL_STEPS = 24
 _FORM_BATCH_FIELDS = 20
 #: How long a page is left alone before it is looked at again: while something it reads is
 #: still on its way, and between the two looks that must agree once nothing is.
-_PENDING_MS, _LOOK_MS = 400, 150
+_PENDING_MS, _LOOK_MS = 1500, 150
 #: Looks a page that keeps changing is given before it is taken as it is.
 _STILL_LOOKS = 2
 _MARK = re.compile(r"^\s*\*?\[(\d+)\]")

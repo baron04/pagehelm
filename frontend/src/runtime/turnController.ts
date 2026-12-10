@@ -612,7 +612,10 @@ async function rejectWithoutWriteGuard(ctx: TurnControllerContext, action: Actio
   // still covers this wait with ample margin, reuse it without another network round-trip
   // while keeping `write_guard_held` intact for post-action verification.
   if (action.command.action === 'wait_for') {
-    const waitMs = Math.min(Math.max(Number(action.command.args?.ms || 1000), 0), 10_000)
+    const raw = action.command.args?.ms
+    const invalid = raw === null || typeof raw === 'boolean' || raw === ''
+    const rawMs = raw === undefined ? 1000 : invalid ? Number.NaN : Number(raw)
+    const waitMs = Number.isFinite(rawMs) ? Math.min(Math.max(rawMs, 0), 10_000) : 10_000
     if (ctx.writeGuardUntil > Date.now() + waitMs + WAIT_GUARD_REUSE_MARGIN_MS) return false
   }
   ctx.writeGuardUntil = 0
@@ -1045,16 +1048,21 @@ export function executePageCommand(ctx: TurnControllerContext, command: ActionCo
   }
   const agentEndpoint = ctx.config?.endpoint ? String(ctx.config.endpoint).replace(/\/$/, '') : ''
   const isGoto = command.action === 'goto'
+  const checkRoute = isGoto || (command.action === 'wait_for' && command.args?.until === 'ready')
   return executeCommand(command, () => ctx.page, ctx.config ?? {},
     ctx.openPage ? url => ctx.openInApplication(url) : undefined, {
       panelContainer: ctx.panelContainer,
       ...(isGoto ? {maxWaitMs: GOTO_SETTLE_MAX_WAIT_MS, longTailMs: GOTO_SETTLE_LONG_TAIL_MS} : {}),
       isBusy: () => {
         try {
-          const state = ctx.page.readiness()
-          if (state.blocked) return false
-          if (state.pending) return true
-          return isGoto && typeof ctx.page.routeReady === 'function' ? !ctx.page.routeReady() : false
+          const page = ctx.page
+          const runCached = page.observationCacheRunner ?? (<T>(fn: () => T) => fn())
+          return runCached(() => {
+            const state = page.readiness()
+            if (state.blocked) return false
+            if (state.pending) return true
+            return checkRoute && typeof page.routeReady === 'function' ? !page.routeReady() : false
+          })
         } catch { return false }
       },
       ignoreUrl: (url: string) => Boolean(agentEndpoint && url.startsWith(agentEndpoint)) ||

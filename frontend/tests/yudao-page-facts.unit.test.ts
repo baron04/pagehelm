@@ -1885,6 +1885,46 @@ describe('native editor mode is current application state', () => {
     expect(facts.readPageRoute()).toBeUndefined()
   })
 
+  it('short-circuits readPageRoute before VNode walk while pending/loading and skips primaryReady without auxForbidden', async () => {
+    const {instance, section} = mountedPage('/crm/contract', 'CrmContract')
+    let subTreeReads = 0
+    Object.defineProperty(instance, 'subTree', {
+      configurable: true,
+      get() {
+        subTreeReads += 1
+        return {children: [{el: section}]}
+      },
+    })
+    const table = document.createElement('div')
+    table.className = 'el-table'
+    table.getBoundingClientRect = () => ({width: 400, height: 200} as DOMRect)
+    section.append(table)
+
+    const facts = createPageFacts()
+    const settleGet = facts.begin('/admin-api/crm/contract/page?pageNo=1&pageSize=10', 'GET')
+    expect(facts.readPageBlocker()).toBe('pending')
+    // Pending read must short-circuit readPageRoute without traversing instance.subTree.
+    expect(facts.readPageRoute()).toBeUndefined()
+    expect(subTreeReads).toBe(0)
+
+    await settleGet?.(200, {code: 0, data: {list: [], total: 0}})
+    // Visible loading mask also short-circuits readPageRoute before traversing instance.subTree.
+    const mask = document.createElement('div')
+    mask.className = 'el-loading-mask'
+    mask.getBoundingClientRect = () => ({width: 200, height: 200} as DOMRect)
+    section.append(mask)
+    expect(facts.readPageBlocker()).toBe('pending')
+    expect(facts.readPageRoute()).toBeUndefined()
+    expect(subTreeReads).toBe(0)
+
+    mask.remove()
+    // Once clear, readPageBlocker() stays false without needing primaryReady() and readPageRoute() succeeds.
+    expect(facts.readPageBlocker()).toBe(false)
+    expect(subTreeReads).toBe(0)
+    expect(facts.readPageRoute()).toBe('/crm/contract')
+    expect(subTreeReads).toBeGreaterThan(0)
+  })
+
   it('indexes sidebar ElMenuItem instances once per withObservationCache pass', () => {
     document.body.innerHTML = ''
     const appEl = document.createElement('div')

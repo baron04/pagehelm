@@ -14,7 +14,7 @@ import {
 } from './navigation'
 import type {Page} from './page'
 import {explicitAttribute, type ElementLike} from './pageModel'
-import {beginPageSettleWatch, type SettleOptions} from './pageSettle'
+import {beginPageSettleWatch, DEFAULT_SETTLE_QUIET_MS, type SettleOptions} from './pageSettle'
 import type {ActionCommand, RuntimeConfig} from './types'
 import browserContract from '@contract/browser_contract.json'
 
@@ -174,9 +174,38 @@ export async function executeCommand(command: ActionCommand, access: PageAccess,
         throw new Error('bad_arguments: select option label must be a string')
       }
       return runSettled(() => access().select(args.ref, String(args.value), args.option_label as string | undefined))
-    case 'wait_for':
-      await sleep(Math.min(Math.max(Number(args.ms || 1000), 0), MAX_WAIT_MS))
+    case 'wait_for': {
+      const raw = args.ms
+      const invalidMs = raw === null || typeof raw === 'boolean' || raw === ''
+      const rawMs = raw === undefined ? 1000 : invalidMs ? Number.NaN : Number(raw)
+      if (!Number.isFinite(rawMs)) {
+        throw new Error('bad_arguments: wait_for ms must be a finite number')
+      }
+      const waitMs = Math.min(Math.max(rawMs, 0), MAX_WAIT_MS)
+      const until = args.until
+      if (until !== undefined && until !== 'ready') {
+        throw new Error('bad_arguments: wait_for until must be ready')
+      }
+      if (waitMs === 0) {
+        return {success: true, message: 'wait completed'}
+      }
+      if (until === 'ready') {
+        const baseQuiet = settleOptions?.quietMs ?? DEFAULT_SETTLE_QUIET_MS
+        const watch = beginPageSettleWatch({
+          ...settleOptions,
+          maxWaitMs: waitMs,
+          ...(waitMs < baseQuiet ? {quietMs: Math.max(10, waitMs)} : {}),
+        })
+        try {
+          const result = await watch.settle()
+          return {success: true, message: result.settled ? 'wait settled' : 'wait completed'}
+        } finally {
+          watch.dispose()
+        }
+      }
+      await sleep(waitMs)
       return {success: true, message: 'wait completed'}
+    }
     case 'scroll': {
       const direction = args.direction
       const pages = args.pages === undefined ? 1 : Number(args.pages)

@@ -169,7 +169,7 @@ class ModelLoopDispatchMixin:
                         "uncertain" if state == "unverified" else "not_dispatched")
             self._page_action_outcome = PageActionOutcome(state, dispatch, code,
                 json.dumps(receipt.to_json(include_diagnostics=False), ensure_ascii=False) if receipt is not None else "",
-                tuple(json.dumps(obs.to_json(), ensure_ascii=False) for obs in observations))
+                tuple(json.dumps(obs.to_json(), ensure_ascii=False) for obs in observations[-4:]))
             return receipt
         if s.terminal_reason:
             return finish(code=s.terminal_reason)
@@ -301,7 +301,7 @@ class ModelLoopDispatchMixin:
                             raise ActionAdmissionRefused("unverified")
                         for refresh in range(2):
                             checkpoint()
-                            settlement = self._dispatch(s, "wait_for", {"ms": 150})
+                            settlement = self._dispatch(s, "wait_for", {"ms": 1800, "until": "ready"})
                             if settlement is None:
                                 raise ActionAdmissionRefused("unverified")
                             observations.append(s.obs)
@@ -675,13 +675,18 @@ class ModelLoopDispatchMixin:
             latest_settled = settled_receipts[-1]
             if getattr(s, "obs", None) is None or latest_settled.observation.epoch > s.obs.epoch:
                 s.obs = latest_settled.observation
+            fresh_summary = (
+                getattr(latest_settled, "observation_summary", None)
+                if getattr(s, "obs", None) is None or latest_settled.observation.epoch >= s.obs.epoch
+                else None
+            )
             turn["settled_action_observation"] = {
                 "action": latest_settled.action,
                 "epoch": s.obs.epoch,
                 "fingerprint": self._page_fingerprint(s.obs),
-                "summary": getattr(latest_settled, "observation_summary", None),
+                "summary": fresh_summary,
             }
-            summary_text = format_observation_summary(getattr(latest_settled, "observation_summary", None))
+            summary_text = format_observation_summary(fresh_summary)
             if summary_text:
                 text += f"\n页面变化摘要：{summary_text}"
         elif result.kind == "page" and not observe_suppressed:

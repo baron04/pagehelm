@@ -207,16 +207,36 @@ def _unrequested_draft_fields(
 
 
 
-def _is_settled_action_receipt(action: str, receipt, *, expected_path: str = "") -> bool:
+def _is_settled_action_receipt(action: str, receipt, *, expected_path: str = "", latest_obs=None) -> bool:
     if action not in {"click", "select", "goto"} or receipt is None or not getattr(receipt, "ok", False):
         return False
-    obs = getattr(receipt, "observation", None)
+    receipt_obs = getattr(receipt, "observation", None)
+    obs = (
+        latest_obs
+        if latest_obs is not None and (receipt_obs is None or getattr(latest_obs, "epoch", 0) >= getattr(receipt_obs, "epoch", 0))
+        else receipt_obs
+    )
     summary = getattr(receipt, "observation_summary", None)
     if obs is None or getattr(obs, "render_state", "") != "ready" or not isinstance(summary, dict) or not summary:
         return False
     if expected_path:
         return urlsplit(obs.url).path == expected_path and getattr(obs, "page_route", "") == expected_path
     return True
+
+
+def _fresh_receipt_summary(receipt, latest_obs=None) -> dict | None:
+    """Return `receipt.observation_summary` only when it matches `latest_obs` (not a stale pending snapshot)."""
+    summary = getattr(receipt, "observation_summary", None)
+    if not isinstance(summary, dict) or not summary:
+        return None
+    receipt_obs = getattr(receipt, "observation", None)
+    if (
+        latest_obs is not None
+        and receipt_obs is not None
+        and getattr(latest_obs, "epoch", 0) > getattr(receipt_obs, "epoch", 0)
+    ):
+        return None
+    return summary
 
 
 def _format_observation_summary(summary: dict | None, handoffs=None) -> str:
@@ -537,7 +557,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
         return bound_data_reads.BoundDataReads(data, operation, checkpoint, turn_context=self._ctx())
 
     # -- the page, through the executor's own dispatch ------------------------------------
-    def _settled(self, s, *, path: str = "", waits: int = 8) -> str:
+    def _settled(self, s, *, path: str = "", waits: int = 4) -> str:
         """Let the page finish what the last step started before it is read again."""
         looks, last = 0, None
         history = s.page.action_observations()
@@ -564,7 +584,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 looks, last = looks + 1, shown
             else:
                 looks, last = 0, None
-            if s.page.execute("wait_for", {"ms": _LOOK_MS if ready else _PENDING_MS}).state != "completed":
+            if s.page.execute("wait_for", {"ms": _LOOK_MS if ready else _PENDING_MS, "until": "ready"}).state != "completed":
                 return "gone"
         return "waiting"
 
@@ -592,11 +612,19 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
         self._last_action_receipt = receipt
         policy_turn = self._ctx().executor_turn
         if receipt is not None:
-            if getattr(receipt, "observation", None) is not None and not isinstance(getattr(type(s), "obs", None), property):
-                s.obs = receipt.observation
+            receipt_obs = getattr(receipt, "observation", None)
+            if (
+                receipt_obs is not None
+                and not isinstance(getattr(type(s), "obs", None), property)
+                and (getattr(s, "obs", None) is None or receipt_obs.epoch > s.obs.epoch)
+            ):
+                s.obs = receipt_obs
             if policy_turn is not None:
-                if isinstance(getattr(receipt, "observation_summary", None), dict) and receipt.observation_summary:
-                    policy_turn["last_observation_summary"] = dict(receipt.observation_summary)
+                fresh_summary = _fresh_receipt_summary(receipt, getattr(s, "obs", None))
+                if fresh_summary is not None:
+                    policy_turn["last_observation_summary"] = dict(fresh_summary)
+                elif getattr(receipt, "observation_summary", None):
+                    policy_turn.pop("last_observation_summary", None)
                 if any(getattr(receipt, k, None) for k in ("applied_fields", "rejected_fields", "previous_fields", "restricted_fields")):
                     _merge_field_outcomes(
                         policy_turn,
@@ -608,7 +636,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
         if outcome.state == "completed":
             if complete_query:
                 summary_note = _format_observation_summary(
-                    getattr(receipt, "observation_summary", None),
+                    _fresh_receipt_summary(receipt, getattr(s, "obs", None)),
                     getattr(getattr(self, "knowledge", None), "handoffs", None),
                 )
                 msg = "查询动作已核验。" + (f"\n{summary_note}" if summary_note else "")
@@ -1099,7 +1127,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             if failed:
                 return failed
             goto_receipt = getattr(self, "_last_action_receipt", None)
-            if _is_settled_action_receipt("goto", goto_receipt, expected_path=path):
+            if _is_settled_action_receipt("goto", goto_receipt, expected_path=path, latest_obs=s.obs):
                 settled = "still"
             else:
                 settled = self._settled(s, path=path)
@@ -1114,7 +1142,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                                       kind="page", state="unverified", dispatch="acknowledged")
             access = self._record_access(s, path)
             handoffs = getattr(getattr(self, "knowledge", None), "handoffs", None)
-            summary_note = _format_observation_summary(getattr(goto_receipt, "observation_summary", None), handoffs)
+            summary_note = _format_observation_summary(_fresh_receipt_summary(goto_receipt, s.obs), handoffs)
             if opening:
                 lines, _hints = _page_lines(s.obs)
                 shown = {m.group(2) for line in lines if (m := _DEPTH.match(line))}
@@ -1130,9 +1158,9 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 if failed:
                     return failed
                 open_receipt = getattr(self, "_last_action_receipt", None)
-                if not _is_settled_action_receipt("click", open_receipt):
+                if not _is_settled_action_receipt("click", open_receipt, latest_obs=s.obs):
                     self._settled(s)
-                open_note = _format_observation_summary(getattr(open_receipt, "observation_summary", None), handoffs)
+                open_note = _format_observation_summary(_fresh_receipt_summary(open_receipt, s.obs), handoffs)
                 msg = "已打开。" + access + f" 已进入“{opening}”表单。" + (f"\n{open_note}" if open_note else "")
                 return LoopToolResult(msg, kind="page", dispatch="acknowledged")
             msg = "已打开。" + access + (f"\n{summary_note}" if summary_note else "")
@@ -1158,7 +1186,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 return failed
             click_receipt = getattr(self, "_last_action_receipt", None)
             if not failed:
-                if not _is_settled_action_receipt("click", click_receipt):
+                if not _is_settled_action_receipt("click", click_receipt, latest_obs=s.obs):
                     self._settled(s)
                 if policy_turn is not None and not tree_query:
                     changed_keys = policy_turn.setdefault("form_changed_keys", set())
@@ -1179,7 +1207,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                     "展开的列表只显示了一部分，在里面点容易点错。") if _control_kind(element) == "〔下拉〕" else "已点击。"
             if not failed:
                 handoffs = getattr(getattr(self, "knowledge", None), "handoffs", None)
-                summary_note = _format_observation_summary(getattr(click_receipt, "observation_summary", None), handoffs)
+                summary_note = _format_observation_summary(_fresh_receipt_summary(click_receipt, s.obs), handoffs)
                 if summary_note:
                     text += "\n" + summary_note
         elif name in ("input", "select"):
@@ -1238,7 +1266,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                         applied={label: value},
                         previous={label: previous_value},
                     )
-                if not (name == "select" and _is_settled_action_receipt("select", act_receipt)):
+                if not (name == "select" and _is_settled_action_receipt("select", act_receipt, latest_obs=s.obs)):
                     self._settled(s, waits=2)
             elif policy_turn is not None:
                 _merge_field_outcomes(
@@ -1249,7 +1277,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             text = "已填入。" if name == "input" else "已选中。"
             if not failed:
                 handoffs = getattr(getattr(self, "knowledge", None), "handoffs", None)
-                summary_note = _format_observation_summary(getattr(act_receipt, "observation_summary", None), handoffs)
+                summary_note = _format_observation_summary(_fresh_receipt_summary(act_receipt, s.obs), handoffs)
                 if summary_note:
                     text += "\n" + summary_note
         elif name == "scroll":
@@ -1750,7 +1778,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                             coalesce_plain = True
                 if not coalesce_plain:
                     last_rcpt = getattr(self, "_last_action_receipt", None)
-                    if not (kind in ("〔下拉〕", "〔单选〕") and _is_settled_action_receipt("select", last_rcpt)):
+                    if not (kind in ("〔下拉〕", "〔单选〕") and _is_settled_action_receipt("select", last_rcpt, latest_obs=s.obs)):
                         self._settled(s, waits=2)
                 if pair and at == 1:
                     committed = _date_pair(anchor, s.obs.elements)

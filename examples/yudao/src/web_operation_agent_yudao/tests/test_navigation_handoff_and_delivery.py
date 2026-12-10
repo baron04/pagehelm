@@ -16,6 +16,7 @@ from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS, SessionHandof
 from web_operation_agent.schemas import ActionReceipt, ElementRef, PageObservation, TaskEvent
 from web_operation_agent.state.identity import OperationContext, PrincipalContext
 from web_operation_agent.transport.panel_view import project_event, project_history_record
+from web_operation_agent_yudao.executor.page_prompts import SlimTurnContext
 from web_operation_agent_yudao.executor.procedures import (
     YudaoProceduresBase,
     build_handoff_facts,
@@ -95,6 +96,49 @@ class SettledNavigationTests(unittest.TestCase):
         self.assertEqual(settled_calls, [])  # skipped _settled because settled receipt brought observation
         self.assertEqual(state.obs.epoch, 2)
         self.assertIn("当前视图=已审核", res.feedback)
+
+    def test_goto_settled_via_action_result_pending_skips_redundant_settled_and_suppresses_stale_summary(self):
+        proc = YudaoLoopProcedures.__new__(YudaoLoopProcedures)
+        proc.knowledge = NS(handoffs=SessionHandoffPolicy.extending(()))
+        proc.goal_port = NS(review=None)
+        proc.application = NS(descriptor=NS(origin="http://synthetic.invalid"))
+        settled_calls = []
+        proc._settled = lambda *a, **kw: settled_calls.append((a, kw)) or "still"
+
+        pending_obs = PageObservation(
+            1, 2, "http://synthetic.invalid/crm/contract", "合同管理", [], [],
+            content="loading", render_state="pending", page_route="",
+        )
+        ready_obs = PageObservation(
+            1, 3, "http://synthetic.invalid/crm/contract", "合同管理", [], [],
+            content="合同列表", render_state="ready", page_route="/crm/contract",
+        )
+        stale_goto_rcpt = ActionReceipt(
+            1, "cmd-goto", "goto", {"url": "http://synthetic.invalid/crm/contract"},
+            True, observation=pending_obs,
+            observation_summary={"url_changed": True, "epoch_changed": True, "row_count": 0},
+        )
+        state = NS(
+            obs=PageObservation(1, 1, "http://synthetic.invalid/home", "首页", [], [], content="首页", render_state="ready", page_route="/home"),
+            operation=_op_context(),
+            audit=lambda *a, **kw: None,
+            terminal_reason="",
+        )
+
+        def execute(action, args, navigating=False):
+            # Simulate ActionResultPending settling state.obs to epoch 3 ready while returning original goto receipt (epoch 2).
+            state.obs = ready_obs
+            return NS(state="completed", dispatch="acknowledged", error_code="", receipt=stale_goto_rcpt)
+
+        state.page = NS(execute=execute)
+        turn = {"reads": [], "marked": "", "trace": [], "touched": [], "last_observation_summary": {"row_count": 99}}
+        proc.turn_context = SlimTurnContext(executor_turn=turn)
+        res = proc._tool(state, "goto", {"path": "/crm/contract"}, turn)
+        self.assertEqual(res.state, "completed")
+        self.assertEqual(settled_calls, [])
+        self.assertEqual(state.obs.epoch, 3)
+        self.assertNotIn("可见行数=0", res.feedback)
+        self.assertNotIn("last_observation_summary", turn)
 
     def test_goto_already_on_target_page_succeeds_without_dispatch_and_finish_accepts_same_page(self):
         proc = YudaoLoopProcedures.__new__(YudaoLoopProcedures)

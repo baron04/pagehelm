@@ -620,6 +620,7 @@ class SettledTests(unittest.TestCase):
         history = (*[look(*item) for item in prior], state.obs) if prior else ()
 
         def dispatch(s, action, args, **_kw):
+            self.assertEqual(args.get("until"), "ready")
             self.waited.append((action, args["ms"]))
             if gone_after is not None and len(self.waited) > gone_after:
                 return PageActionOutcome("unavailable", "not_dispatched", "turn_stopped")
@@ -651,28 +652,28 @@ class SettledTests(unittest.TestCase):
 
     def test_what_the_page_reads_is_waited_for_and_then_it_must_be_still(self):
         self.assertEqual(self.settle(("a", "pending"), ("a", "pending"), ("b",), ("b",)), "b")
-        self.assertEqual(self.waited, [("wait_for", 400), ("wait_for", 400), ("wait_for", 150)])
+        self.assertEqual(self.waited, [("wait_for", 1500), ("wait_for", 1500), ("wait_for", 150)])
 
     def test_a_read_that_starts_late_is_waited_for_too(self):
         self.assertEqual(self.settle(("a",), ("a", "pending"), ("b",), ("b",)), "b")
-        self.assertEqual(self.waited, [("wait_for", 150), ("wait_for", 400), ("wait_for", 150)])
+        self.assertEqual(self.waited, [("wait_for", 150), ("wait_for", 1500), ("wait_for", 150)])
 
     def test_the_looks_before_a_late_read_do_not_count_for_what_it_brought(self):
         self.assertEqual(self.settle(("a",), ("b",), ("c", "pending"), ("d",), ("e",), ("e",)), "e")
-        self.assertEqual(self.waited, [("wait_for", 150)] * 2 + [("wait_for", 400)] + [("wait_for", 150)] * 2)
+        self.assertEqual(self.waited, [("wait_for", 150)] * 2 + [("wait_for", 1500)] + [("wait_for", 150)] * 2)
         self.assertEqual(self.outcome, "still")
 
     def test_a_page_that_was_opened_is_waited_for_until_the_browser_is_there(self):
         there, old = "https://synthetic.test/crm/customer", "https://synthetic.test/orders"
         self.assertEqual(self.settle(("a", "ready", old), ("a", "ready", old), ("b", "ready", there),
                                      ("b", "ready", there), path="/crm/customer"), "b")
-        self.assertEqual(self.waited, [("wait_for", 400), ("wait_for", 400), ("wait_for", 150)])
+        self.assertEqual(self.waited, [("wait_for", 1500), ("wait_for", 1500), ("wait_for", 150)])
 
     def test_an_opened_page_has_arrived_when_the_application_rendered_it_not_when_the_address_changed(self):
         there, old = "https://synthetic.test/crm/customer", "https://synthetic.test/orders"
         self.assertEqual(self.settle(("a", "ready", there, "/orders"), ("a", "ready", there, ""),
                                      ("b", "ready", there), ("b", "ready", there), path="/crm/customer"), "b")
-        self.assertEqual(self.waited, [("wait_for", 400), ("wait_for", 400), ("wait_for", 150)])
+        self.assertEqual(self.waited, [("wait_for", 1500), ("wait_for", 1500), ("wait_for", 150)])
         self.assertEqual(self.outcome, "still")
 
     def test_an_opened_page_that_reports_an_error_is_not_waited_out(self):
@@ -685,11 +686,11 @@ class SettledTests(unittest.TestCase):
         for state, route in (("pending", None), ("unknown", None), ("ready", "/orders")):
             with self.subTest(state=state, route=route):
                 self.settle(*[("a", state, there, route)] * 5, path="/crm/customer", waits=2)
-                self.assertEqual((self.waited, self.outcome), ([("wait_for", 400)] * 4, "waiting"))
+                self.assertEqual((self.waited, self.outcome), ([("wait_for", 1500)] * 4, "waiting"))
 
     def test_waiting_for_what_the_page_reads_is_bounded(self):
         self.settle(("a", "pending"), *[("a", "pending")] * 9, waits=2)
-        self.assertEqual((self.waited, self.outcome), ([("wait_for", 400)] * 4, "waiting"))
+        self.assertEqual((self.waited, self.outcome), ([("wait_for", 1500)] * 4, "waiting"))
 
     def test_a_turn_that_ended_while_waiting_is_left_alone(self):
         self.settle(("a",), ("b",), ("b",), gone_after=0)

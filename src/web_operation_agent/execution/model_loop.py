@@ -661,12 +661,15 @@ class ModelDrivenTurnExecutor(
         # Keep prior-turn ordinal/collective anchor hints out of `turn.tool_texts`
         # so historical list values cannot satisfy current-turn `untraced_numbers` checks.
         turn.tool_texts = [t for t in (found, starting_page) if t] if s.obs is not None else []
-        self._messages.append({"role": "user", "_user_text": prompt, "_observation": True,
+        user_message = {"role": "user", "_user_text": prompt, "_observation": True,
             "content": prompt + ("\n" + found if found else "")
             + ("\n" + write_block if write_block else "")
             + ("\n" + ordinal_hint if ordinal_hint else "")
             + ("\n" + collective_hint if collective_hint else "")
-            + "\n" + starting_page})
+            + "\n" + starting_page}
+        self._messages.append(user_message)
+        if s.obs is not None and s.obs.render_state == "ready":
+            self._remember_observation(s, turn, user_message)
         try:
             return self._loop(s, prompt, turn, verified=not self.verify)
         finally:

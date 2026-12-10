@@ -121,6 +121,7 @@ class DispatchDiagnosticsTests(unittest.TestCase):
                 receipt=ActionReceipt(1,"click",action,args,True,url_before=before.url,
                     url_after=after.url,observation=after,write_guard_held=True)
             else:
+                self.assertEqual(args, {"ms": 1800, "until": "ready"})
                 after=observed(before.epoch+1,route="/detail/17")
                 if foreign:after=replace(after,url="https://foreign.test/detail/17")
                 stale=actions.count("wait_for")<=stale_waits
@@ -605,6 +606,59 @@ class ModelLoopTests(unittest.TestCase):
                       if m.get("tool_call_id") == "read_two-call")
         self.assertIn("epoch=3", second["content"])
         self.assertNotIn("当前页面观察与本次响应上一条完整观察相同", second["content"])
+
+    def test_initial_ready_observation_cache_reuses_binding_and_skips_for_non_ready_or_external_change(self):
+        # Exercise real _run() observation-cache seeding for ready vs pending/unknown vs external change.
+        def make_run_fixture(start_obs, replies, *, external_obs=None):
+            fx = LoopFixture(replies, lambda *_: LoopToolResult("total=1", kind="read"))
+            fx.verify = False
+            fx._trace = None
+            fx.turn_traces = False
+            fx.program_read_delivery = False
+            fx.chat = NS(
+                model="test-model",
+                complete=fx.state.chat.complete_cancellable,
+                complete_cancellable=fx.state.chat.complete_cancellable,
+                cancel=lambda *a, **kw: None,
+            )
+            fx.conversation_state = NS(model_context=lambda: (), delivered_lists=())
+            fx.profile = NS(instructions="rules", procedures=(), prepare=lambda text, ctx: "")
+            fx.application = NS(
+                ports=NS(operations=None, routes=NS(session_handoff_query_keys=())),
+                descriptor=NS(application_id="sample"),
+            )
+            fx.config = NS(write_actors=(), write_limit_per_hour=None, read_only=False, wall_budget_s=60.0)
+            fx.state.obs = start_obs
+            fx.state.started_at = 0.0
+            fx.state.message = NS(message_id="m-1", text="q", page_url=start_obs.url)
+            fx.state.budget = NS(remaining=lambda: 60, reserve=lambda: None, check=lambda: None, stopped=False, cancelled=lambda: False)
+            fx.state.receipt = TurnReceipt()
+            fx.state.model_stop = NS(is_set=lambda: False)
+            fx.state.approvals = NS(mutations_enabled=False, start_turn=lambda *a: None)
+            fx.state.writes = NS(begin_control=lambda: None, start_observing=lambda: None)
+            fx.channel = NS(latest_observation_envelope=NS(observation=external_obs or start_obs))
+            fx._procedure_context = lambda s, stage, page_actions=False: NS(page=NS(checkpoint=lambda: None))
+            return fx
+
+        ready_obs = page(1, content="ready list")
+        fx = make_run_fixture(ready_obs, [reply(call("read_one")), reply(call("finish", status="done", answer="ok"))])
+        self.assertEqual("ok", fx._run(fx.state))
+        self.assertEqual([], fx.actions)
+
+        for start_state in ("pending", "blocked", "unknown"):
+            with self.subTest(start_state=start_state):
+                obs_nr = replace(ready_obs, render_state=start_state)
+                fx_nr = make_run_fixture(obs_nr, [reply(call("read_one")), reply(call("finish", status="done", answer="ok"))])
+                self.assertEqual("ok", fx_nr._run(fx_nr.state))
+                self.assertEqual(["observe"], fx_nr.actions)
+
+        fx_ext = make_run_fixture(
+            ready_obs,
+            [reply(call("read_one")), reply(call("finish", status="done", answer="ok"))],
+            external_obs=page(2, content="changed externally"),
+        )
+        self.assertEqual("ok", fx_ext._run(fx_ext.state))
+        self.assertEqual(["observe"], fx_ext.actions)
 
     def test_page_action_invalidates_read_observation_reuse(self):
         def handler(fixture, name, arguments):

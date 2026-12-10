@@ -467,14 +467,15 @@ export function createPageFacts({view = window, doc = document} = {}) {
       .filter(e => isElVisible(e) && !e.closest('[role="dialog"],dialog'))
     const panel = selected[0]?.getAttribute('aria-controls') || ''
     const relevant = Array.from(reads.values()).filter(s => s.panel === '*' || !s.panel || s.panel === panel)
-    const canExemptAux = primaryReady()
     const hasPending = relevant.some(s => s.pending)
+    const hasAuxFailed = relevant.some(s => s.failed && s.auxForbidden)
+    const canExemptAux = hasAuxFailed && !hasPending && primaryReady()
     if (relevant.some(s => s.conflicts || (s.failed && !(s.auxForbidden && (canExemptAux || hasPending))))) return store(true)
-    const hasAuxFailure = ((canExemptAux || hasPending) && relevant.some(s => s.failed && s.auxForbidden))
+    const hasAuxFailure = ((canExemptAux || hasPending) && hasAuxFailed)
       || (lastAuxForbiddenAt > 0 && Date.now() - lastAuxForbiddenAt < 4000)
     if (hasBlockingElError(hasAuxFailure)) return store(true)
     if (hasPending) return store('pending')
-    if (!canExemptAux && relevant.some(s => s.failed && s.auxForbidden)) return store(true)
+    if (!canExemptAux && hasAuxFailed) return store(true)
     const loading = hasVisibleElLoading(doc)
     if (!recordDetailRoute(route)) return store(loading ? 'pending' : false)
     const titles = Array.from(doc.querySelectorAll('.text-xl.font-bold')).filter(isElVisible)
@@ -532,6 +533,7 @@ export function createPageFacts({view = window, doc = document} = {}) {
       return value
     }
     try {
+      if (readPageBlocker() || hasVisibleElLoading(doc)) return store(undefined)
       const app = doc.querySelector('#app')?.__vue_app__
       const active = app?.config?.globalProperties?.$router?.currentRoute?.value
       const matched = active?.matched?.at(-1)

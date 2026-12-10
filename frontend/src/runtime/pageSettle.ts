@@ -265,7 +265,10 @@ export function beginPageSettleWatch(options: SettleOptions = {}): PageSettleWat
         const waitForQuiet = lastMutationAt === 0
           ? Math.max(10, quietMs - elapsed)
           : Math.max(10, quietMs - Math.max(current - lastMutationAt, wallCurrent - wallLastMutationAt))
-        const step = Math.min(remaining, Math.max(15, Math.min(waitForQuiet, 50)))
+        const targetStep = (net.recent > 0 || busy)
+          ? 100
+          : Math.max(15, Math.min(waitForQuiet, 50))
+        const step = Math.min(remaining, targetStep)
         stopTimer = later('page settle poll', step, check)
       }
 

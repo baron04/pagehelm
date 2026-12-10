@@ -13,6 +13,7 @@ import {PanelHost, type PanelActions} from '../src/runtime/panelHost'
 import {createRedactor} from '../src/runtime/redaction'
 import {receipt} from '../src/runtime/results'
 import {EmbeddedWebRuntime} from '../src/runtime/runtime'
+import {executePageCommand, type TurnControllerContext} from '../src/runtime/turnController'
 import type {ActionEnvelope, ElementRef, ObservationEnvelope} from '../src/runtime/types'
 
 const redactor = createRedactor()
@@ -270,6 +271,101 @@ describe('ACC-04(b,c,d): scroll room hints, async option probe, and resilient pa
     } finally {
       window.clearInterval(mutator)
       host.remove()
+    }
+  })
+
+  it('throttles busy polling cadence instead of spinning at 15ms and supports wait_for(until=ready)', async () => {
+    let busy = true
+    let busyChecks = 0
+    const timer = window.setTimeout(() => { busy = false }, 220)
+    try {
+      const started = Date.now()
+      const res = await executeCommand(
+        {command_id: 'w1', action: 'wait_for', args: {ms: 1500, until: 'ready'}, expect_navigation: false},
+        () => ({} as unknown as Page),
+        {},
+        undefined,
+        {
+          quietMs: 40,
+          isBusy: () => {
+            busyChecks += 1
+            return busy
+          },
+        },
+      )
+      const elapsed = Date.now() - started
+      expect(res).toEqual({success: true, message: 'wait settled'})
+      // Exits shortly after busy flips false (~220-360ms), well below the 1500ms cap.
+      expect(elapsed).toBeGreaterThanOrEqual(200)
+      expect(elapsed).toBeLessThan(900)
+      // At 100ms busy throttle over ~220ms, busyChecks stays tiny (not ~15 checks at 15ms spin).
+      expect(busyChecks).toBeLessThanOrEqual(6)
+    } finally {
+      window.clearTimeout(timer)
+    }
+
+    // ms: 0 returns immediately without defaulting to 1000ms.
+    const zeroStart = Date.now()
+    await expect(executeCommand(
+      {command_id: 'w0', action: 'wait_for', args: {ms: 0, until: 'ready'}, expect_navigation: false},
+      () => ({} as unknown as Page),
+      {},
+    )).resolves.toEqual({success: true, message: 'wait completed'})
+    expect(Date.now() - zeroStart).toBeLessThan(150)
+
+    // Invalid until or non-finite ms fails closed with bad_arguments.
+    await expect(executeCommand(
+      {command_id: 'wbad', action: 'wait_for', args: {ms: 100, until: 'idle'}, expect_navigation: false},
+      () => ({} as unknown as Page),
+      {},
+    )).rejects.toThrow('bad_arguments: wait_for until must be ready')
+    await expect(executeCommand(
+      {command_id: 'wnan', action: 'wait_for', args: {ms: 'NaN'}, expect_navigation: false},
+      () => ({} as unknown as Page),
+      {},
+    )).rejects.toThrow('bad_arguments: wait_for ms must be a finite number')
+    await expect(executeCommand(
+      {command_id: 'wnull', action: 'wait_for', args: {ms: null}, expect_navigation: false},
+      () => ({} as unknown as Page),
+      {},
+    )).rejects.toThrow('bad_arguments: wait_for ms must be a finite number')
+
+    // executePageCommand must remain lazy on ctx.page for unloaded runtimes (observe / wait_for).
+    const unloadedCtx = {
+      config: {},
+      panelContainer: null,
+      get page(): Page { throw new Error('the page is not loaded yet') },
+    } as unknown as TurnControllerContext
+    await expect(executePageCommand(unloadedCtx, {
+      command_id: 'obs-unloaded', action: 'observe', args: {}, expect_navigation: false,
+    })).resolves.toEqual({success: true, message: 'page observed'})
+    await expect(executePageCommand(unloadedCtx, {
+      command_id: 'wait-unloaded', action: 'wait_for', args: {ms: 20, until: 'ready'}, expect_navigation: false,
+    })).resolves.toEqual({success: true, message: 'wait settled'})
+
+    // executePageCommand wires wait_for(until=ready) through observationCacheRunner and routeReady().
+    let routeReady = false
+    let cacheRuns = 0
+    let routeChecks = 0
+    const readyTimer = window.setTimeout(() => { routeReady = true }, 120)
+    try {
+      const loadedCtx = {
+        config: {},
+        panelContainer: null,
+        page: {
+          observationCacheRunner: <T>(fn: () => T) => { cacheRuns += 1; return fn() },
+          readiness: () => ({blocked: false, pending: false}),
+          routeReady: () => { routeChecks += 1; return routeReady },
+        },
+      } as unknown as TurnControllerContext
+      const res = await executePageCommand(loadedCtx, {
+        command_id: 'wait-route', action: 'wait_for', args: {ms: 1200, until: 'ready'}, expect_navigation: false,
+      })
+      expect(res).toEqual({success: true, message: 'wait settled'})
+      expect(cacheRuns).toBeGreaterThanOrEqual(2)
+      expect(routeChecks).toBeGreaterThanOrEqual(2)
+    } finally {
+      window.clearTimeout(readyTimer)
     }
   })
 })
