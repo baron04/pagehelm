@@ -105,6 +105,14 @@ def _amount(value) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
+def _code_lookup_key(value: object, mapping: Mapping[str, str]) -> str:
+    if isinstance(value, bool):
+        low = "true" if value else "false"
+        if low in mapping:
+            return low
+    return str(value)
+
+
 class QueryParametersError(ValueError):
     """Safe structural correction, generated only from installed parameter names."""
 
@@ -589,9 +597,15 @@ class ActorKnowledgeCallsMixin:
             names, read = native_names, (rows if rows is not None else [data])
             coded = {}
             for key in (fields or keys):
-                seen = dict.fromkeys(str(row.get(key)) for row in read
-                                     if isinstance(row, dict) and row.get(key) not in (None, ""))
-                pairs = [(code, names[key][code]) for code in seen if code in names.get(key, {})]
+                key_names = names.get(key, {})
+                if not key_names:
+                    continue
+                seen = dict.fromkeys(
+                    _code_lookup_key(row.get(key), key_names)
+                    for row in read
+                    if isinstance(row, dict) and row.get(key) not in (None, "")
+                )
+                pairs = [(code, key_names[code]) for code in seen if code in key_names]
                 if pairs:
                     coded[key] = pairs
             if coded:
@@ -1134,15 +1148,15 @@ class ActorKnowledgeCallsMixin:
         for key in fields if whole else ():
             if key in quantities or _TIME_KEY.search(key) or grouped >= 2:
                 continue
+            label = dict(coded.get(key, ()))
             groups: dict[str, list] = {}
             for row in rows:
                 if isinstance(row, dict) and row.get(key) not in (None, "") and not isinstance(row.get(key), (dict, list)):
-                    groups.setdefault(str(row[key]), []).append(row)
+                    groups.setdefault(_code_lookup_key(row[key], label), []).append(row)
             identity = key.endswith("Id")
             if not groups or len(groups) == len(rows) and not identity:
                 continue
             grouped += 1
-            label = dict(coded.get(key, ()))
             missing = len(rows) - sum(len(members) for members in groups.values())
             out.append(f"按 {key} 分组（{len(groups)} 种）:")
             ranked = sorted(groups.items(), key=lambda item: -len(item[1]))

@@ -639,6 +639,15 @@ class TurnTables:
         insert = f"INSERT INTO {name} VALUES ({','.join('?' for _ in range(len(columns) + 1))})"
         folded_keys = [key.casefold() for key in raw_columns]
 
+        def _lookup_code_label(cmap: dict[str, str], raw_val: object) -> str | None:
+            if raw_val is None or isinstance(raw_val, (dict, list)):
+                return None
+            if isinstance(raw_val, bool):
+                low = "true" if raw_val else "false"
+                if low in cmap:
+                    return cmap[low]
+            return cmap.get(str(raw_val))
+
         def values(row):
             folded = {}
             for k, v in row.items():
@@ -646,7 +655,7 @@ class TurnTables:
             base_vals = [_cell(folded.get(key)) for key in folded_keys]
             for _lbl_col, raw_folded, cmap in derived_maps:
                 raw_val = folded.get(raw_folded)
-                mapped = cmap.get(str(raw_val)) if raw_val is not None and not isinstance(raw_val, (dict, list)) else None
+                mapped = _lookup_code_label(cmap, raw_val)
                 base_vals.append(_cell(mapped))
             return tuple(base_vals)
 

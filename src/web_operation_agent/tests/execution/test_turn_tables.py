@@ -528,6 +528,35 @@ class TurnTablesExtendedCoreTests(unittest.TestCase):
         self.tables.add(path="ci", params={}, rows=[{"id": 1}], total=1, complete=True)
         self.assertEqual(self.tables.query("SELECT id FROM T1")["rows"], [[1]])
 
+    def test_boolean_code_maps_resolve_lowercase_json_keys_and_keep_compat(self):
+        self.tables.add(
+            path="flags/page",
+            params={},
+            rows=[
+                {"id": 1, "urgent": True, "legacy": True, "flagInt": 1},
+                {"id": 2, "urgent": False, "legacy": False, "flagInt": 0},
+                {"id": 3, "urgent": None, "legacy": None, "flagInt": None},
+            ],
+            total=3,
+            complete=True,
+            code_maps={
+                "urgent": {"true": "是", "false": "否"},
+                "legacy": {"True": "Yes", "False": "No"},
+                "flagInt": {"true": "不应命中", "1": "开启", "0": "关闭"},
+            },
+        )
+        rows = self.tables.query(
+            "SELECT id, urgent_label, legacy_label, flagInt_label FROM t1 ORDER BY id"
+        )["rows"]
+        self.assertEqual(
+            rows,
+            [
+                [1, "是", "Yes", "开启"],
+                [2, "否", "No", "关闭"],
+                [3, None, None, None],
+            ],
+        )
+
 
 
 if __name__ == "__main__":

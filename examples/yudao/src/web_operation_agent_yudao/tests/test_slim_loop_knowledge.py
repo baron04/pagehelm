@@ -83,6 +83,45 @@ class KnowledgeTests(unittest.TestCase):
             self.assertNotIn("本页表格列名", text)
         self.assertEqual(len(calls), 2)  # One read each, no corrective query or implicit retry.
 
+    def test_boolean_code_values_decode_lowercase_json_dictionary_labels(self):
+        from copy import deepcopy
+        from web_operation_agent.execution.turn_tables import TurnTables
+        from web_operation_agent.privacy import BASELINE_SESSION_HANDOFFS
+
+        docs = deepcopy(DOCS)
+        docs["components"]["schemas"]["Order"]["properties"]["urgent"] = {"type": "boolean"}
+        rows = [
+            {"id": 1, "no": "S1", "urgent": True},
+            {"id": 2, "no": "S2", "urgent": True},
+            {"id": 3, "no": "S3", "urgent": False},
+        ]
+
+        def get(path, **params):
+            if path == "orders/page":
+                return {"total": 3, "list": rows}
+            return Client().get(path, **params)
+
+        know = ActorKnowledge(
+            NS(get=get),
+            lambda: docs,
+            codes=lambda _path: {"urgent": {"true": "是", "false": "否"}},
+        )
+        plain_text = know.call_api("orders/page", {"pageNo": 1}, ["urgent"])
+        self.assertIn("urgent: true=是、false=否", plain_text)
+        self.assertIn("true（是）: 2 行", plain_text)
+        self.assertIn("false（否）: 1 行", plain_text)
+
+        tables = TurnTables(BASELINE_SESSION_HANDOFFS)
+        try:
+            sink_text = know.call_api("orders/page", {"pageNo": 1}, ["urgent"], row_sink=tables.add)
+            self.assertIn("urgent: true=是、false=否", sink_text)
+            self.assertEqual(
+                tables.query("SELECT id, urgent_label FROM t1 ORDER BY id")["rows"],
+                [[1, "是"], [2, "是"], [3, "否"]],
+            )
+        finally:
+            tables.close()
+
     def test_unavailable_optional_column_metadata_does_not_discard_native_rows(self):
         def unavailable(_path):
             raise DataRefused("optional source metadata unavailable")
