@@ -57,7 +57,7 @@ class LoopFixture(ModelDrivenTurnExecutor):
                         cancelled=lambda: False, mutation_outcomes=[],
                         ledger=NS(append=lambda event, **facts: self.events.append((event, facts))))
         self.turn = {"reads": [], "marked": "", "trace": [], "touched": [],
-                     "done": set(), "stalled": 0, "shown": []}
+                     "stalled": 0, "shown": []}
         self.state.reason_category = ""
 
     def _tools(self, turn): return []
@@ -1134,11 +1134,11 @@ class UntracedNumberFeedbackTests(unittest.TestCase):
         # turn an untraced deliverable value into a narrative footnote.
         hook = lambda answer, sources: ("999",)
         def handler(fixture, name, arguments):
-            fixture._dispatch(fixture.state, "goto", {"url": "https://synthetic.test/list"})
+            fixture._dispatch(fixture.state, "goto", {"url": "https://synthetic.test" + arguments["path"]})
             return LoopToolResult("opened", kind="page", dispatch="acknowledged")
         executor = LoopFixture([
             reply(call("goto", path="/list", answer="共 999 条")),
-            reply(call("goto", path="/list", answer="仍是 999 条"))], handler)
+            reply(call("goto", path="/detail", answer="仍是 999 条"))], handler)
         executor.profile = NS(untraced_numbers=hook)
         tool = deepcopy(FINISH_TOOL)
         tool["function"]["parameters"]["properties"]["items"] = {

@@ -21,7 +21,7 @@ from ..writes.write_intent import WriteIntent
 from .domain_toolpacks import SWITCH_DOMAIN_SCHEMA
 
 #: Requests a turn may make of the model for its steps; the check at the end is extra.
-MODEL_STEPS = 33
+MODEL_STEPS = 24
 #: Bound the native batch to the existing form handoff's twenty entered fields.
 _FORM_BATCH_FIELDS = 20
 #: How long a page is left alone before it is looked at again: while something it reads is

@@ -444,7 +444,7 @@ class WriteTurnTests(unittest.TestCase):
         executor, state = self.executor(**kw), self.state(*replies)
         state.message = NS(text=kw.get("asked") or self.ASKED, message_id="m-1")
         self.turn = {"reads": [], "marked": "", "trace": [], "touched": [],
-                     "handoffs": SessionHandoffPolicy.extending(()), "shown": [], "done": set(), "stalled": 0,
+                     "handoffs": SessionHandoffPolicy.extending(()), "shown": [], "stalled": 0,
                      "writes": SkillWrites(self.application, state.approvals), "written": [],
                      "corrections": 0, "final": "", "skills": set()}
         return executor, state, executor._loop(state, self.ASKED, self.turn, verified=False)
@@ -493,7 +493,7 @@ class WriteTurnTests(unittest.TestCase):
         executor._dispatch = dispatch
         state = self.state(self.LOAD(), self.UPDATE())
         turn = {"reads": [], "marked": "", "trace": [], "touched": [],
-                "shown": [], "done": set(), "stalled": 0,
+                "shown": [], "stalled": 0,
                 "writes": SkillWrites(self.application, state.approvals), "written": [],
                 "corrections": 0, "final": "", "skills": set()}
         result = executor._loop(state, self.ASKED, turn, verified=False)
@@ -665,7 +665,7 @@ class WriteTurnTests(unittest.TestCase):
         executor.channel = Channel(broken=True)
         # The search and the closing check (a value was entered that nobody said) both tell.
         self.turn = {"reads": [], "marked": "", "trace": [], "touched": [("备注", "合成备注")],
-                     "handoffs": SessionHandoffPolicy.extending(()), "shown": [], "done": set(), "stalled": 0,
+                     "handoffs": SessionHandoffPolicy.extending(()), "shown": [], "stalled": 0,
                      "writes": None, "written": [], "corrections": 0, "final": "", "skills": set()}
         text = executor._loop(state, self.ASKED, self.turn, verified=False)
         self.assertEqual((text, state.terminal_reason), ("好", ""))

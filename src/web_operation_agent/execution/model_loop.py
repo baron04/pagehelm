@@ -110,21 +110,9 @@ from .loop_guard import (
     format_observation_summary,
     settled_action_observation_valid,
 )
+from .page_loop_detector import PageLoopDetector
 from .turn_trace import render_expanded_table_text
 
-
-def _goto_cycle_route(name: str, args: dict) -> str:
-    """Return normalized SPA route + query for plain navigations to detect repeated loops."""
-    if name != "goto" or not isinstance(args, dict) or args.get("open"):
-        return ""
-    raw = str(args.get("path") or args.get("url") or "").strip()
-    if not raw:
-        return ""
-    parsed = urlsplit(raw)
-    if parsed.fragment.startswith("/"):
-        parsed = urlsplit(parsed.fragment)
-    path = parsed.path.rstrip("/") or "/"
-    return f"{path}?{parsed.query}" if parsed.query else path
 
 MODEL_ANSWER_NOT_DELIVERED_SPEC = ProgramCheckSpec(
     name="model_answer_not_delivered",
@@ -1313,9 +1301,17 @@ class ModelDrivenTurnExecutor(
                                        "content": "未执行：页面已变化，请根据新的观察重新决定。"})
                 position += 1
                 continue
-            acts = name in ("click", "input", "select", "scroll", "fill_fields")
-            target = (self._element(s, args.get("index")) if name in ("click", "input", "select", "highlight")
-                      and isinstance(args.get("index"), int) else None)
+            is_page_step = (
+                name in ("click", "input", "select", "scroll", "fill_fields", "goto", "highlight", "observe")
+                or self._procedure_kind(name) == "page"
+            )
+            target = (
+                self._element(s, args.get("index"))
+                if (name in ("click", "input", "select", "highlight") or name == "scroll")
+                and isinstance(args.get("index"), int)
+                and not isinstance(args.get("index"), bool)
+                else None
+            )
             failure_base = self._failure_base(name, args, target)
             if failure_base is not None and failure_base in turn.get("blocked_failures", set()):
                 unseen = unseen or name
@@ -1352,67 +1348,41 @@ class ModelDrivenTurnExecutor(
                     "按上次的错误说明改正参数、换用其它已发布的接口，或如实说明做不到。"})
                 position += 1
                 continue
-            where = (name, json.dumps(args, sort_keys=True, ensure_ascii=False), self._page_fingerprint(s.obs))
-            goto_route = _goto_cycle_route(name, args)
-            if goto_route and not turn.get("handoff"):
-                goto_counts = turn.setdefault("goto_route_counts", {})
-                seen_count = goto_counts.get(goto_route, 0)
-                if seen_count >= 3:
-                    turn["stalled"] = max(turn.get("stalled", 0), 3) + (1 if seen_count > 3 else 0)
-                    goto_counts[goto_route] = seen_count + 1
-                    if turn["stalled"] > 3:
-                        record_check_fired(
-                            s.ledger,
-                            s=s,
-                            trace=trace,
-                            check=SAME_STEP_STALLED_SPEC.name,
-                            outcome="blocked",
-                            attempt=turn["stalled"],
-                            answer_preserved=False,
-                        )
-                        s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
-                        harness.set_stop_reason(s, "same_step_stalled", trace=trace)
-                        return None, "同一步重复了几次都没有效果，本次没有完成。"
-                    unseen = unseen or name
-                    if "stalled_summary_at" not in turn:
-                        turn["stalled_summary_at"] = taken
-                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
-                        "未执行：本轮已连续多次重复跳转同一页面但未取得新进展。"
-                        "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"})
-                    position += 1
-                    continue
-                goto_counts[goto_route] = seen_count + 1
-            if acts and where in turn["done"]:
-                # The same step from a page that shows the same: it led nowhere the first time.
-                turn["stalled"] += 1
-                if turn["stalled"] > 3:
+            pre_obs = s.obs
+            detector = turn.get("page_loop_detector")
+            if not isinstance(detector, PageLoopDetector):
+                detector = PageLoopDetector()
+                turn["page_loop_detector"] = detector
+            if is_page_step:
+                verdict = detector.check_before(
+                    name=name, args=args, target=target, obs=pre_obs, turn=turn, taken=taken,
+                )
+                if verdict.action == "block":
                     record_check_fired(
                         s.ledger,
                         s=s,
                         trace=trace,
                         check=SAME_STEP_STALLED_SPEC.name,
                         outcome="blocked",
-                        attempt=turn["stalled"],
+                        attempt=turn.get("stalled", 4),
                         answer_preserved=False,
                     )
                     s.terminal_reason, s.detail = "agent_refused", "the same page step was repeated without effect"
                     harness.set_stop_reason(s, "same_step_stalled", trace=trace)
                     return None, "同一步重复了几次都没有效果，本次没有完成。"
-                unseen = unseen or name
-                if turn["stalled"] >= 3 and "stalled_summary_at" not in turn:
-                    turn["stalled_summary_at"] = taken
-                stalled_msg = (
-                    "未执行：这一步在同样的页面状态下已经连续重复三次，没有带来进展。"
-                    "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。"
-                    if turn["stalled"] >= 3 else
-                    "未执行：这一步在同样的页面状态下已经做过，没有带来进展。换一种做法"
-                    "（用 input 直接填值、用 select 选、先 scroll 找控件），或者如实说明做不到。"
-                )
-                self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": stalled_msg})
-                position += 1
-                continue
-            if acts:
-                turn["done"].add(where)
+                if verdict.action in {"nudge", "force_finish"}:
+                    s.ledger.append(
+                        "page_loop_detected",
+                        tool=name,
+                        phase="before",
+                        reason=verdict.reason,
+                        action=verdict.action,
+                        stalled=turn.get("stalled", 0),
+                    )
+                    unseen = unseen or name
+                    self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": verdict.message})
+                    position += 1
+                    continue
             self._tool_receipts = []
             self._uncertain_page_dispatch = False
             before = self._page_fingerprint(s.obs)
@@ -1457,6 +1427,8 @@ class ModelDrivenTurnExecutor(
                 observation_delivered=observation_delivered,
                 read_observation_available=read_observation_available,
                 observe_suppressed=observe_suppressed,
+                pre_obs=pre_obs,
+                is_page_step=is_page_step,
             )
             if terminal_exit is not None:
                 return None, terminal_exit

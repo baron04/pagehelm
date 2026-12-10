@@ -87,7 +87,7 @@ Before delivering final answers or advancing side effects, the runtime executes 
 | `completion_review` | Confirms all sub-parts of multi-part requests are finished or explicitly flagged |
 | `slim_verify` | Final consistency check between outgoing answer text and attached evidence |
 | `failed_read_repeated` | Stops identical failing read arguments from repeating in the same turn |
-| `same_step_stalled` | Detects loops where the page fingerprint does not change |
+| `same_step_stalled` | Detects repeated semantic page actions, state oscillations, and stagnant action cycles |
 | `model_answer_not_delivered` | Ensures completed turns always emit a displayable delivery |
 | `dangerous_unconfirmed` | Blocks operations matching `OperationSpec.dangerous_when` until the operator explicitly confirms in an earlier turn |
 

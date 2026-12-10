@@ -46,6 +46,7 @@ from .loop_guard import (
     format_receipt_field_details,
     merge_receipt_form_outcomes,
 )
+from .page_loop_detector import PageLoopDetector
 from .model_loop_contracts import AnswerTarget, DeliveryFeedback, LoopToolResult, PageActionOutcome
 from dataclasses import dataclass
 from .product import page_observation_failure
@@ -580,6 +581,8 @@ class ModelLoopDispatchMixin:
         observation_delivered: bool,
         read_observation_available: bool,
         observe_suppressed: bool = False,
+        pre_obs=None,
+        is_page_step: bool = False,
     ):
         harness = self._ensure_harness()
         trace = getattr(self, "_trace", None)
@@ -703,10 +706,6 @@ class ModelLoopDispatchMixin:
             )
             if handoff_payload is not None and hasattr(s, "handoff_payload"):
                 s.handoff_payload = handoff_payload
-        written_count = len(turn.get("written") or ())
-        if (confirmed and handoff is not None and result.marked) or written_count > turn.get("_goto_written_count", 0):
-            turn["_goto_written_count"] = written_count
-            turn.pop("goto_route_counts", None)
         if has_observation:
             read_observation_available = True
             if has_page_action or self._page_fingerprint(s.obs) != before:
@@ -737,6 +736,35 @@ class ModelLoopDispatchMixin:
         changed = before_epoch != (s.obs.epoch if s.obs is not None else None)
         if s.obs is not None:
             turn["obs"] = s.obs
+        detector = turn.get("page_loop_detector")
+        if not isinstance(detector, PageLoopDetector):
+            detector = PageLoopDetector()
+            turn["page_loop_detector"] = detector
+        progressed = detector.note_progress(
+            turn, tool_name=name, args=args, result=result, obs=s.obs,
+        )
+        if is_page_step and not s.terminal_reason and not progressed:
+            post_verdict = detector.record_after(
+                name=name,
+                args=args,
+                target=target,
+                pre_obs=pre_obs,
+                post_obs=s.obs,
+                result=result,
+                turn=turn,
+                taken=taken,
+            )
+            if post_verdict.action in {"nudge", "force_finish"}:
+                s.ledger.append(
+                    "page_loop_detected",
+                    tool=name,
+                    phase="after",
+                    reason=post_verdict.reason,
+                    action=post_verdict.action,
+                    stalled=turn.get("stalled", 0),
+                )
+                if post_verdict.message:
+                    text = text + post_verdict.message
         s.ledger.append("model_loop_result", tool=name, kind=result.kind,
                         state=result.state, dispatch=result.dispatch,
                         error_code=result.error_code, terminal_reason=result.terminal_reason)
@@ -859,6 +887,8 @@ class ModelLoopDispatchMixin:
         if finish is not None or changed_page or len(calls) - position < 2:
             return None
         if turn.get("forced_summary_at") and turn.get("forced_summary_kind") in {"read", "tools"} and taken >= turn["forced_summary_at"]:
+            return None
+        if turn.get("stalled_summary_at") is not None and taken >= turn["stalled_summary_at"]:
             return None
         candidates = []
         used_budget = turn.get("tool_calls", 0)

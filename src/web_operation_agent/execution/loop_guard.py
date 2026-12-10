@@ -17,8 +17,8 @@ FAILED_READ_REPEATED_SPEC = ProgramCheckSpec(
 
 SAME_STEP_STALLED_SPEC = ProgramCheckSpec(
     name="same_step_stalled",
-    checks_what="the model does not repeat the identical page action with unchanged arguments on an unchanged observation",
-    retry_guidance="skip duplicate page action up to three times and tell the model to try a different step or report cannot",
+    checks_what="the model does not repeat semantic page actions on unchanged states, oscillate across visited states, or repeat stagnant action cycles",
+    retry_guidance="skip repeated or cyclic page actions with corrective guidance and force a finish-only summary turn when stagnation persists",
     terminal_delivery="stop turn as agent_refused once stalled count exceeds three and notify user the repeated step had no effect",
 )
 

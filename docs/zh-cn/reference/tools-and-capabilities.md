@@ -87,7 +87,7 @@ description: 模型可见工具目录、GoalPort 能力声明契约与 ProgramCh
 | `completion_review` | 核验复合诉求的各子目标均已完成或明确标出未完成部分 |
 | `slim_verify` | 对最终交付正文与证据绑定做一致性终审 |
 | `failed_read_repeated` | 阻止相同失败参数在同一轮内重复调用 |
-| `same_step_stalled` | 识别页面指纹无变化的停滞循环 |
+| `same_step_stalled` | 识别同状态重复页面动作、状态来回震荡与无进展周期循环 |
 | `model_answer_not_delivered` | 确保正常结束的回合一定产出可展示的交付内容 |
 | `dangerous_unconfirmed` | 命中 `OperationSpec.dangerous_when` 的不可逆或逆向动作须在前一轮获得操作员明确确认后才允许发起提案 |
 

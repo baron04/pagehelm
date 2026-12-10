@@ -143,7 +143,7 @@ class LoopTests(unittest.TestCase):
             state.obs = PageObservation(1, 1, state.obs.url, "Orders", [], [*state.obs.elements, *extra],
                                         content=state.obs.content)
         self.turn = turn = {"reads": [], "marked": "", "trace": [], "touched": list(touched),
-                            "handoffs": SessionHandoffPolicy.extending(()), "shown": [], "done": set(), "stalled": 0}
+                            "handoffs": SessionHandoffPolicy.extending(()), "shown": [], "stalled": 0}
         return executor, state, executor._loop(state, asked, turn, verified=False)
 
     def test_an_altered_record_code_returns_to_the_same_conversation_for_one_correction(self):
@@ -505,18 +505,32 @@ class LoopTests(unittest.TestCase):
                   reply(call("finish", status="cannot", answer="做不到")), steps=8)
         self.assertEqual(self.ran, ["input", "input", "scroll", "scroll"])
 
-    def test_repeated_searches_with_fresh_list_reads_are_still_run(self):
-        reads = [{"page_read": {"path": "/admin-api/orders/page", "query_digest": "a" * 64,
-                                "query_fields": {}, "revision": revision, "page": 1,
-                                "page_size": 10, "total": 10, "rows": 10}}
-                 for revision in range(1, 7)]
+    def test_repeated_searches_with_only_revision_bump_stall_while_distinct_queries_run(self):
+        # Identical query/results where only monotonic `page_read.revision` ticks must be caught as stalled.
+        same_reads = [{"page_read": {"path": "/admin-api/orders/page", "query_digest": "a" * 64,
+                                     "query_fields": {}, "revision": revision, "page": 1,
+                                     "page_size": 10, "total": 10, "rows": 10}}
+                      for revision in range(1, 6)]
         executor, state, _text = self.loop(
-            *[reply(call("click", index=10)) for _ in reads],
-            reply(call("finish", status="done", answer="共 10 条")), steps=8, page=reads)
-        self.assertEqual(self.ran, ["click"] * 6)
-        self.assertEqual((state.obs.epoch, state.obs.page_read["revision"]), (7, 6))
+            *[reply(call("click", index=10)) for _ in same_reads],
+            reply(call("finish", status="cannot", answer="未见变化")), steps=8, page=same_reads)
+        self.assertLessEqual(len(self.ran), 2)
+        self.assertGreaterEqual(self.turn["stalled"], 3)
+        self.assertTrue(any("没有带来进展" in m["content"] for m in executor._messages if m["role"] == "tool"))
+
+        # Distinct queries (`query_digest` changing) represent real page transitions and keep running.
+        self.ran = []
+        distinct_reads = [{"page_read": {"path": "/admin-api/orders/page",
+                                         "query_digest": f"{i:064x}",
+                                         "query_fields": {}, "revision": i, "page": 1,
+                                         "page_size": 10, "total": 10, "rows": 10}}
+                          for i in range(1, 5)]
+        executor2, state2, _text2 = self.loop(
+            *[reply(call("click", index=10)) for _ in distinct_reads],
+            reply(call("finish", status="done", answer="共 10 条")), steps=8, page=distinct_reads)
+        self.assertEqual(self.ran, ["click"] * 4)
         self.assertEqual(self.turn["stalled"], 0)
-        self.assertFalse(any("没有带来进展" in m["content"] for m in executor._messages
+        self.assertFalse(any("没有带来进展" in m["content"] for m in executor2._messages
                              if m["role"] == "tool"))
 
     def test_a_turn_that_keeps_repeating_one_step_ends(self):

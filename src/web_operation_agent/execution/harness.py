@@ -53,6 +53,8 @@ _CJK = re.compile(r"[\u3400-\u9fff]")
 _MISSING = object()
 _OPTIONAL_NONE_KEYS = frozenset({
     "forced_summary_at",
+    "stalled_summary_at",
+    "page_loop_detector",
     "pending_delivery",
     "pending_numeric_finish",
     "settled_action_observation",
@@ -77,7 +79,6 @@ class ModelTurnState(MutableMapping[str, Any]):
     marked: str = ""
     trace: list[str] = field(default_factory=list)
     touched: list[Any] = field(default_factory=list)
-    done: set[Any] = field(default_factory=set)
     stalled: int = 0
     writes: Any = None
     written: list[str] = field(default_factory=list)
@@ -96,6 +97,8 @@ class ModelTurnState(MutableMapping[str, Any]):
     tool_calls: int = 0
     forced_summary_at: int | None = None
     forced_summary_kind: str = ""
+    stalled_summary_at: int | None = None
+    page_loop_detector: Any = None
     pending_delivery: tuple[dict[str, Any], Any] | None = None
     pending_numeric_finish: tuple[dict[str, Any], tuple[str, ...]] | None = None
     delivery_corrections: dict[Any, int] = field(default_factory=dict)
@@ -134,10 +137,11 @@ class ModelTurnState(MutableMapping[str, Any]):
     extras: dict[str, Any] = field(default_factory=dict)
 
     _TYPED_FIELDS = frozenset({
-        "reads", "marked", "trace", "touched", "done", "stalled", "writes", "written",
+        "reads", "marked", "trace", "touched", "stalled", "writes", "written",
         "corrections", "final", "skills", "observation_cache", "prepared",
         "prepared_knowledge", "runtime_used", "issued_targets", "read_sequence", "read_only",
         "tool_texts", "model_calls", "tool_calls", "forced_summary_at", "forced_summary_kind",
+        "stalled_summary_at", "page_loop_detector",
         "pending_delivery", "pending_numeric_finish",
         "delivery_corrections", "query_answers",
         "query_answer_sources", "query_answer_sequence", "empty_reads", "page_failures",

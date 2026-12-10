@@ -628,10 +628,10 @@ class CoreCheckEmissionTests(unittest.TestCase):
             self._assert_checks(ex, [])
 
         # Distinct hash routes (#/...) and query parameters (?id=1..4) must not be conflated.
-        from web_operation_agent.execution.model_loop import _goto_cycle_route
-        hash_routes = {_goto_cycle_route("goto", {"url": f"https://app.test/#/{p}"}) for p in ("a", "b", "c", "d")}
+        from web_operation_agent.execution.page_loop_detector import goto_cycle_route
+        hash_routes = {goto_cycle_route("goto", {"url": f"https://app.test/#/{p}"}) for p in ("a", "b", "c", "d")}
         self.assertEqual(hash_routes, {"/a", "/b", "/c", "/d"})
-        detail_routes = {_goto_cycle_route("goto", {"path": f"/detail?id={i}"}) for i in range(1, 5)}
+        detail_routes = {goto_cycle_route("goto", {"path": f"/detail?id={i}"}) for i in range(1, 5)}
         self.assertEqual(len(detail_routes), 4)
 
         # A multi-call batch hitting the 4th goto skips trailing calls, and one finish feedback bounce
