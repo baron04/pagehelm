@@ -111,7 +111,7 @@ TOOLS = [
         "fields": {"type": "array", "items": {"type": "string"}, "description":
                    "仅需拉全量明细写入内存行表做 SQL 过滤/聚合/列全时传入（总数 ≤ 2000 行自动翻全，超限只返首页）；纯查总数（无客户端二次筛选）或只需首页样本时不传 fields，直接读单页返回的 total 即可。"}},
         ["path"]),
-    _tool("highlight", "标出当前页面中已确认归属目标记录的业务按钮交给用户自行点击（不会点击执行）。", {
+    _tool("highlight", "标出当前页面中已确认归属目标记录且与用户意图一致的业务按钮交给用户自行点击（不会点击执行；目标按钮不存在时禁止标出其他无关按钮）。", {
         "index": {"type": "integer"},
         "answer": {"type": "string"}},
         ["index"]),
@@ -126,7 +126,8 @@ TOOLS = [
                     "items": {"type": "object", "properties": {
                         "id": {"type": "string", "minLength": 1, "maxLength": 60},
                         "label": {"type": "string", "minLength": 1, "maxLength": 80},
-                        "prompt": {"type": "string", "minLength": 1, "maxLength": 300},
+                        "prompt": {"type": "string", "minLength": 1, "maxLength": 300,
+                                   "description": "用户点击该项时以用户第一人称发出的指令（勿写成助手口吻「我将…」），须保留具体对象名称与编号。"},
                     }, "required": ["label"], "additionalProperties": False}}},
         ["status", "answer"]),
 ]
@@ -209,9 +210,9 @@ def _table_tool_schemas(review, *, include_domain_switch: bool = True):
         yield schema
 
 
-SYSTEM_PAGE = """2. 页面操作用 search_menu / goto（有详情地址直接 goto，无详情定位唯一列表行，不用编辑代替查看）。
+SYSTEM_PAGE = """2. 页面操作用 search_menu / goto（查看详情或从详情进编辑有详情地址直接 goto；若仅交接列表页行动作或 entity_rules 标明入口在 [列表页]，停在列表页筛选唯一行操作，不要跳进详情页；无详情定位唯一列表行，不用编辑代替查看）。
 - 只按最新观察序号操作（页面变化后旧序号失效），隐藏控件先 scroll。下拉用 select 或 fill_fields；筛选用 fill_fields+then_click，分页填“页码/每页条数”，树节点直接 click。只到列表不证明指定详情完成。
-- 无写工具的办理请求精确定位记录后 highlight 归属按钮并说明尚未点击；无法确认归属才 cannot。用户仅要求查询、核对或打开页面/详情页查看时，展示完核实信息直接结束，不要主动追问是否执行审批、同意、拒绝、修改等未请求操作。
+- 无写工具的办理请求（如删除交接）在目标唯一时，单轮直接精确定位记录并 highlight 归属的目标按钮，在答复里写明规则/连带影响、权限要求与尚未点击，不要先发 need_input 造成重复确认；目标按钮不存在时严禁 highlight 其他无关按钮，无法确认归属或缺少操作入口时用 cannot（记录存在但缺入口/无直写支持选 problem 或 policy，不要选 not_found）。用户仅要求查询、核对或打开页面/详情页查看时，展示完核实信息直接结束，不要主动追问是否执行审批、同意、拒绝、修改等未请求操作。
 """
 SYSTEM_FORM = """3. 页面表单只预填不代点提交。新建草稿的名称是待填值，已有修改才定位原记录；有详情先从详情进编辑，缺入口不等于无权限。
 - goto(open=入口) 后按观察用 fill_fields 填齐用户明确给出的字段（未要求字段保原值，明细用 add_lines，不编单价/税率；一个具体值也未给则 need_input）。只有当表单当前值中明确标有「(必填)=(空)」且用户未提供该字段值，或状态变更词（如“停用/关闭”）对应多个非正常状态选项（如维修中/不可用）而用户未指明具体目标状态时，禁止猜测或带 then_highlight 交接，须先用 finish(status="need_input", options=[...]) 问清后再填；未标「(必填)」的选填字段留空即可，不要为此追问；确认齐全后最后一批带 then_highlight 标出提交按钮交由用户点击。
@@ -318,7 +319,8 @@ def structured_write_routing_rules(
     else:
         lines.append("- 当前部署不开放页面表单提交。")
     lines.append(
-        "- 危险或不可逆动作（关闭秒杀、反审批、删除/作废等）先说明连带影响并用 finish(status='need_input', options=[确认/取消]) 确认后再执行。"
+        "- 危险或不可逆动作（关闭秒杀、反审批、删除/作废等）：仅当由助手发起 API 写入提案或 request_submit 执行前，须先说明连带影响并用 finish(status='need_input', options=[确认/取消]) 确认后再执行；"
+        "若无对应写入工具、仅在页面定位并 highlight 按钮交由用户自行点击，且目标记录唯一时，直接在本轮完成定位与标出并在答复中完整说明连带影响与权限要求（不要先发 need_input 造成重复确认）。"
     )
     return "\n".join(lines)
 

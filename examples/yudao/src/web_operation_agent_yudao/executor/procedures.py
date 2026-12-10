@@ -1349,6 +1349,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             else:
                 detail_target = False
             status_target = element.role == "switch" and self._user_status_target(s, element, request)
+            self._last_list_handoff_failure = ""
             if needs_target and not detail_target and not status_target:
                 try:
                     list_target = self._list_handoff_target(s, element, request, earlier_requests=earlier_reqs)
@@ -1358,9 +1359,23 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 list_target = False
             if not _business_handoff_ready(s.obs, element, request, detail_target=detail_target,
                                            status_target=status_target, list_target=list_target):
-                return LoopToolResult("未标出：业务按钮须在已核对用户目标的记录详情页，或先把列表筛选到已核验的唯一一行。"
-                                      "请核对目标记录和按钮归属；不能在多行列表上直接交接。",
-                                      kind="page", state="refused", error_code="invalid_target")
+                reason = str(getattr(self, "_last_list_handoff_failure", "") or "")
+                audit_fn = getattr(s, "audit", None)
+                if callable(audit_fn):
+                    audit_fn("page_handoff_refused", reason=reason or "invalid_target", ref=element.ref)
+                if reason == "target_not_grounded":
+                    msg = ("未标出：列表当前已筛选为唯一一行，但尚未核对到该记录与用户请求目标的对应关系。"
+                           "请先用 call_api 或 find_record 核对目标记录编号或名称后再标出该行按钮，不要跳过列表去详情页猜测。")
+                elif reason == "row_binding_unreadable":
+                    msg = ("未标出：未能读取该按钮所属表格行的实时行绑定数据。"
+                           "请确认该按钮属于筛选后的唯一目标行，重新观察后再标出。")
+                elif reason in {"no_matching_page_read", "invalid_query_params", "actor_read_mismatch", "writing_get"}:
+                    msg = ("未标出：当前列表的生效查询未能通过同账号复查核验。"
+                           "请确认已在列表页按目标条件重新搜索并加载完成后再标出该行按钮。")
+                else:
+                    msg = ("未标出：业务按钮须先把列表筛选到已核验的唯一一行，或在已核对用户目标的记录详情页再标出。"
+                           "请核对目标记录和按钮归属；不能在多行列表上直接交接。")
+                return LoopToolResult(msg, kind="page", state="refused", error_code="invalid_target")
             failed = self._act(s, "highlight", {"ref": element.ref, "epoch": s.obs.epoch})
             if not failed:
                 turn["marked"] = element.name.splitlines()[0][:60] if element.name else "(控件)"

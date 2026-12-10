@@ -154,7 +154,7 @@ FINISH_TOOL = {"type": "function", "function": {"name": "finish", "description":
         "reason_category": {
             "type": "string",
             "enum": ["policy", "problem", "not_found", "permission", "fault"],
-            "description": "可选：仅在 status=cannot 时说明原因类别。",
+            "description": "可选：仅在 status=cannot 时说明原因类别（not_found 仅用于目标对象本身不存在；对象存在但缺操作入口或规则不支持直写时选 problem 或 policy，无权限选 permission）。",
         },
         "table_ref": {"type": "string", "minLength": 1, "maxLength": 64,
                       "description": "可选：本轮工具保存的完整表格/查询引用（如 t1、q1），由程序直出结构化表格并完整审计，无需手工抄写。"},
@@ -168,7 +168,12 @@ FINISH_TOOL = {"type": "function", "function": {"name": "finish", "description":
                 "properties": {
                     "id": {"type": "string", "minLength": 1, "maxLength": 60},
                     "label": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "prompt": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "prompt": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000,
+                        "description": "可选：用户点击该选项时以用户口吻发送的完整指令（须使用用户第一人称，不要写成助手口吻「我将…」，并保留具体对象名称/编号）。",
+                    },
                 },
                 "required": ["label"],
                 "additionalProperties": False,

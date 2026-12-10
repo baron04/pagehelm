@@ -227,6 +227,15 @@ class ReadLookupAndDateFormattingTests(unittest.TestCase):
                             citation="Svc.java:10-12@v-test sha256:00",
                             subject="erp/stock-move/delete",
                         ),
+                        IndexRule(
+                            id="r2",
+                            kind="visibility",
+                            about="删除",
+                            text="需要权限 erp:stock-move:delete",
+                            citation="index.vue:88-92@v-test sha256:00",
+                            subject="erp/stock-move/delete",
+                            place="列表页",
+                        ),
                     )
                 },
                 {},
@@ -246,6 +255,8 @@ class ReadLookupAndDateFormattingTests(unittest.TestCase):
         )
         out = proc._entity_rules(NS(operation=None), "库存调拨", "删除")
         self.assertIn("已审核单据不能删除", out)
+        self.assertIn("- (visibility)[列表页] 删除 [erp/stock-move/delete]: 需要权限 erp:stock-move:delete", out)
+        self.assertIn("- (refusal) 删除 [erp/stock-move/delete]: 已审核单据不能删除", out)
 
     def test_serial_code_lookup_prefers_code_param_and_retains_bizno_hits(self):
         client = MiniClient()

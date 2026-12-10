@@ -218,8 +218,9 @@ class YudaoDataProceduresMixin:
                     note = f"（未命中操作词“{operation.strip()}”，以下展示该对象全部主要规则）"
             lines.append(f"【{entity.label}（{entity.key}）编译期源码规则】{note}")
             for rule in rules[:15]:
+                place = f"[{rule.place}]" if getattr(rule, "place", "") else ""
                 subj = f" [{rule.subject}]" if rule.subject else ""
-                lines.append(f"- ({rule.kind}) {rule.about}{subj}: {rule.text}")
+                lines.append(f"- ({rule.kind}){place} {rule.about}{subj}: {rule.text}")
         if self._writes_active(getattr(s, "operation", None)):
             write_lines = self._entity_compiled_write_lines(
                 target,

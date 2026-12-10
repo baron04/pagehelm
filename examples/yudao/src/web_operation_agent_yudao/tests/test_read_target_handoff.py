@@ -16,7 +16,7 @@ PATH = "/admin-api/synthetic/entry/page"
 
 
 def hashed(value):
-    return hashlib.sha256(json.dumps([value], separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([value], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
 class ReadTargetHandoffTests(unittest.TestCase):
@@ -137,6 +137,97 @@ class ReadTargetHandoffTests(unittest.TestCase):
         self.knowledge.turn_targets = {PATH.rpartition("/")[0]: {"7"}}
         self.record["id"] = 8
         self.assertFalse(self.proc._detail_handoff_target(self.state, "审批最早的那张"))
+
+    def test_observed_list_query_allows_omitted_openapi_required_param_and_still_rejects_undeclared(self):
+        from web_operation_agent_yudao.executor.actor_knowledge import ActorKnowledge, QueryParametersError
+
+        docs = {
+            "paths": {
+                PATH: {
+                    "get": {
+                        "summary": "分页",
+                        "parameters": [
+                            {"name": "pageNo", "in": "query", "required": True, "schema": {"type": "integer"}},
+                            {"name": "pageSize", "in": "query", "required": True, "schema": {"type": "integer"}},
+                            {"name": "pool", "in": "query", "required": True, "schema": {"type": "boolean"}},
+                            {"name": "sceneType", "in": "query", "required": False, "schema": {"type": "integer"}},
+                            {"name": "name", "in": "query", "required": False, "schema": {"type": "string"}},
+                            {"name": "status", "in": "query", "required": False, "schema": {"type": "integer"}},
+                        ],
+                    }
+                }
+            },
+            "components": {"schemas": {}},
+        }
+        knowledge = ActorKnowledge(self.client, lambda: docs)
+        knowledge._load()
+        # Strict validation for LLM call_api still requires `pool`.
+        with self.assertRaises(QueryParametersError):
+            knowledge._validate_params(PATH, {"pageNo": "1", "pageSize": "10", "sceneType": "1", "name": "星辰科技"})
+        # Observed browser GET omitting `pool` (and carrying empty optional scalar) passes, while undeclared fails.
+        knowledge._validate_params(
+            PATH,
+            {"pageNo": "1", "pageSize": "10", "sceneType": "1", "name": "星辰科技", "status": ""},
+            allow_missing_required=True,
+        )
+        with self.assertRaises(QueryParametersError):
+            knowledge._validate_params(
+                PATH,
+                {"pageNo": "1", "pageSize": "10", "undeclaredParam": "x"},
+                allow_missing_required=True,
+            )
+
+        # End-to-end highlight("删除") succeeds on a list page whose real GET omits OpenAPI-required `pool`.
+        self.query = "pageNo=1&pageSize=10&sceneType=1&name=%E6%98%9F%E8%BE%B0%E7%A7%91%E6%8A%80"
+        read = {
+            "path": PATH, "query_digest": "a" * 64, "revision": 1,
+            "page": 1, "page_size": 10, "rows": 1, "total": 1,
+            "query_fields": {"sceneType": hashed("1"), "name": hashed("星辰科技")},
+        }
+        self.state.obs = replace(self.obs, page_read=read)
+        self.record = {"id": 7, "name": "星辰科技"}
+        self.listed = {"list": [self.record], "total": 1}
+        self.row = {"record_id": "7", "name": "星辰科技", "mode": "action", "source": PATH}
+        knowledge.turn_targets = {PATH.rpartition("/")[0]: {"7"}}
+        self.proc.knowledge = knowledge
+
+        result = self.highlight("删除")
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(result.marked, "删除")
+        self.assertEqual([command.action for command in self.wire.commands], ["form_model", "highlight"])
+
+        # Undeclared parameter in observed query is still refused fail-closed.
+        self.query += "&bogus=1"
+        bad_read = {**read, "query_fields": {**read["query_fields"], "bogus": hashed("1")}}
+        self.state.obs = replace(self.obs, page_read=bad_read)
+        refused = self.highlight("删除")
+        self.assertEqual((refused.state, refused.error_code), ("refused", "invalid_target"))
+        self.assertIn("生效查询未能通过同账号复查核验", refused.feedback)
+        self.assertNotIn("不能在多行列表上直接交接", refused.feedback)
+
+    def test_highlight_refusal_reports_specific_reason_when_list_is_already_single_row(self):
+        self.knowledge.turn_targets = {}
+        refused = self.highlight("删除")
+        self.assertEqual((refused.state, refused.error_code), ("refused", "invalid_target"))
+        self.assertIn("列表当前已筛选为唯一一行", refused.feedback)
+        self.assertIn("不要跳过列表去详情页猜测", refused.feedback)
+        self.assertNotIn("不能在多行列表上直接交接", refused.feedback)
+
+    def test_prompts_and_finish_tool_distinguish_highlight_handover_from_ai_write_confirmation(self):
+        from web_operation_agent.execution.model_loop import FINISH_TOOL
+        from web_operation_agent_yudao.executor.page_prompts import (
+            SYSTEM_PAGE,
+            structured_write_routing_rules,
+        )
+
+        routing = structured_write_routing_rules()
+        self.assertIn("不要先发 need_input 造成重复确认", routing)
+        self.assertIn("[列表页]", SYSTEM_PAGE)
+        self.assertIn("严禁 highlight 其他无关按钮", SYSTEM_PAGE)
+
+        props = FINISH_TOOL["function"]["parameters"]["properties"]
+        self.assertIn("用户第一人称", props["options"]["items"]["properties"]["prompt"]["description"])
+        self.assertIn("not_found", props["reason_category"]["description"])
 
 
 if __name__ == "__main__":
