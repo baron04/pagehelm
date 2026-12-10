@@ -461,16 +461,15 @@ class YudaoLoopProcedures(YudaoProceduresBase):
         except ValueError:
             return False
 
-    def _list_handoff_target(self, s, element, request: str, *, earlier_requests: tuple[str, ...] = ()) -> bool:
+    def _check_list_handoff_target(self, s, element, request: str, *, earlier_requests: tuple[str, ...] = ()) -> tuple[bool, str]:
         """Bind the clicked row to the exact applied page GET and a fresh same-actor query."""
-        self._last_list_handoff_failure = ""
         obs, read = s.obs, s.obs.page_read
         recent = getattr(self, "page_reads", None)
-        if (not callable(recent) or not read or read["page"] != 1 or read["total"] != 1
-                or read["rows"] != 1 or obs.render_state != "ready"
+        if (not callable(recent) or not read or obs.render_state != "ready"
                 or obs.page_route != urlsplit(obs.url).path):
-            self._last_list_handoff_failure = "not_single_row"
-            return False
+            return False, "page_read_unavailable"
+        if read["page"] != 1 or read["total"] != 1 or read["rows"] != 1:
+            return False, "not_single_row"
         matching = []
         for path, query in recent():
             if path != read["path"]:
@@ -487,14 +486,12 @@ class YudaoLoopProcedures(YudaoProceduresBase):
             if hashes == read["query_fields"]:
                 matching.append((path, groups))
         if not matching:
-            self._last_list_handoff_failure = "no_matching_page_read"
-            return False
+            return False, "no_matching_page_read"
         path, groups = matching[-1]
         params = {key: values[0] if len(values) == 1 else values for key, values in groups.items()}
         self.knowledge._load()
         if path in getattr(self.knowledge, "writing_gets", ()):
-            self._last_list_handoff_failure = "writing_get"
-            return False
+            return False, "writing_get"
         validation_params, indexed = {}, {}
         for key, value in params.items():
             match = re.fullmatch(r"(.+)\[([0-9]+)\]", key)
@@ -504,17 +501,12 @@ class YudaoLoopProcedures(YudaoProceduresBase):
                 validation_params[key] = value
         for key, values in indexed.items():
             if key in validation_params or sorted(values) != list(range(len(values))):
-                self._last_list_handoff_failure = "invalid_query_params"
-                return False
+                return False, "invalid_query_params"
             validation_params[key] = [values[i] for i in range(len(values))]
         try:
-            try:
-                self.knowledge._validate_params(path, validation_params, allow_missing_required=True)
-            except TypeError:
-                self.knowledge._validate_params(path, validation_params)
+            self.knowledge._validate_params(path, validation_params, observed_query=True)
         except (QueryParametersError, KeyError):
-            self._last_list_handoff_failure = "invalid_query_params"
-            return False
+            return False, "invalid_query_params"
         data = self.goal_port.data
         bound = self._bound_reads(data, s.operation, s.page.checkpoint)
         outcome = s.page.execute("form_model", {"ref": element.ref, "kind": "row"})
@@ -525,19 +517,17 @@ class YudaoLoopProcedures(YudaoProceduresBase):
                 or element.attrs.get("record_id") not in {None, "", str(row.get("record_id"))}
                 or s.obs.page_route != obs.page_route or s.obs.render_state != "ready"
                 or fresh is None or (fresh.role, fresh.name, fresh.tag) != (element.role, element.name, element.tag)):
-            self._last_list_handoff_failure = "row_binding_unreadable"
-            return False
+            return False, "row_binding_unreadable"
         listed = bound._invoke(data._client.get, path.removeprefix("/admin-api/"), **params)
         if (not isinstance(listed, dict) or type(listed.get("total")) is not int or listed["total"] != 1
                 or not isinstance(listed.get("list"), list) or len(listed["list"]) != 1
                 or not isinstance(listed["list"][0], dict)
                 or str(listed["list"][0].get("id")) != str(row["record_id"])):
-            self._last_list_handoff_failure = "actor_read_mismatch"
-            return False
+            return False, "actor_read_mismatch"
         record, identifier = listed["list"][0], str(row["record_id"])
         prefix = path.rpartition("/")[0]
         if identifier in getattr(self.knowledge, "turn_targets", {}).get(prefix, set()):
-            return True
+            return True, ""
         row_values = tuple(
             str(record.get(f) or "").strip() for f in ("name", "no") if isinstance(record.get(f), str) and record.get(f).strip()
         )
@@ -546,13 +536,17 @@ class YudaoLoopProcedures(YudaoProceduresBase):
             candidate_texts.extend(reversed(earlier_requests))
         for req_text in candidate_texts:
             if re.search(r"(?:编号|ID)\s*[=:：#]?\s*" + re.escape(identifier) + r"(?![0-9])", req_text, re.I):
-                return True
+                return True, ""
             if any(isinstance(value := record.get(field), str) and value.strip() and (
                 bool(re.search(r"(?<![A-Za-z0-9_-])" + re.escape(value) + r"(?![A-Za-z0-9_-])", req_text))
                 if field == "no" else value in req_text) for field in ("name", "no")):
-                return True
-        self._last_list_handoff_failure = "target_not_grounded"
-        return False
+                return True, ""
+        return False, "target_not_grounded"
+
+    def _list_handoff_target(self, s, element, request: str, *, earlier_requests: tuple[str, ...] = ()) -> bool:
+        """Bind the clicked row to the exact applied page GET and a fresh same-actor query."""
+        ok, _reason = self._check_list_handoff_target(s, element, request, earlier_requests=earlier_requests)
+        return ok
 
     def _user_status_target(self, s, element, request: str) -> bool:
         obs = s.obs
@@ -587,11 +581,8 @@ class YudaoLoopProcedures(YudaoProceduresBase):
             params[field] = matched[0]
         self.knowledge._load()
         try:
-            try:
-                self.knowledge._validate_params("/admin-api/system/user/page", params, allow_missing_required=True)
-            except TypeError:
-                self.knowledge._validate_params("/admin-api/system/user/page", params)
-        except QueryParametersError:
+            self.knowledge._validate_params("/admin-api/system/user/page", params, observed_query=True)
+        except (QueryParametersError, KeyError):
             return False
         listed = bound._invoke(data._client.get, "system/user/page", **params)
         if (not isinstance(listed, dict) or type(listed.get("total")) is not int or listed["total"] != 1

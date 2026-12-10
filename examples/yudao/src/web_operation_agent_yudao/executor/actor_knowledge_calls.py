@@ -1274,8 +1274,15 @@ class ActorKnowledgeCallsMixin:
                       ("；".join(f"{identity}={name}" for identity, name in sorted(names.items())[:40]), True)]
         return named, lines
 
-    def _validate_params(self, path, params, *, allow_missing_required: bool = False):
-        """Validate only the query vocabulary the installed API publishes."""
+    def _validate_params(self, path, params, *, observed_query: bool = False):
+        """Validate only the query vocabulary the installed API publishes.
+
+        When ``observed_query=True``, validates a browser-observed page GET whose
+        SHA-256 ``query_fields`` digest already matched a live page read: undeclared
+        parameters, field count/length/control-char bounds, and ``pageNo``/``pageSize``
+        constraints stay strictly enforced, while OpenAPI ``required`` omissions and
+        empty-string filter values emitted by native search forms are permitted.
+        """
         if not isinstance(params, dict) or len(params) > 32:
             raise QueryParametersError("query parameters must be a bounded object (maximum 32 fields)")
         published = {q.get("name"): q for q in self._by_path[path]["op"].get("parameters", ())
@@ -1286,7 +1293,7 @@ class ActorKnowledgeCallsMixin:
                 "query parameter is not declared by this endpoint; use search_api for its fields"
                 + (f" (declared: {declared})" if declared else "")
             )
-        if not allow_missing_required:
+        if not observed_query:
             missing = {key for key, q in published.items() if q.get("required") is True} - set(params)
             if missing:
                 names = sorted(key for key in missing if isinstance(key, str)
@@ -1307,7 +1314,7 @@ class ActorKnowledgeCallsMixin:
                     or isinstance(value, str) and (len(value) > 4000 or re.search(r"[\x00-\x1f\x7f]", value))
                     or isinstance(value, float) and not math.isfinite(value)):
                 raise ValueError("invalid query scalar")
-            if allow_missing_required and value == "" and kind in {"integer", "number", "boolean", "string", None}:
+            if observed_query and value == "" and kind in {"integer", "number", "boolean", "string", None}:
                 return
             if kind == "integer" and not (type(value) is int or isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,20}", value)):
                 raise ValueError("query requires an integer")

@@ -60,7 +60,7 @@ class BusinessHandoffTests(unittest.TestCase):
     def test_user_status_handoff_binds_a_unique_actor_read_record_and_current_query(self):
         procedure=YudaoLoopProcedures.__new__(YudaoLoopProcedures)
         procedure.goal_port=NS(data=NS(_client=NS()))
-        procedure.knowledge=NS(_load=lambda:None,_validate_params=lambda *a:None)
+        procedure.knowledge=NS(_load=lambda:None,_validate_params=lambda *a,**k:None)
         record={"id":7,"username":"account7","nickname":"合成用户","status":0}
         matches=[NS(id="7",name="合成用户")]
         digest=hashlib.sha256(b'["account7"]').hexdigest()

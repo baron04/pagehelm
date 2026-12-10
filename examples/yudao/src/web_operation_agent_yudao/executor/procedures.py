@@ -1341,7 +1341,8 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             request = ctx.current_request
             earlier_reqs = tuple(getattr(ctx, "earlier_requests", None) or ())
             needs_target = _record_handoff_control(element)
-            if needs_target and s.obs.record_route == urlsplit(s.obs.url).path:
+            on_detail_route = bool(s.obs.record_route and s.obs.record_route == urlsplit(s.obs.url).path)
+            if needs_target and on_detail_route:
                 try:
                     detail_target = self._detail_handoff_target(s, request, earlier_requests=earlier_reqs)
                 except TypeError:
@@ -1349,21 +1350,32 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             else:
                 detail_target = False
             status_target = element.role == "switch" and self._user_status_target(s, element, request)
-            self._last_list_handoff_failure = ""
-            if needs_target and not detail_target and not status_target:
-                try:
-                    list_target = self._list_handoff_target(s, element, request, earlier_requests=earlier_reqs)
-                except TypeError:
-                    list_target = self._list_handoff_target(s, element, request)
+            list_reason = ""
+            if needs_target and not on_detail_route and not detail_target and not status_target:
+                check_list = (
+                    getattr(self, "_check_list_handoff_target", None)
+                    if "_list_handoff_target" not in getattr(self, "__dict__", {})
+                    else None
+                )
+                if callable(check_list):
+                    list_target, list_reason = check_list(s, element, request, earlier_requests=earlier_reqs)
+                else:
+                    try:
+                        list_target = self._list_handoff_target(s, element, request, earlier_requests=earlier_reqs)
+                    except TypeError:
+                        list_target = self._list_handoff_target(s, element, request)
             else:
                 list_target = False
             if not _business_handoff_ready(s.obs, element, request, detail_target=detail_target,
                                            status_target=status_target, list_target=list_target):
-                reason = str(getattr(self, "_last_list_handoff_failure", "") or "")
+                reason = "detail_target_not_grounded" if (needs_target and on_detail_route and not detail_target) else list_reason
                 audit_fn = getattr(s, "audit", None)
                 if callable(audit_fn):
                     audit_fn("page_handoff_refused", reason=reason or "invalid_target", ref=element.ref)
-                if reason == "target_not_grounded":
+                if reason == "detail_target_not_grounded":
+                    msg = ("未标出：当前记录详情页尚未核对到与用户请求目标的对应关系。"
+                           "请先用 call_api 或 find_record 核对目标记录编号或名称后再标出该页按钮。")
+                elif reason == "target_not_grounded":
                     msg = ("未标出：列表当前已筛选为唯一一行，但尚未核对到该记录与用户请求目标的对应关系。"
                            "请先用 call_api 或 find_record 核对目标记录编号或名称后再标出该行按钮，不要跳过列表去详情页猜测。")
                 elif reason == "row_binding_unreadable":

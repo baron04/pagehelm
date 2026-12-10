@@ -32,12 +32,14 @@ class ReadTargetHandoffTests(unittest.TestCase):
         self.listed = {"list": [self.record], "total": 1}
         self.row = {"record_id": "7", "name": "Synthetic", "mode": "action", "source": PATH}
         self.calls = []
+        self.audits = []
         self.client = NS(get=lambda *_a, **_kw: None)
         self.knowledge = NS(turn_targets={PATH.rpartition("/")[0]: {"7"}}, _load=lambda: None,
-                            _validate_params=lambda path, params: self.calls.append((path, params)))
+                            _validate_params=lambda path, params, **_kw: self.calls.append((path, params)))
         self.proc = YudaoLoopProcedures(self.knowledge, NS(data=NS(_client=self.client)), "http://app")
         self.proc.page_reads = lambda: ((PATH, self.query),)
-        self.state = NS(obs=self.obs, operation=object(), audit=lambda *_a, **_kw: None,
+        self.state = NS(obs=self.obs, operation=object(),
+                        audit=lambda event, **fields: self.audits.append((event, fields)),
                         page=NS(checkpoint=lambda: None, execute=self.execute))
         self.bound = NS(_invoke=lambda method, path, **params: self.listed)
         self.patch = patch("web_operation_agent_yudao.reads.bound_data_reads.BoundDataReads", return_value=self.bound)
@@ -152,7 +154,8 @@ class ReadTargetHandoffTests(unittest.TestCase):
                             {"name": "pool", "in": "query", "required": True, "schema": {"type": "boolean"}},
                             {"name": "sceneType", "in": "query", "required": False, "schema": {"type": "integer"}},
                             {"name": "name", "in": "query", "required": False, "schema": {"type": "string"}},
-                            {"name": "status", "in": "query", "required": False, "schema": {"type": "integer"}},
+                            {"name": "status", "in": "query", "required": False, "schema": {"type": "integer", "enum": [0, 1]}},
+                            {"name": "createTime", "in": "query", "required": False, "schema": {"type": "array", "items": {"type": "string"}}},
                         ],
                     }
                 }
@@ -164,17 +167,30 @@ class ReadTargetHandoffTests(unittest.TestCase):
         # Strict validation for LLM call_api still requires `pool`.
         with self.assertRaises(QueryParametersError):
             knowledge._validate_params(PATH, {"pageNo": "1", "pageSize": "10", "sceneType": "1", "name": "星辰科技"})
-        # Observed browser GET omitting `pool` (and carrying empty optional scalar) passes, while undeclared fails.
+        # Observed browser GET omitting `pool` (and carrying empty optional enum/array filters) passes,
+        # while undeclared params and empty paging params still fail closed.
         knowledge._validate_params(
             PATH,
-            {"pageNo": "1", "pageSize": "10", "sceneType": "1", "name": "星辰科技", "status": ""},
-            allow_missing_required=True,
+            {"pageNo": "1", "pageSize": "10", "sceneType": "1", "name": "星辰科技", "status": "", "createTime": ["", ""]},
+            observed_query=True,
         )
         with self.assertRaises(QueryParametersError):
             knowledge._validate_params(
                 PATH,
+                {"pageNo": "", "pageSize": "10", "name": "星辰科技"},
+                observed_query=True,
+            )
+        with self.assertRaises(QueryParametersError):
+            knowledge._validate_params(
+                PATH,
+                {"pageNo": "1", "pageSize": "", "name": "星辰科技"},
+                observed_query=True,
+            )
+        with self.assertRaises(QueryParametersError):
+            knowledge._validate_params(
+                PATH,
                 {"pageNo": "1", "pageSize": "10", "undeclaredParam": "x"},
-                allow_missing_required=True,
+                observed_query=True,
             )
 
         # End-to-end highlight("删除") succeeds on a list page whose real GET omits OpenAPI-required `pool`.
@@ -197,6 +213,7 @@ class ReadTargetHandoffTests(unittest.TestCase):
         self.assertEqual([command.action for command in self.wire.commands], ["form_model", "highlight"])
 
         # Undeclared parameter in observed query is still refused fail-closed.
+        self.audits.clear()
         self.query += "&bogus=1"
         bad_read = {**read, "query_fields": {**read["query_fields"], "bogus": hashed("1")}}
         self.state.obs = replace(self.obs, page_read=bad_read)
@@ -204,14 +221,48 @@ class ReadTargetHandoffTests(unittest.TestCase):
         self.assertEqual((refused.state, refused.error_code), ("refused", "invalid_target"))
         self.assertIn("生效查询未能通过同账号复查核验", refused.feedback)
         self.assertNotIn("不能在多行列表上直接交接", refused.feedback)
+        self.assertIn(("page_handoff_refused", {"reason": "invalid_query_params", "ref": "e3"}), self.audits)
 
-    def test_highlight_refusal_reports_specific_reason_when_list_is_already_single_row(self):
+    def test_highlight_refusal_reports_specific_reason_and_detail_route_does_not_bleed_list_check(self):
         self.knowledge.turn_targets = {}
         refused = self.highlight("删除")
         self.assertEqual((refused.state, refused.error_code), ("refused", "invalid_target"))
         self.assertIn("列表当前已筛选为唯一一行", refused.feedback)
         self.assertIn("不要跳过列表去详情页猜测", refused.feedback)
         self.assertNotIn("不能在多行列表上直接交接", refused.feedback)
+        self.assertIn(("page_handoff_refused", {"reason": "target_not_grounded", "ref": "e3"}), self.audits)
+
+        # Multi-row list audits `not_single_row`; missing page_read audits `page_read_unavailable`.
+        self.audits.clear()
+        self.state.obs = replace(self.obs, page_read={**self.obs.page_read, "total": 2, "rows": 2})
+        self.highlight("删除")
+        self.assertIn(("page_handoff_refused", {"reason": "not_single_row", "ref": "e3"}), self.audits)
+
+        self.audits.clear()
+        self.state.obs = replace(self.obs, page_read=None)
+        self.highlight("删除")
+        self.assertIn(("page_handoff_refused", {"reason": "page_read_unavailable", "ref": "e3"}), self.audits)
+
+        # Detail route refusal must never invoke list handoff check or emit list diagnostics, even with a 1-row subtable.
+        self.setUp()
+        path = "/synthetic/entry/detail/7"
+        self.state.obs = replace(self.obs, url="http://app" + path, page_route=path, record_route=path)
+        self.proc.goal_port = NS(
+            data=NS(_ui=NS(records={"entry": "/synthetic/entry/detail/{id}"}),
+                    _entities={"entry": NS(has_get=True, get_path="synthetic/entry/get")},
+                    _client=self.client, _display=lambda *_: "Synthetic"),
+            index=lambda **_: NS(pages=[NS(key="entry", entity="entry")]),
+        )
+        self.knowledge.turn_targets = {}
+        self.bound._invoke = lambda *_a, **_kw: self.record
+        self.bound.record_address = lambda *_: path
+        self.bound.find = lambda *_a, **_kw: ()
+        detail_refused = self.highlight("转移")
+        self.assertEqual((detail_refused.state, detail_refused.error_code), ("refused", "invalid_target"))
+        self.assertEqual(self.wire.commands, [])
+        self.assertIn("当前记录详情页尚未核对", detail_refused.feedback)
+        self.assertNotIn("列表当前已筛选为唯一一行", detail_refused.feedback)
+        self.assertIn(("page_handoff_refused", {"reason": "detail_target_not_grounded", "ref": "e3"}), self.audits)
 
     def test_prompts_and_finish_tool_distinguish_highlight_handover_from_ai_write_confirmation(self):
         from web_operation_agent.execution.model_loop import FINISH_TOOL
