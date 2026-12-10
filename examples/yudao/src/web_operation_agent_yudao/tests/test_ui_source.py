@@ -57,6 +57,115 @@ class UiSourceTests(unittest.TestCase):
         unrelated = '<el-select v-model="queryParams.other"><el-option label="Wrong" value="9" /></el-select>'
         self.assertEqual(_query_choices('<template>' + unrelated + '</template>', ''), ((), ()))
 
+    def test_query_choices_support_multiple_and_non_int_dict_helpers_without_touching_write_forms(self):
+        from web_operation_agent_yudao.rules.ui_source import _compile_query_choices
+        from web_operation_agent_yudao.writes.source_forms import _Template, _select_choices, _walk
+
+        dictionary = (
+            "export enum DICT_TYPE {\n"
+            "  HRM_ATTENDANCE_LEAVE_TYPE = 'hrm_attendance_leave_type',\n"
+            "  TRADE_AFTER_SALE_WAY = 'trade_after_sale_way',\n"
+            "  INFRA_BOOLEAN_STRING = 'infra_boolean_string',\n"
+            "}\n"
+        )
+        vue = """<template>
+  <el-form :model="queryParams">
+    <el-form-item label="请假类型" prop="types">
+      <el-select v-model="queryParams.types" multiple clearable>
+        <el-option v-for="item in getStrDictOptions(DICT_TYPE.HRM_ATTENDANCE_LEAVE_TYPE)" :key="item.value" :label="item.label" :value="item.value" />
+      </el-select>
+    </el-form-item>
+    <el-form-item label="售后方式" prop="way">
+      <el-select v-model="queryParams.way">
+        <el-option v-for="dict in getDictOptions(DICT_TYPE.TRADE_AFTER_SALE_WAY)" :label="dict.label" :value="dict.value" />
+      </el-select>
+    </el-form-item>
+    <el-form-item label="是否公开" prop="publicStatus">
+      <el-select v-model="queryParams.publicStatus">
+        <el-option v-for="dict in getBoolDictOptions(DICT_TYPE.INFRA_BOOLEAN_STRING)" :label="dict.label" :value="dict.value" />
+      </el-select>
+    </el-form-item>
+    <el-form-item label="远程搜索" prop="remoteKey">
+      <el-select v-model="queryParams.remoteKey" multiple remote>
+        <el-option v-for="item in getStrDictOptions(DICT_TYPE.HRM_ATTENDANCE_LEAVE_TYPE)" :label="item.label" :value="item.value" />
+      </el-select>
+    </el-form-item>
+  </el-form>
+</template>
+<script setup lang="ts">
+import { DICT_TYPE, getStrDictOptions, getDictOptions, getBoolDictOptions } from '@/utils/dict'
+</script>
+"""
+        choices, dicts, bool_fields = _compile_query_choices(vue, dictionary)
+        self.assertEqual(choices, ())
+        self.assertEqual(
+            dicts,
+            (
+                ("types", "hrm_attendance_leave_type"),
+                ("way", "trade_after_sale_way"),
+                ("publicStatus", "infra_boolean_string"),
+            ),
+        )
+        self.assertEqual(bool_fields, ("publicStatus",))
+        self.assertEqual(_query_choices(vue, dictionary), (choices, dicts))
+
+        # Write-form `_select_choices` must continue rejecting `multiple` and `getStrDictOptions`.
+        parser = _Template()
+        parser.feed(vue[:vue.index("<script")])
+        parser.close()
+        selects = [n for n, _ in _walk(parser.roots[0]) if n.tag == "el-select"]
+        for ctrl in selects:
+            self.assertIsNone(_select_choices(ctrl, vue, dictionary))
+
+        # Duplicate prop must drop both `query_dicts` and `query_bool_fields`.
+        dup_vue = vue.replace(
+            "</el-form>",
+            '  <el-form-item label="重复布尔" prop="publicStatus"><el-select v-model="queryParams.publicStatus">'
+            '<el-option v-for="dict in getBoolDictOptions(DICT_TYPE.INFRA_BOOLEAN_STRING)" :label="dict.label" :value="dict.value" />'
+            '</el-select></el-form-item>\n  </el-form>',
+        )
+        _dup_c, dup_d, dup_b = _compile_query_choices(dup_vue, dictionary)
+        self.assertNotIn("publicStatus", dict(dup_d))
+        self.assertNotIn("publicStatus", dup_b)
+
+        # Wrapper delegating to a single child list component must propagate `query_dicts` and `query_bool_fields`.
+        wrapper_vue = """<template><ChildList /></template>
+<script setup lang="ts">
+import ChildList from './ChildList.vue'
+</script>
+"""
+        child_vue = vue.replace(
+            "</script>",
+            "import * as LeaveApi from '@/api/hrm/leave'\n"
+            "const getList = async () => {\n"
+            "  const data = await LeaveApi.getLeavePage(queryParams)\n"
+            "  list.value = data.list\n"
+            "}\n</script>",
+        )
+        leave_api = (
+            "import request from '@/config/axios'\n"
+            "export const getLeavePage = async (params: any) => {\n"
+            "  return await request.get({ url: '/hrm/leave/page', params })\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as root:
+            src = Path(root) / "src"
+            for rel, content in (
+                ("utils/dict.ts", dictionary),
+                ("router/modules/remaining.ts", ""),
+                ("views/hrm/leave/index.vue", wrapper_vue),
+                ("views/hrm/leave/ChildList.vue", child_vue),
+                ("api/hrm/leave/index.ts", leave_api),
+            ):
+                p = src / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            compiled = UiSource.read(root)
+        view = compiled.views["hrm/leave/index"]
+        self.assertEqual(view.endpoint, "/hrm/leave/page")
+        self.assertEqual(dict(view.query_dicts)["types"], "hrm_attendance_leave_type")
+        self.assertEqual(view.query_bool_fields, ("publicStatus",))
+
     def test_line_dictionaries_are_column_bound_and_conflicts_remain_unresolved(self):
         table = '<el-table-column label="单位"><dict-tag :type="DICT_TYPE.UNIT" :value="row.measure" /></el-table-column>'
         status = '<el-table-column label="状态"><dict-tag :type="DICT_TYPE.STATUS" :value="scope.row.status" /></el-table-column>'

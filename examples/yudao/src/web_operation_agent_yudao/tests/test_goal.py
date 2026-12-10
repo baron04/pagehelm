@@ -488,6 +488,80 @@ class YudaoGoalDataTests(unittest.TestCase):
         text = knowledge.search_api("合同")
         self.assertIn('"auditStatus": {"0": "Draft", "20": "Approved"}', text)
 
+    def test_query_choices_admit_true_false_bool_dicts_and_reject_numeric_bool_dicts(self):
+        from web_operation_agent_yudao.executor.slim_loop import ActorKnowledge
+
+        docs = deepcopy(DOCS)
+        docs["components"]["schemas"]["RefBool"] = {"type": "boolean"}
+        docs["paths"]["/admin-api/crm/contract/page"]["get"]["parameters"].extend([
+            {"in": "query", "name": "types", "schema": {"type": "array", "items": {"type": "string"}}},
+            {"in": "query", "name": "sourceTypes", "schema": {"type": "array", "items": {"type": "integer"}}},
+            {"in": "query", "name": "badIntArr", "schema": {"type": "array", "items": {"type": "integer"}}},
+            {"in": "query", "name": "badBoolArr", "schema": {"type": "array", "items": {"type": "boolean"}}},
+            {"in": "query", "name": "badIntScalar", "schema": {"type": "integer"}},
+            {"in": "query", "name": "badNumScalar", "schema": {"type": "number"}},
+            {"in": "query", "name": "publicStatus", "schema": {"type": "boolean"}},
+            {"in": "query", "name": "reimburseStatus", "schema": {"type": "boolean"}},
+            {"in": "query", "name": "refBoolBad", "schema": {"$ref": "#/components/schemas/RefBool"}},
+            {"in": "query", "name": "refBoolGood", "schema": {"$ref": "#/components/schemas/RefBool"}},
+        ])
+
+        class BoolDictClient(_Client):
+            def get(self, path, **params):
+                if path == "system/dict-data/simple-list":
+                    return [
+                        *DICTS,
+                        {"dictType": "hrm_attendance_leave_type", "value": "年假", "label": "年假"},
+                        {"dictType": "hrm_attendance_leave_type", "value": "事假", "label": "事假"},
+                        {"dictType": "infra_boolean_string", "value": "true", "label": "是"},
+                        {"dictType": "infra_boolean_string", "value": "false", "label": "否"},
+                        {"dictType": "oa_reimburse_status", "value": "0", "label": "未报销"},
+                        {"dictType": "oa_reimburse_status", "value": "1", "label": "已报销"},
+                    ]
+                return super().get(path, **params)
+
+        view = ListView(
+            endpoint="/crm/contract/page",
+            query_dicts=(
+                ("types", "hrm_attendance_leave_type"),
+                ("publicStatus", "infra_boolean_string"),
+                ("reimburseStatus", "oa_reimburse_status"),
+                ("missingBool", "absent_bool_dict"),
+            ),
+            query_bool_fields=("publicStatus", "reimburseStatus", "missingBool"),
+        )
+        data = YudaoGoalData(BoolDictClient(), docs, ui=UiSource(views={"crm/contract/index": view}))
+        resolved = data.query_choices("/crm/contract/page")
+        self.assertEqual(
+            resolved,
+            {
+                "types": {"年假": "年假", "事假": "事假"},
+                "publicStatus": {"true": "是", "false": "否"},
+            },
+        )
+        knowledge = ActorKnowledge(
+            BoolDictClient(),
+            docs,
+            query_choices=lambda _p: {
+                **resolved,
+                "sourceTypes": {"1": "手机端", "2": "手工"},
+                "badIntArr": {"annual": "年假"},
+                "badBoolArr": {"0": "否", "1": "是"},
+                "badIntScalar": {"true": "是"},
+                "badNumScalar": {"nan": "无效"},
+                "reimburseStatus": {"0": "未报销", "1": "已报销"},
+                "refBoolBad": {"0": "未报销", "1": "已报销"},
+                "refBoolGood": {"false": "否", "true": "是"},
+            },
+        )
+        api_text = knowledge.search_api("合同")
+        self.assertIn('"types": {"事假": "事假", "年假": "年假"}', api_text)
+        self.assertIn('"sourceTypes": {"1": "手机端", "2": "手工"}', api_text)
+        self.assertIn('"publicStatus": {"false": "否", "true": "是"}', api_text)
+        self.assertIn('"refBoolGood": {"false": "否", "true": "是"}', api_text)
+        for bad_key in ("reimburseStatus", "refBoolBad", "badIntArr", "badBoolArr", "badIntScalar", "badNumScalar"):
+            self.assertNotIn(f'"{bad_key}": {{', api_text)
+
     def test_column_metadata_binds_the_exact_entity_and_keeps_unknown_reads_empty(self):
         ui = UiSource(views={"crm/contract/index": ListView(endpoint="/crm/contract/page",
             column_labels=(("totalPrice", "含税金额"), ("notPublished", "不可用")))})

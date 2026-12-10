@@ -75,6 +75,7 @@ class ListView:
     #: Literal single-choice search options and native dictionary bindings.
     query_choices: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
     query_dicts: tuple[tuple[str, str], ...] = ()
+    query_bool_fields: tuple[str, ...] = ()
     #: Full page vocabulary compiled from generic Vue/TypeScript page rules.
     all_column_labels: tuple[str, ...] = ()
     query_labels: tuple[str, ...] = ()
@@ -236,7 +237,7 @@ class UiSource:
             derived = _derived_columns(text)
             dicts = _extract_dict_tag_bindings(text, consts)
             endpoint, fixed_params = _list_endpoint(src, text)
-            query_choices, query_dicts = _query_choices(text, dictionary)
+            query_choices, query_dicts, query_bool_fields = _compile_query_choices(text, dictionary)
             if not endpoint:
                 # A wrapper may hold one record-list component (a tab's table). More
                 # than one is ambiguous, so leave those pages to their own adapter.
@@ -247,7 +248,7 @@ class UiSource:
                         child_text = child.read_text(encoding="utf-8")
                         endpoint, fixed_params = _list_endpoint(src, child_text)
                         if endpoint:
-                            query_choices, query_dicts = _query_choices(child_text, dictionary)
+                            query_choices, query_dicts, query_bool_fields = _compile_query_choices(child_text, dictionary)
                             columns = tuple(dict.fromkeys(_COLUMN.findall(child_text))) or columns
                             labels = _literal_column_labels(child_text)
                             units = _shown_units(child_text)
@@ -267,6 +268,7 @@ class UiSource:
                 derived_columns=derived,
                 query_choices=query_choices,
                 query_dicts=query_dicts,
+                query_bool_fields=query_bool_fields,
                 all_column_labels=vocab.column_labels,
                 query_labels=vocab.query_labels,
                 query_option_labels=vocab.query_option_labels,
@@ -317,38 +319,94 @@ class UiSource:
         )
 
 
-def _query_choices(text: str, dictionary: str):
-    # Reuse the form compiler; only one literal queryParams form owns these choices.
-    from ..writes.source_forms import _Template, _walk, _select_choices
+def _query_select_choices(control, text: str, dictionary: str):
+    """Read-only `queryParams` `<el-select>` compiler; keeps write-form `_select_choices` isolated."""
+    from ..writes.source_forms import _dynamic, _walk
+    attrs = control.attrs
+    if (_dynamic(attrs, "remote", "allow-create", "remote-method") or any(key in attrs for key in
+            ("remote", ":remote", "v-bind:remote", "allow-create", ":allow-create",
+             "v-bind:allow-create", "remote-method", ":remote-method", "v-bind:remote-method"))):
+        return None
+    options = [node for node, _ in _walk(control) if node.tag == "el-option"]
+    if not options or len(options) > 50:
+        return None
+    if len(options) == 1 and "v-for" in options[0].attrs:
+        option = options[0].attrs
+        dict_loop = re.fullmatch(
+            r"([A-Za-z][A-Za-z0-9_]*) in (get(?:Int|Str|Bool)?DictOptions)\(DICT_TYPE\.([A-Z][A-Z0-9_]*)\)",
+            (option["v-for"] or "").strip(),
+        )
+        if not dict_loop:
+            return None
+        variable, helper, constant = dict_loop.groups()
+        if (option.get(":label") != variable + ".label" or option.get(":value") != variable + ".value"
+                or any(k.startswith(("@", "v-on", ":disabled", "v-bind")) or k == "disabled" for k in option)
+                or not re.search(r"import\s*\{[^}]*\b" + re.escape(helper) + r"\b[^}]*\}\s*from\s*['\"]@/utils/dict['\"]", text)):
+            return None
+        enums = re.findall(r"export enum DICT_TYPE\s*\{([^}]+)\}", dictionary)
+        keys = re.findall(r"^\s*" + re.escape(constant) + r"\s*=\s*['\"]([a-z][a-z0-9_]{0,119})['\"]\s*,?\s*(?://[^\n]*)?$",
+                          enums[0], re.MULTILINE) if len(enums) == 1 else []
+        if len(keys) != 1:
+            return None
+        kind = "bool_dictionary" if helper == "getBoolDictOptions" else "dictionary"
+        return (), kind, keys[0]
+    choices = []
+    for node in options:
+        opt_attrs = node.attrs
+        if any(key.startswith((":label", "v-", "@", ":disabled")) or key == "disabled" for key in opt_attrs):
+            return None
+        label, value = opt_attrs.get("label"), opt_attrs.get("value")
+        if value is None and re.fullmatch(r"-?(?:0|[1-9][0-9]*)", opt_attrs.get(":value") or ""):
+            value = opt_attrs[":value"]
+        if not isinstance(label, str) or not label.strip() or not isinstance(value, str):
+            return None
+        choices.append((value, " ".join(label.split())))
+    if len({v for v, _ in choices}) != len(choices) or len({l for _, l in choices}) != len(choices):
+        return None
+    return tuple(choices), "literal", ""
+
+
+def _compile_query_choices(text: str, dictionary: str):
+    # Parse only the single literal `queryParams` form, decoupled from scalar write-form rules.
+    from ..writes.source_forms import _Template, _walk
     parser = _Template()
     try:
         parser.feed(text); parser.close()
     except (ValueError, RecursionError):
-        return (), ()
+        return (), (), ()
     templates = [n for n in parser.roots if n.tag == "template"]
     if not parser.valid or parser.stack or len(templates) != 1:
-        return (), ()
+        return (), (), ()
     forms = [n for n, _ in _walk(templates[0]) if n.tag == "el-form" and n.attrs.get(":model") == "queryParams"]
     if len(forms) != 1:
-        return (), ()
-    choices, dicts, seen = {}, {}, set()
+        return (), (), ()
+    choices, dicts, bool_fields, seen = {}, {}, [], set()
     for item, _ in _walk(forms[0]):
         key = item.attrs.get("prop")
         if item.tag != "el-form-item" or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", key or ""):
             continue
         if key in seen:
             choices.pop(key, None); dicts.pop(key, None)
+            if key in bool_fields:
+                bool_fields.remove(key)
             continue
         seen.add(key)
         controls = [n for n, _ in _walk(item) if n.tag == "el-select"]
         if len(controls) != 1 or controls[0].attrs.get("v-model") != "queryParams." + key:
             continue
-        compiled = _select_choices(controls[0], text, dictionary)
+        compiled = _query_select_choices(controls[0], text, dictionary)
         if compiled and compiled[1] == "literal":
             choices[key] = compiled[0]
-        elif compiled and compiled[1] == "dictionary":
+        elif compiled and compiled[1] in {"dictionary", "bool_dictionary"}:
             dicts[key] = compiled[2]
-    return tuple(choices.items()), tuple(dicts.items())
+            if compiled[1] == "bool_dictionary":
+                bool_fields.append(key)
+    return tuple(choices.items()), tuple(dicts.items()), tuple(bool_fields)
+
+
+def _query_choices(text: str, dictionary: str):
+    choices, dicts, _ = _compile_query_choices(text, dictionary)
+    return choices, dicts
 
 
 def _extract_dict_tag_bindings(text: str, consts: dict[str, str], *, allow_object_value: bool = False) -> dict[str, str]:

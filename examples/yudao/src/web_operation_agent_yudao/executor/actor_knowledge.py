@@ -602,6 +602,29 @@ class ActorKnowledge(ActorKnowledgeCallsMixin):
             lines.extend(format_write_entry_line(entry) for entry in write_hits)
         return "\n".join(lines) or "没有匹配的只读接口。换一个业务词再试。"
 
+    def _choice_keys_fit_schema(self, keys, schema) -> bool:
+        resolved = self._deref(schema or {})
+        kind = resolved.get("type")
+        if kind == "array":
+            resolved = self._deref(resolved.get("items") or {})
+            kind = resolved.get("type")
+        if kind in {"object", "array"}:
+            return False
+        if kind == "boolean" and not (set(keys) <= {"true", "false"}):
+            return False
+        if kind == "integer" and not all(re.fullmatch(r"-?[0-9]{1,20}", k) for k in keys):
+            return False
+        if kind == "number":
+            try:
+                if not all(math.isfinite(float(k)) for k in keys):
+                    return False
+            except ValueError:
+                return False
+        enum_vals = resolved.get("enum")
+        if enum_vals and not (set(keys) <= {str(v) for v in enum_vals}):
+            return False
+        return True
+
     def _api_line(self, op) -> str:
         semantics = self.filter_semantics.params_for(op["path"]) if self.filter_semantics else {}
         params = []
@@ -612,7 +635,7 @@ class ActorKnowledge(ActorKnowledgeCallsMixin):
             desc = " ".join((p.get("description") or "").split())[:80]
             if p.get("name") == "id":
                 desc = "原生记录ID" + (f"；接口说明：{desc}" if desc else "")
-            kind = (p.get("schema") or {}).get("type")
+            kind = self._deref(p.get("schema") or {}).get("type")
             params.append(f"{p['name']}{'*' if p.get('required') else ''}({desc}"
                           + (f"; {kind}" if kind in {"string", "integer", "number", "boolean", "array"} else "")
                           + (f"; {semantics[p['name']]}" if p["name"] in semantics else "") + ")")
@@ -621,11 +644,12 @@ class ActorKnowledge(ActorKnowledgeCallsMixin):
         if self._query_choices is not None:
             try:
                 offered = self._query_choices(op["path"].removeprefix("/admin-api/"))
-                names = {p["name"] for p in published if p.get("in") == "query"}
-                choices = {key: values for key, values in offered.items() if key in names
+                query_schemas = {p["name"]: p.get("schema") or {} for p in published if p.get("in") == "query"}
+                choices = {key: values for key, values in offered.items() if key in query_schemas
                     and isinstance(values, dict) and 0 < len(values) <= 50
                     and all(isinstance(k, str) and 0 < len(k) <= 120 and isinstance(v, str)
-                            and 0 < len(v) <= 160 for k, v in values.items())}
+                            and 0 < len(v) <= 160 for k, v in values.items())
+                    and self._choice_keys_fit_schema(values.keys(), query_schemas[key])}
             except (DataRefused, ValueError, TypeError, AttributeError):
                 choices = {}
             if choices:

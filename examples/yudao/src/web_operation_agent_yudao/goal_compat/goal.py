@@ -1112,7 +1112,12 @@ class YudaoGoalData:
                         or view.endpoint.strip("/") != spec.list_path.strip("/")):
                     continue
                 pairs = list(view.query_choices)
-                pairs += [(key, tuple(self._dicts.get(dictionary, ()))) for key, dictionary in view.query_dicts]
+                bool_fields = frozenset(getattr(view, "query_bool_fields", ()))
+                for key, dictionary in view.query_dicts:
+                    entries = tuple(self._dicts.get(dictionary, ()))
+                    if key in bool_fields and not ({str(k) for k, _ in entries} <= {"true", "false"}):
+                        continue
+                    pairs.append((key, entries))
                 for key, values in pairs:
                     found.setdefault(key, set()).add(tuple(sorted(values)))
         return {key: dict(next(iter(values))) for key, values in found.items()

@@ -211,17 +211,18 @@ class DeclarativeProcedure:
         executor = getattr(self.adapter, "_executor", None) or getattr(getattr(self.adapter, "business_tools", None), "_executor", None)
         result = executor.execute(self.name, clean_args, context=context.operation)
         context.page.checkpoint()
-        rows = result.content.get(spec.collection_key or spec.name, ())
+        rows = list(result.content.get(spec.collection_key or spec.name) or ())
 
-        table_header, read_key, read_count, trace = "", "", None, ()
+        source_path = str(spec.list_endpoint or self.name)
+        table_header, read_key, read_count, trace = "", source_path[:200], len(rows), ()
         if self.enable_sql and context.turn_tables is not None:
             facts = result.content
             info = context.turn_tables.add(
-                path=spec.list_endpoint or self.name, params=clean_args, rows=list(rows),
+                path=source_path, params=clean_args, rows=rows,
                 total=int(facts.get("matched_count", len(rows))),
                 complete=bool(facts.get("completeness", {}).get("source_complete", True) and not facts.get("completeness", {}).get("result_truncated", False)),
             )
-            read_key, read_count, trace = info["name"], len(rows), (info["receipt"],)
+            trace = (info["receipt"],)
             table_header = f"Table {info['name']} ({info['row_count']} rows, receipt {info['receipt']}):\n"
 
         text = table_header + f"{BEGIN_UNTRUSTED}\n" + redact_sensitive_assignments(result.render()) + f"\n{END_UNTRUSTED}"

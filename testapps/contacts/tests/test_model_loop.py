@@ -560,7 +560,19 @@ class ModelBrowserTests(unittest.TestCase):
                 if self.position == 1:
                     tool_name, args = "list_contacts", {"name_contains": "Grace"}
                 else:
-                    current = json.loads(messages[-1]["content"].split("\n")[-1])
+                    current = None
+                    for msg in reversed(messages):
+                        content = msg.get("content")
+                        if not isinstance(content, str):
+                            continue
+                        tail = content.split("\n")[-1].lstrip()
+                        if not tail.startswith("{"):
+                            continue
+                        parsed = json.loads(tail)
+                        if isinstance(parsed, dict) and "controls" in parsed:
+                            current = parsed
+                            break
+                    assert current is not None
                     target, value = {2: ("Period start", "2026-10-20"),
                                      3: ("Period end", "2026-10-22"),
                                      4: ("Add local line", ""),

@@ -834,7 +834,7 @@ class ModelDrivenTurnExecutor(
 
     @staticmethod
     def _page_reference(s):
-        """Reference a page already delivered in this response without copying it."""
+        """Reference a fresh page already delivered in this turn without copying it."""
         if s.obs is None:
             return "浏览器尚未提供观察；页面和业务状态未知。"
         return ("当前页面观察与本次响应上一条完整观察相同（"
@@ -1091,11 +1091,9 @@ class ModelDrivenTurnExecutor(
         self, s, prompt: str, turn: dict, calls: list, *, taken: int, stalled_summary: bool, harness, trace
     ) -> tuple[dict | None, str | None]:
         finish, changed_page, unwritten, unseen = None, False, False, ""
-        # A single model response may contain several independent read calls. The
-        # first read refreshes the page; later reads can use that same observation
-        # while it remains the latest receipt in this response. This preserves the
-        # observation handed to the model while avoiding redundant browser round trips
-        # and repeated page text.
+        # Reuse a fresh turn-local observation (including a ready initial page) across
+        # read calls while its live page fingerprint still matches; otherwise the first
+        # read refreshes the page once and caches that observation for later reads.
         observation_delivered = self._observation_cache_valid(s, turn)
         read_observation_available = observation_delivered
         position = 0

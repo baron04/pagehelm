@@ -1022,6 +1022,146 @@ class DeclarativeSDKTests(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertEqual(adapter.business_tools.mutation_tool_names, frozenset())
 
+    def test_declarative_list_uses_stable_read_key_for_consecutive_empty_reads(self):
+        with _WarehouseServer() as srv, tempfile.TemporaryDirectory() as tmp:
+            srv.items.clear()
+            adapter = DeclarativeApplicationAdapter(
+                _warehouse_spec(),
+                srv.origin,
+                api_token="tok-warehouse",
+                allow_mutations=False,
+            )
+            principal = adapter.identity.bind(adapter.identity.page_identity("sid=ok"), delegation_id="del-empty")
+            goal_port = DeclarativeModelGoalPort(adapter)
+            for idx, enable_sql in enumerate((False, True)):
+                profile = build_declarative_profile(adapter, goal_port, enable_sql=enable_sql)
+                chat = _ScriptedChat([
+                    _tool_reply(("list_items", {})),
+                    _tool_reply(("list_items", {})),
+                    _tool_reply(("finish", {"status": "done", "answer": "0 items."})),
+                ])
+                channel = _Channel(page_url=srv.origin + "/items", principal=principal)
+                executor = _DirectLoopExecutor(
+                    channel=channel,
+                    config=AgentTurnConfig(
+                        supported_scope="Items",
+                        ledger_path=Path(tmp) / f"empty-{idx}.jsonl",
+                        require_identity=True,
+                        deployment_profile="test",
+                    ),
+                    application=bind_application(adapter),
+                    chat=chat,
+                    goal_port=goal_port,
+                    profile=profile,
+                    control=ReadOnlyControl(),
+                    verify=False,
+                    run_id_factory=lambda _m, i=idx: f"empty-{i}",
+                )
+                with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
+                    outcome = executor.execute({
+                        "message_id": f"m-empty-{idx}",
+                        "text": "How many items exist?",
+                        "page_url": srv.origin + "/items",
+                    })
+                self.assertEqual(outcome.terminal_reason, "agent_finished", outcome.user_answer)
+                tool_msgs = [m["content"] for m in chat.calls[-1][0] if m.get("role") == "tool"]
+                self.assertEqual(len(tool_msgs), 2)
+                self.assertNotIn("同一数据来源已连续两次返回空列表", tool_msgs[0])
+                self.assertIn("同一数据来源已连续两次返回空列表", tool_msgs[1])
+
+    def test_declarative_list_truncates_overlong_read_key_and_resets_streak_on_nonempty(self):
+        long_path = "/api/" + ("segment/" * 30) + "items"
+        self.assertGreater(len(long_path), 200)
+        long_openapi = json.loads(json.dumps(_SAMPLE_OPENAPI))
+        long_openapi["paths"][long_path] = long_openapi["paths"].pop("/api/items")
+        entities = entities_from_openapi(
+            long_openapi,
+            entity_overrides={"items": {"list_tool_name": "list_items"}},
+            default_read_scope="items:read",
+            default_write_scope="items:write",
+        )
+        spec = DeclarativeAppSpec(
+            application_id="warehouse-long",
+            display_name="Warehouse Long",
+            entities=entities,
+            pages=(),
+            page_resolver=lambda _c: ResolvedActor("op-1", frozenset({"items:read"})),
+            delegated_resolver=lambda: ResolvedActor("op-1", frozenset({"items:read"})),
+            default_read_scope="items:read",
+            default_write_scope="items:write",
+        )
+
+        class _ToggleSrv:
+            def __init__(self):
+                self.responses = [[], [{"id": 1, "name": "Widget", "qty": 1, "active": True, "unit_cost": 1.0}], []]
+                outer = self
+
+                class Handler(BaseHTTPRequestHandler):
+                    def log_message(self, fmt, *args):
+                        return None
+
+                    def do_GET(self):
+                        rows = outer.responses.pop(0) if outer.responses else []
+                        body = json.dumps({"items": rows}).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                self.origin = f"http://127.0.0.1:{self._httpd.server_port}"
+                self._thread = threading.Thread(target=self._httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+
+            def __enter__(self):
+                self._thread.start()
+                return self
+
+            def __exit__(self, *_exc):
+                self._httpd.shutdown()
+                self._httpd.server_close()
+
+        with _ToggleSrv() as srv, tempfile.TemporaryDirectory() as tmp:
+            adapter = DeclarativeApplicationAdapter(spec, srv.origin, api_token="tok-long", allow_mutations=False)
+            principal = adapter.identity.bind(adapter.identity.page_identity("sid=ok"), delegation_id="del-long")
+            goal_port = DeclarativeModelGoalPort(adapter)
+            profile = build_declarative_profile(adapter, goal_port, enable_sql=True)
+            chat = _ScriptedChat([
+                _tool_reply(("list_items", {})),
+                _tool_reply(("list_items", {})),
+                _tool_reply(("list_items", {})),
+                _tool_reply(("finish", {"status": "done", "answer": "Done."})),
+            ])
+            channel = _Channel(page_url=srv.origin + "/items", principal=principal)
+            executor = _DirectLoopExecutor(
+                channel=channel,
+                config=AgentTurnConfig(
+                    supported_scope="Items",
+                    ledger_path=Path(tmp) / "long.jsonl",
+                    require_identity=True,
+                    deployment_profile="test",
+                ),
+                application=bind_application(adapter),
+                chat=chat,
+                goal_port=goal_port,
+                profile=profile,
+                control=ReadOnlyControl(),
+                verify=False,
+                run_id_factory=lambda _m: "long-key",
+            )
+            with patch("web_operation_agent.execution.harness.RemoteBrowserClient", _RemoteBrowser):
+                outcome = executor.execute({
+                    "message_id": "m-long",
+                    "text": "Check items.",
+                    "page_url": srv.origin + "/items",
+                })
+            self.assertEqual(outcome.terminal_reason, "agent_finished", outcome.user_answer)
+            tool_msgs = [m["content"] for m in chat.calls[-1][0] if m.get("role") == "tool"]
+            self.assertEqual(len(tool_msgs), 3)
+            # Empty -> non-empty -> empty must NOT trigger consecutive-2-empty hint.
+            for msg in tool_msgs:
+                self.assertNotIn("同一数据来源已连续两次返回空列表", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
