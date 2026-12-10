@@ -272,6 +272,36 @@ describe('ACC-04(b,c,d): scroll room hints, async option probe, and resilient pa
       window.clearInterval(mutator)
       host.remove()
     }
+
+    // A large burst of substantive DOM inserts in one microtask batch only stamps the
+    // quiet clock once instead of walking every remaining record in that batch.
+    const burst = document.createElement('div')
+    document.body.append(burst)
+    let nowCalls = 0
+    const burstWatch = beginPageSettleWatch({
+      quietMs: 30,
+      maxWaitMs: 300,
+      now: () => {
+        nowCalls += 1
+        return Date.now()
+      },
+    })
+    try {
+      const beforeBurst = nowCalls
+      for (let i = 0; i < 60; i += 1) {
+        const opt = document.createElement('div')
+        opt.textContent = `opt-${i}`
+        burst.append(opt)
+      }
+      const res = await burstWatch.settle()
+      expect(res.settled).toBe(true)
+      // At most a handful of clock reads (1 for the entire 60-node mutation batch + poll ticks),
+      // never 60+ per-record timestamps.
+      expect(nowCalls - beforeBurst).toBeLessThan(15)
+    } finally {
+      burstWatch.dispose()
+      burst.remove()
+    }
   })
 
   it('throttles busy polling cadence instead of spinning at 15ms and supports wait_for(until=ready)', async () => {

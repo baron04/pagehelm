@@ -120,9 +120,12 @@ export function beginPageSettleWatch(options: SettleOptions = {}): PageSettleWat
           if (isSubstantiveMutation(record, options.panelContainer)) {
             lastMutationAt = now()
             wallLastMutationAt = Date.now()
-          } else {
-            ignoredMutations += 1
+            // One substantive mutation in this microtask batch already resets the quiet
+            // clock; scanning thousands of remaining sibling records (e.g. a large option
+            // list mount) adds DOM-walk work without changing settle semantics.
+            break
           }
+          ignoredMutations += 1
         }
       })
       observer.observe(doc.documentElement, {
