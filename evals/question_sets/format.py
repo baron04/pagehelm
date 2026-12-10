@@ -325,7 +325,16 @@ def check_set(folder: Path) -> list[str]:
                     own.append(f"{parsed['id']}: duplicate question id")
                 seen_set.add(parsed["id"])
                 seen_ids.append(parsed["id"])
-            if name == "questions.json" and any(k in row for k in ("expected_outcome", "semantic_obligations", "gold")):
+            if name == "questions.json" and any(
+                k in row
+                for k in (
+                    "expected_outcome",
+                    "semantic_obligations",
+                    "gold",
+                    "write_shape",
+                    "compound_read_write",
+                )
+            ):
                 own.append(f"{row.get('id') or '(no id)'}: questions.json must not contain gold fields")
         ids_by_file[name] = seen_ids
         problems += [f"{label}: {p}" for p in own]
@@ -357,7 +366,17 @@ def check_set(folder: Path) -> list[str]:
                 else:
                     for row in proj_rows:
                         if isinstance(row, dict) and (
-                            any(k in row for k in ("prompt", "expected_outcome", "semantic_obligations", "gold"))
+                            any(
+                                k in row
+                                for k in (
+                                    "prompt",
+                                    "expected_outcome",
+                                    "semantic_obligations",
+                                    "gold",
+                                    "write_shape",
+                                    "compound_read_write",
+                                )
+                            )
                             or isinstance(row.get("turns"), list)
                         ):
                             problems.append(

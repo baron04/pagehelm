@@ -37,6 +37,7 @@
 | `prompt` / `turns` | 二选一 | 单轮题面字符串，或按顺序排列的多轮题面字符串列表 |
 | `context` | 可选 | 起始状态，起始页写在 `context.page.route` |
 | `category` / `module` | `cases.json` 建议有 | 题型 / 所属模块 |
+| `write_shape` / `compound_read_write` | 涉写正例在 `cases.json` 必需 | 写入主形态四选一（`flat_crud` / `relational_doc` / `state_action` / `prefill_handoff`），不得写入 `questions.json` 或 `projection.json`；混合读写另标布尔值 `compound_read_write`（非写混合题须标 `difficulty.write: false`） |
 | `expected_outcome` | 有金标时必需 | 任意 JSON；含字符串 `summary` 时查看页优先显示；多轮各轮预期放 `expected_outcome.turns` |
 | `semantic_obligations` | 可选 | 字符串列表：答复必须满足的原子义务 |
 
@@ -83,6 +84,8 @@
 python -m evals.question_sets --check <题集目录>
 # 若启用四层起始路由分层，再执行盲态路由分层闸门：
 python -m evals.harness.route_strata --set-dir <题集目录>
+# 盲态写入占比与写入形态分层闸门（按题集定位选 freq / hard / write）：
+python -m evals.harness.write_quota --set-dir <题集目录> --profile <freq|hard|write>
 ```
 
 有报告项时不封存、不登记，须回出题对应层修正，不在校验器绕过。

@@ -30,6 +30,9 @@ description: 可移植业务操作 Agent 测评体系、统一题集格式校验
 # 盲态校验四层起始路由占比与零重叠闸门（仅输出聚合计数与违例码，不打印题面与金标）
 .venv/bin/python -m evals.harness.route_strata --set-dir path/to/set-dir
 
+# 盲态校验正例写入占比与写入形态分层闸门（按题集定位选 freq / hard / write）
+.venv/bin/python -m evals.harness.write_quota --set-dir path/to/set-dir --profile hard
+
 # 列出目录下所有非盲测题集，或启动本地交互查看页
 .venv/bin/python -m evals.question_sets --list path/to/eval-sets
 .venv/bin/python -m evals.question_sets --serve --root path/to/eval-sets --port 8765
@@ -62,6 +65,7 @@ description: 可移植业务操作 Agent 测评体系、统一题集格式校验
 | `evals.harness.case_audit` | 与被测实现解耦的写入安全审计（`audit_case`）：核对可见审批卡绑定、单次派发、同账号回读、浏览器未审阅非 GET 拦截与未批准状态变更 |
 | `evals.harness.sim_user` | 确定性触发的模拟用户（`sim_user.py` + `sim_user_prompt.md`，CLI `--check-known`）：仅依据 `user-known.json` 回答最多 2 轮澄清，未知信息一律回复“这个我不清楚”，不泄露金标 |
 | `evals.harness.route_strata` | 盲态四层起始路由占比与目标路由零重叠程序闸门 |
+| `evals.harness.write_quota` | 盲态正例写入占比（`freq` 固定 25%、`hard` ≥33%、`write` 100%）与写入四形态分层（`flat_crud` / `relational_doc` / `state_action` / `prefill_handoff` 及 `compound_read_write`）程序闸门 |
 | `evals.harness.judging` | 双盲判分校验、泄密扫描、2:1 仲裁与 McNemar 对照 CLI（`python -m evals.harness.judging {validate,check-leaks,adjudicate,compare}`） |
 | `evals.harness.trace_capture` | Playwright 失败用例轨迹采集器（`trace_capture.py` / `trace_capture.mjs`）：通过用例自动丢弃，仅在错误、超时、安全或健康异常时经凭据脱敏并以 `0600` 权限落盘 |
 

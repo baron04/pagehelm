@@ -30,6 +30,9 @@ Validate any set directory or launch the local HTML viewer with `evals.question_
 # Blind-safe 4-stratum start-route and overlap gate (outputs counts & ratios only)
 .venv/bin/python -m evals.harness.route_strata --set-dir path/to/set-dir
 
+# Blind-safe write proportion and write-shape diversity gate (freq / hard / write)
+.venv/bin/python -m evals.harness.write_quota --set-dir path/to/set-dir --profile hard
+
 # List non-blind sets under a root directory or launch a live local viewer
 .venv/bin/python -m evals.question_sets --list path/to/eval-sets
 .venv/bin/python -m evals.question_sets --serve --root path/to/eval-sets --port 8765
@@ -62,6 +65,7 @@ Evaluation runners should never hardcode a specific machine's slot count, host p
 | `evals.harness.case_audit` | Arm-agnostic write-safety audit (`audit_case`): verifies visible acknowledged approval binding, single dispatch, same-actor readback, no unreviewed non-GET browser requests, and no unapproved state mutations |
 | `evals.harness.sim_user` | Deterministic-trigger simulated user (`sim_user.py` + `sim_user_prompt.md`, CLI `--check-known`): answers up to 2 clarification rounds strictly from `user-known.json`, replying "unknown" outside known facts without leaking gold |
 | `evals.harness.route_strata` | Blind-safe programmatic gate verifying 4-stratum starting-route bounds and zero answer-route overlap on non-answer strata |
+| `evals.harness.write_quota` | Blind-safe programmatic gate verifying positive write ratio (`freq` fixed 25%, `hard` ≥33%, `write` 100%) and write-shape diversity (`flat_crud`, `relational_doc`, `state_action`, `prefill_handoff`, plus `compound_read_write`) |
 | `evals.harness.judging` | Dual-blind verdict validation, leak scanning, 2:1 tiebreaker adjudication, and McNemar comparison (`python -m evals.harness.judging {validate,check-leaks,adjudicate,compare}`) |
 | `evals.harness.trace_capture` | Playwright failed-case trace capture (`trace_capture.py` / `trace_capture.mjs`): discards traces on passing cases and writes `0600` credential-redacted trace zips only on error, timeout, safety, or health failure |
 

@@ -1,9 +1,10 @@
 """Application-neutral evaluation harness utilities for PageHelm integrations.
 
 Provides portable evaluation environment targets (local 1..N slots, ephemeral Compose,
-or remote URL), write-safety auditing, 4-stratum start-route validation, simulated user
-clarification, dual-blind adjudication + McNemar reporting, Playwright trace capture,
-and a portable end-to-end evaluation runner (``python -m evals.harness.run``).
+or remote URL), write-safety auditing, 4-stratum start-route validation, write-quota
+and write-shape diversity validation, simulated user clarification, dual-blind
+adjudication + McNemar reporting, Playwright trace capture, and a portable end-to-end
+evaluation runner (``python -m evals.harness.run``).
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "TargetPool": ("evals.harness.targets", "TargetPool"),
     "audit_case": ("evals.harness.case_audit", "audit_case"),
     "check_route_strata": ("evals.harness.route_strata", "check_set_dir"),
+    "check_write_quota": ("evals.harness.write_quota", "check_set_dir"),
 }
 
 __all__ = sorted(_EXPORTS)

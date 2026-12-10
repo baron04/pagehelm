@@ -77,6 +77,23 @@ class QuestionSetsTests(unittest.TestCase):
             self.assertTrue(any("must not expose prompt/turns/gold" in p for p in problems))
             self.assertTrue(any("different question id sets" in p for p in problems))
 
+    def test_rejects_write_shape_leak_in_questions_and_projection(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bad = root / "leaked-write-shape"
+            _write_json(bad / "projection.json", [
+                {"id": "W-001", "start_route": "/index", "write_shape": "state_action"},
+            ])
+            _write_json(bad / "private/cases.json", [
+                {"id": "W-001", "prompt": "审核单据", "write_shape": "state_action"},
+            ])
+            _write_json(bad / "private/questions.json", [
+                {"id": "W-001", "prompt": "审核单据", "compound_read_write": True},
+            ])
+            problems = check_set(bad)
+            self.assertTrue(any("questions.json must not contain gold fields" in p for p in problems))
+            self.assertTrue(any("must not expose prompt/turns/gold" in p for p in problems))
+
     def test_cli_list_accepts_positional_dir_and_viewer_preserves_placeholders(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
