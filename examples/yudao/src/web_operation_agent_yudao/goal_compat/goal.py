@@ -798,6 +798,8 @@ class YudaoGoalData:
             if row.id != exact.group(2) or row.display != exact.group(1):
                 return ()
             return (Ref(entity=entity, id=row.id, display=text.strip(), name=row.display),)
+        if entity not in (_USERS, _DEPTS):
+            self._known()
         told = re.fullmatch(r"(.+?)（(.+)）", text.strip())
         if told is not None:
             # A name as it was offered to choose from, with whose it is ("张伟（温州天成食品
@@ -829,9 +831,15 @@ class YudaoGoalData:
             # detail GET for each new candidate before offering its address.
             spec = self._entities[entity]
             if "sceneType" in spec.params and spec.name_field in spec.params:
-                where = self._narrowing(entity, text)
-                params = self._with_parent(spec, self._pushdown(spec, where))
-                listed = self._fetch_pages(entity, spec, params, scenes=(None,))
+                params = self._with_parent(spec, self._pushdown(spec, narrow))
+                unscoped_key = (entity, "__unscoped_scene__", tuple(sorted((k, str(v)) for k, v in params.items())))
+                generation = getattr(self._client, "read_generation", 0)
+                held_unscoped = self._cached_read(unscoped_key, generation)
+                if held_unscoped is not None:
+                    listed = list(held_unscoped)
+                else:
+                    listed = self._fetch_pages(entity, spec, params, scenes=(None,))
+                    self._keep_read(unscoped_key, tuple(listed), generation)
                 seen = {_row_id(row) for _display, row in hits}
                 for row in listed:
                     display = self._display(entity, row)
@@ -1790,6 +1798,9 @@ class YudaoGoalData:
     def _narrowing(self, entity: str, text: str) -> Cond:
         """A name search pushed down where the list has a name or number parameter."""
         spec = self._entities.get(entity)
+        if spec is None and not self._entities:
+            self._known()
+            spec = self._entities.get(entity)
         if spec is None:
             return EVERYTHING
         token = text.strip()

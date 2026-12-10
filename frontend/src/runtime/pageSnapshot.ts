@@ -384,6 +384,7 @@ export function collectScrollContainerHints(
   if (!doc) return []
   const view = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
   const seen = new Set<Element>()
+  const visibilityCache = new WeakMap<Element, boolean>()
   const hints: string[] = []
   const tryContainer = (node: Element | null | undefined, scope: 'dialog' | 'page') => {
     if (!node || seen.has(node) || !node.isConnected) return
@@ -392,50 +393,82 @@ export function collectScrollContainerHints(
     if (tag === 'TEXTAREA' || tag === 'SELECT') return
     if (node.getAttribute('role') === 'listbox' || node.getAttribute('role') === 'tree') return
     if (!(node.scrollHeight > node.clientHeight + 1 && node.clientHeight > 0)) return
-    if (!isVisibleSnapshotNode(node, view, panelContainer)) return
-    const style = view?.getComputedStyle ? view.getComputedStyle(node) : null
     const isDocRoot = node === doc.scrollingElement || node === doc.documentElement || node === doc.body
-    if (!isDocRoot) {
-      if (style && !/(auto|scroll|overlay)/.test(style.overflowY)) return
-      if (node.clientHeight < 120) return
-    }
+    if (!isDocRoot && node.clientHeight < 120) return
+    if (!isVisibleSnapshotNode(node, view, panelContainer, visibilityCache)) return
+    const style = view?.getComputedStyle ? view.getComputedStyle(node) : null
+    if (!isDocRoot && style && !/(auto|scroll|overlay)/.test(style.overflowY)) return
     seen.add(node)
     const up = Math.max(0, Math.round(node.scrollTop))
     const down = Math.max(0, Math.round(node.scrollHeight - node.clientHeight - node.scrollTop))
     hints.push(`[scroll_container scope=${scope} scroll_up_px=${up} scroll_down_px=${down}]`)
   }
   for (const dialog of doc.querySelectorAll('[role="dialog"], dialog')) {
+    if (hints.length >= 4) break
     if (panelContainer && panelContainer.contains(dialog)) continue
     if (dialog.tagName === 'DIALOG' && !dialog.hasAttribute('open')) continue
-    if (!isVisibleSnapshotNode(dialog, view, panelContainer)) continue
+    if (!isVisibleSnapshotNode(dialog, view, panelContainer, visibilityCache)) continue
     tryContainer(dialog, 'dialog')
+    if (hints.length >= 4) break
     for (const candidate of dialog.querySelectorAll('*')) {
       if (hints.length >= 4) break
       tryContainer(candidate, 'dialog')
     }
   }
-  tryContainer(doc.scrollingElement ?? doc.documentElement, 'page')
-  if (doc.body && doc.body !== doc.scrollingElement) tryContainer(doc.body, 'page')
-  for (const candidate of doc.querySelectorAll('main, section, [role="main"], div')) {
-    if (hints.length >= 4) break
-    const enclosingDialog = candidate.closest('[role="dialog"], dialog')
-    if (enclosingDialog && isVisibleSnapshotNode(enclosingDialog, view, panelContainer)) continue
-    tryContainer(candidate, 'page')
+  if (hints.length < 4) {
+    tryContainer(doc.scrollingElement ?? doc.documentElement, 'page')
+    if (doc.body && doc.body !== doc.scrollingElement && hints.length < 4) tryContainer(doc.body, 'page')
+    for (const candidate of doc.querySelectorAll('main, section, [role="main"], div')) {
+      if (hints.length >= 4) break
+      const enclosingDialog = candidate.closest('[role="dialog"], dialog')
+      if (enclosingDialog && isVisibleSnapshotNode(enclosingDialog, view, panelContainer, visibilityCache)) continue
+      tryContainer(candidate, 'page')
+    }
   }
   return hints.slice(0, 4)
 }
 
-function isVisibleSnapshotNode(node: Element, view: Window | null, panelContainer?: HTMLElement): boolean {
-  if (!node.isConnected) return false
-  if (panelContainer && (node === panelContainer || panelContainer.contains(node))) return false
-  if (node.closest('[hidden],[aria-hidden="true"]')) return false
-  if (view?.getComputedStyle) {
-    for (let cur: Element | null = node; cur; cur = cur.parentElement) {
+function isVisibleSnapshotNode(
+  node: Element,
+  view: Window | null,
+  panelContainer?: HTMLElement,
+  cache?: WeakMap<Element, boolean>,
+): boolean {
+  const cached = cache?.get(node)
+  if (cached !== undefined) return cached
+  if (!node.isConnected) {
+    cache?.set(node, false)
+    return false
+  }
+  if (panelContainer && (node === panelContainer || panelContainer.contains(node))) {
+    cache?.set(node, false)
+    return false
+  }
+  const chain: Element[] = []
+  let visible = true
+  for (let cur: Element | null = node; cur; cur = cur.parentElement) {
+    const ancestorCached = cache?.get(cur)
+    if (ancestorCached !== undefined) {
+      visible = ancestorCached
+      break
+    }
+    chain.push(cur)
+    if (cur.hasAttribute('hidden') || cur.getAttribute('aria-hidden') === 'true') {
+      visible = false
+      break
+    }
+    if (view?.getComputedStyle) {
       const style = view.getComputedStyle(cur)
-      if (style.display === 'none' || style.visibility === 'hidden') return false
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        visible = false
+        break
+      }
     }
   }
-  return true
+  if (cache) {
+    for (const item of chain) cache.set(item, visible)
+  }
+  return visible
 }
 
 function readOpenDialogTitle(

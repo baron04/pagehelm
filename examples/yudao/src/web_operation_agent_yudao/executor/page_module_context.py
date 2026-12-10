@@ -21,6 +21,24 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from web_operation_agent.business.errors import (
+    BusinessToolAuthenticationError,
+    BusinessToolIdentityError,
+    BusinessToolPermissionError,
+)
+from web_operation_agent.modeling.spend import BudgetExhausted
+from web_operation_agent.state.identity import PrincipalError
+from web_operation_agent.transport.browser import TurnCancelled
+
+_FATAL_PROBE_ERRORS = (
+    TurnCancelled,
+    BudgetExhausted,
+    PrincipalError,
+    BusinessToolAuthenticationError,
+    BusinessToolPermissionError,
+    BusinessToolIdentityError,
+)
+
 MODULE_LABELS: dict[str, str] = {
     "crm": "CRM 客户管理",
     "erp": "ERP 进销存",
@@ -650,6 +668,8 @@ def check_hub_cross_module_write_ambiguity(
             try:
                 if sibling_record_checker(sib, clean_target):
                     sibling_exact_entities.append(sib)
+            except _FATAL_PROBE_ERRORS:
+                raise
             except Exception:
                 continue
 

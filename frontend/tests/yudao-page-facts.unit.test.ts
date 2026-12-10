@@ -7,7 +7,9 @@ import {tryOpenAnswerInPlace} from '../src/runtime/answerNavigation'
 import {Page, type PageControllerApi} from '../src/runtime/page'
 import {createRedactor} from '../src/runtime/redaction'
 // @ts-expect-error Framework-free application module is served separately from the Runtime.
-import {createPageFacts, installPageFacts, disposeInstalledPageFacts, nativeRangeDateCell, nativeRangeDateStep, readElementPageControl, nativeControlElement, openPage, withTreeQueryControls, withUserStatusControls, readElementFormModel, restoreElementFormModel, sameFormStructure, boundRecord, boundInput, boundClick, withObservationCache} from '../src/integrations/yudao/page-facts.js'
+import {createPageFacts, installPageFacts, disposeInstalledPageFacts, nativeRangeDateCell, nativeRangeDateStep, readElementNavigation, readElementPageControl, nativeControlElement, openPage, withTreeQueryControls, withUserStatusControls, readElementFormModel, restoreElementFormModel, sameFormStructure, boundRecord, boundInput, boundClick, withObservationCache} from '../src/integrations/yudao/page-facts.js'
+// @ts-expect-error Generic Element Plus helper module.
+import {indexElMenuInstances} from '../src/integrations/element-plus/select.js'
 
 afterAll(() => disposeInstalledPageFacts())
 beforeEach(() => {
@@ -1854,5 +1856,191 @@ describe('native editor mode is current application state', () => {
     expect(inside).toEqual(['pending', 'pending'])
     // After the synchronous scope exits, live DOM changes are observed immediately.
     expect(facts.readPageBlocker()).toBe(false)
+  })
+
+  it('short-circuits repeated visibility layout checks in readPageRoute once content is found while still catching late errors', () => {
+    const {instance, section} = mountedPage('/crm/customer', 'CrmCustomer')
+    const childNodes: Array<{el: HTMLDivElement}> = []
+    let childRectCalls = 0
+    for (let i = 0; i < 20; i += 1) {
+      const div = document.createElement('div')
+      div.getBoundingClientRect = () => {
+        childRectCalls += 1
+        return {width: 100, height: 20} as DOMRect
+      }
+      section.append(div)
+      childNodes.push({el: div})
+    }
+    // Root subTree has no element of its own so content proof comes from the first child VNode.
+    instance.subTree = {children: childNodes}
+
+    const facts = createPageFacts()
+    expect(facts.readPageRoute()).toBe('/crm/customer')
+    // Once the first visible VNode proves content, subsequent VNodes must skip getBoundingClientRect.
+    expect(childRectCalls).toBe(1)
+
+    // A late failing child component still invalidates readPageRoute even after content became true.
+    const errorNode = {suspense: {pendingBranch: {}}}
+    instance.subTree = {children: [errorNode, ...childNodes]}
+    expect(facts.readPageRoute()).toBeUndefined()
+  })
+
+  it('indexes sidebar ElMenuItem instances once per withObservationCache pass', () => {
+    document.body.innerHTML = ''
+    const appEl = document.createElement('div')
+    appEl.id = 'app'
+    const menuEl = document.createElement('ul')
+    menuEl.className = 'el-menu'
+    const items: HTMLLIElement[] = []
+    for (let i = 0; i < 6; i += 1) {
+      const li = document.createElement('li')
+      li.className = 'el-menu-item'
+      li.setAttribute('role', 'menuitem')
+      menuEl.append(li)
+      items.push(li)
+    }
+    appEl.append(menuEl)
+    document.body.append(appEl)
+
+    const appContext = {}
+    const menuOwner = {
+      type: {name: 'Menu'},
+      props: {},
+      isMounted: true,
+      isUnmounted: false,
+      isDeactivated: false,
+      appContext,
+      subTree: {el: menuEl},
+      parent: null,
+    }
+    let childrenReads = 0
+    const menuChildren = items.map((li, i) => ({
+      el: li,
+      component: {
+        type: {name: 'ElMenuItem'},
+        props: {index: `/crm/page-${i}`},
+        isMounted: true,
+        isUnmounted: false,
+        isDeactivated: false,
+        appContext,
+        parent: menuOwner,
+        subTree: {el: li},
+      },
+    }))
+    const rootVNode = {
+      el: menuEl,
+      get children() {
+        childrenReads += 1
+        return menuChildren
+      },
+    }
+    ;(appEl as unknown as {__vue_app__: unknown}).__vue_app__ = {
+      _container: {_vnode: rootVNode},
+    }
+
+    const navs = withObservationCache(() => items.map(li => readElementNavigation(li)))
+    expect(navs).toEqual(items.map((_, i) => ({kind: 'page', path: `/crm/page-${i}`})))
+    // Root children should only be traversed once across all 6 menu items inside one cache pass.
+    expect(childrenReads).toBe(1)
+
+    // Nested .el-menu inside ElSubMenu, duplicate bindings failing closed, unmounted skip, and maxNodes truncation.
+    const nestedSub = document.createElement('li')
+    nestedSub.className = 'el-sub-menu'
+    nestedSub.setAttribute('role', 'menuitem')
+    const nestedTitle = document.createElement('div')
+    nestedTitle.className = 'el-sub-menu__title'
+    const innerMenu = document.createElement('ul')
+    innerMenu.className = 'el-menu'
+    const innerItem = document.createElement('li')
+    innerItem.className = 'el-menu-item'
+    innerItem.setAttribute('role', 'menuitem')
+    const dupItem = document.createElement('li')
+    dupItem.className = 'el-menu-item'
+    dupItem.setAttribute('role', 'menuitem')
+    const unmountedItem = document.createElement('li')
+    unmountedItem.className = 'el-menu-item'
+    unmountedItem.setAttribute('role', 'menuitem')
+    innerMenu.append(innerItem, dupItem, unmountedItem)
+    nestedSub.append(nestedTitle, innerMenu)
+    menuEl.append(nestedSub)
+
+    const nestedComp = {
+      type: {name: 'ElSubMenu'},
+      props: {index: '/crm'},
+      isMounted: true,
+      isUnmounted: false,
+      isDeactivated: false,
+      appContext,
+      parent: menuOwner,
+      subTree: {
+        el: nestedSub,
+        children: [
+          {
+            el: innerItem,
+            component: {
+              type: {name: 'ElMenuItem'},
+              props: {index: '/crm/nested'},
+              isMounted: true,
+              isUnmounted: false,
+              isDeactivated: false,
+              appContext,
+              parent: menuOwner,
+              subTree: {el: innerItem},
+            },
+          },
+          {
+            el: dupItem,
+            component: {
+              type: {name: 'ElMenuItem'},
+              props: {index: '/crm/dup-a'},
+              isMounted: true,
+              isUnmounted: false,
+              isDeactivated: false,
+              appContext,
+              parent: menuOwner,
+              subTree: {el: dupItem},
+            },
+          },
+          {
+            el: dupItem,
+            component: {
+              type: {name: 'ElMenuItem'},
+              props: {index: '/crm/dup-b'},
+              isMounted: true,
+              isUnmounted: false,
+              isDeactivated: false,
+              appContext,
+              parent: menuOwner,
+              subTree: {el: dupItem},
+            },
+          },
+          {
+            el: unmountedItem,
+            component: {
+              type: {name: 'ElMenuItem'},
+              props: {index: '/crm/dead'},
+              isMounted: false,
+              isUnmounted: true,
+              isDeactivated: false,
+              appContext,
+              parent: menuOwner,
+              subTree: {el: unmountedItem},
+            },
+          },
+        ],
+      },
+    }
+    const nestedRoot = {el: menuEl, children: [{el: nestedSub, component: nestedComp}]}
+    ;(appEl as unknown as {__vue_app__: unknown}).__vue_app__ = {_container: {_vnode: nestedRoot}}
+    const edgeResults = withObservationCache(() => ({
+      nested: readElementNavigation(innerItem),
+      dup: readElementNavigation(dupItem),
+      dead: readElementNavigation(unmountedItem),
+    }))
+    expect(edgeResults.nested).toEqual({kind: 'page', path: '/crm/nested'})
+    expect(edgeResults.dup).toBeUndefined()
+    expect(edgeResults.dead).toBeUndefined()
+    // Truncating indexElMenuInstances returns null so callers fall back safely.
+    expect(indexElMenuInstances(menuEl, nestedRoot, 2)).toBeNull()
   })
 })

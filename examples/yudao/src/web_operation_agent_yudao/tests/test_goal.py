@@ -1436,3 +1436,25 @@ class NativePageGoalTests(unittest.TestCase):
                         page=replace(item.page, requires_page_route=False)),)))
                 else:
                     self.assertEqual(before, after)
+
+    def test_cold_find_pushes_down_name_and_caches_unscoped_crm_scene(self):
+        client = _Client()
+        data = YudaoGoalData(client, DOCS)
+        refs = data.find("crm/customer", "云帆科技有限公司")
+        self.assertEqual([(r.id, r.name) for r in refs], [("5", "云帆科技有限公司")])
+        customer_calls = [(p, params) for p, params in client.calls if p == "crm/customer/page"]
+        self.assertTrue(customer_calls)
+        # Cold find() must compile outline before narrowing so every list call pushes down name.
+        self.assertTrue(all(params.get("name") == "云帆科技有限公司" for _, params in customer_calls))
+
+        before_repeat = len(customer_calls)
+        refs_again = data.find("crm/customer", "云帆科技有限公司")
+        self.assertEqual(refs_again, refs)
+        after_repeat = sum(1 for p, _ in client.calls if p == "crm/customer/page")
+        self.assertEqual(after_repeat, before_repeat)
+
+        # invalidate_reads must discard both scoped and unscoped CRM scene caches.
+        data.invalidate_reads(frozenset({"crm/customer"}))
+        data.find("crm/customer", "云帆科技有限公司")
+        after_invalidated = sum(1 for p, _ in client.calls if p == "crm/customer/page")
+        self.assertGreater(after_invalidated, after_repeat)

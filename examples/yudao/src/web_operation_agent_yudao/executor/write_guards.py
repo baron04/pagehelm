@@ -7,10 +7,28 @@ import hashlib
 import json
 import re
 
+from web_operation_agent.business.errors import (
+    BusinessToolAuthenticationError,
+    BusinessToolIdentityError,
+    BusinessToolPermissionError,
+)
 from web_operation_agent.execution.model_loop import LoopToolResult
 from web_operation_agent.goal.data import DataRefused
+from web_operation_agent.modeling.spend import BudgetExhausted
+from web_operation_agent.state.identity import PrincipalError
+from web_operation_agent.transport.browser import TurnCancelled
 
 from .domain_toolpacks import is_yudao_hub_route
+
+_FATAL_GUARD_ERRORS = (
+    TurnCancelled,
+    BudgetExhausted,
+    PrincipalError,
+    BusinessToolAuthenticationError,
+    BusinessToolPermissionError,
+    BusinessToolIdentityError,
+)
+_BUILTIN_PEOPLE_ENTITIES = frozenset({"system/user", "system/dept"})
 
 
 _AMBIGUITY_ACTION_RE = re.compile(r"^(?:开启|关闭|启用|停用|打开|删除|移除|作废|修改|编辑|更新|查询|查看|新增|创建)$")
@@ -770,8 +788,31 @@ class SlimWriteGuardsMixin:
         gp = getattr(self, "goal_port", None)
         if gp is None:
             return labels_map
-        g_ents = getattr(getattr(gp, "data", None), "_entities", None) or {}
-        for k, ent_obj in g_ents.items():
+        data = getattr(gp, "data", None)
+        if data is not None and callable(getattr(data, "outline", None)):
+            try:
+                outline_schema = data.outline()
+                for ent_obj in getattr(outline_schema, "entities", ()) or ():
+                    k = str(getattr(ent_obj, "key", "") or "").strip()
+                    lbl = str(getattr(ent_obj, "label", "") or "").strip()
+                    if k and lbl:
+                        labels_map[k] = lbl
+                if labels_map:
+                    return labels_map
+            except _FATAL_GUARD_ERRORS:
+                raise
+            except Exception:
+                pass
+        g_ents = getattr(data, "_entities", None)
+        if not g_ents and data is not None and callable(getattr(data, "_known", None)):
+            try:
+                data._known()
+            except _FATAL_GUARD_ERRORS:
+                raise
+            except Exception:
+                pass
+            g_ents = getattr(data, "_entities", None)
+        for k, ent_obj in (g_ents or {}).items():
             lbl = str(getattr(ent_obj, "label", "") or "").strip()
             if k and lbl:
                 labels_map[str(k)] = lbl
@@ -779,12 +820,20 @@ class SlimWriteGuardsMixin:
             return labels_map
         try:
             op = getattr(s, "operation", None)
-            idx = getattr(gp, "outline_index", gp.index)(context=op) if op is not None else gp.index()
+            outline_fn = getattr(gp, "outline_index", None)
+            if callable(outline_fn):
+                idx = outline_fn(context=op) if op is not None else outline_fn()
+            elif data is not None and callable(getattr(data, "outline_view", None)):
+                idx, _ = data.outline_view(context=op) if op is not None else data.outline_view()
+            else:
+                idx = gp.index(context=op) if op is not None else gp.index()
             for ent_obj in getattr(idx, "entities", ()) or ():
                 k = str(getattr(ent_obj, "key", "") or "").strip()
                 lbl = str(getattr(ent_obj, "label", "") or "").strip()
                 if k and lbl:
                     labels_map[k] = lbl
+        except _FATAL_GUARD_ERRORS:
+            raise
         except Exception:
             pass
         return labels_map
@@ -804,6 +853,7 @@ class SlimWriteGuardsMixin:
             if not is_yudao_hub_route(obs):
                 return None
             obs_or_route: object = obs
+            route_key = str(getattr(obs, "page_route", "") or getattr(obs, "url", "") or "").strip()
         else:
             start_route = str((turn or {}).get("start_route") or "").strip()
             from .page_module_context import route_module
@@ -811,28 +861,16 @@ class SlimWriteGuardsMixin:
             if route_module(start_route) != "hub":
                 return None
             obs_or_route = start_route
+            route_key = start_route
 
         from .page_module_context import check_hub_cross_module_write_ambiguity
 
         ctx = self._ctx() if hasattr(self, "_ctx") else getattr(self, "turn_context", None)
         prop_entity, prop_is_create, prop_target, prop_keys = self._extract_write_operation_shape(operation, inputs)
-
-        def _sibling_has_exact_record(sib_ent: str, target_nm: str) -> bool:
-            data = getattr(self.goal_port, "data", None)
-            if data is None or not hasattr(data, "find"):
-                return False
-            found = data.find(sib_ent, target_nm, limit=6)
-            cf = target_nm.strip().casefold()
-            return any(
-                str(getattr(r, "name", "") or "").strip().casefold() == cf
-                or str(getattr(r, "display", "") or "").strip().casefold() == cf
-                for r in (found or ())
-            )
-
         if not prop_entity:
             return None
         cur_req = (ctx.current_request if ctx is not None else "") or s.message.text
-        earl_reqs = (ctx.earlier_requests if ctx is not None else ()) or tuple(self._earlier_words)
+        earl_reqs = tuple((ctx.earlier_requests if ctx is not None else ()) or tuple(self._earlier_words))
         if not prop_is_create and prop_target.strip().isdigit():
             num_id = prop_target.strip()
             combined_req = "\n".join((*earl_reqs, cur_req))
@@ -861,6 +899,78 @@ class SlimWriteGuardsMixin:
                     ).strip()
                 if resolved_nm:
                     prop_target = resolved_nm
+
+        data = getattr(getattr(self, "goal_port", None), "data", None)
+        read_generation = getattr(getattr(data, "_client", None), "read_generation", 0)
+        written_count = len(turn.get("written") or ()) if isinstance(turn, MutableMapping) else 0
+        cache = turn.setdefault("_hub_amb_cache", {}) if isinstance(turn, MutableMapping) else None
+        cache_key = (
+            operation,
+            prop_entity,
+            prop_is_create,
+            prop_target.strip().casefold(),
+            frozenset(prop_keys),
+            route_key,
+            cur_req,
+            earl_reqs,
+            read_generation,
+            written_count,
+        )
+        if cache is not None and cache_key in cache:
+            return cache[cache_key]
+
+        probe_failed = False
+        known_entities: set[str] | None = None
+        if data is not None and callable(getattr(data, "outline", None)):
+            try:
+                outline_schema = data.outline()
+                ent_keys = {
+                    str(getattr(ent_obj, "key", "") or "").strip()
+                    for ent_obj in (getattr(outline_schema, "entities", ()) or ())
+                    if getattr(ent_obj, "key", None)
+                }
+                if ent_keys:
+                    known_entities = ent_keys | set(_BUILTIN_PEOPLE_ENTITIES)
+            except _FATAL_GUARD_ERRORS:
+                raise
+            except Exception:
+                probe_failed = True
+        elif (
+            data is not None
+            and isinstance(getattr(data, "_entities", None), dict)
+            and callable(getattr(data, "_known", None))
+        ):
+            try:
+                data._known()
+            except _FATAL_GUARD_ERRORS:
+                raise
+            except Exception:
+                probe_failed = True
+            if data._entities:
+                known_entities = set(data._entities) | set(_BUILTIN_PEOPLE_ENTITIES)
+
+        def _sibling_has_exact_record(sib_ent: str, target_nm: str) -> bool:
+            nonlocal probe_failed
+            if data is None or not hasattr(data, "find"):
+                return False
+            # Homonym siblings are top-level business entities (or built-in people tables), never line tables.
+            # Skip unknown alias keys before `find()` so they never trigger full `schema()` line-table fetches.
+            if known_entities is not None and sib_ent not in known_entities:
+                return False
+            try:
+                found = data.find(sib_ent, target_nm, limit=6)
+            except _FATAL_GUARD_ERRORS:
+                raise
+            except Exception:
+                probe_failed = True
+                return False
+            cf = target_nm.strip().casefold()
+            return any(
+                str(getattr(r, "name", "") or "").strip().casefold() == cf
+                or str(getattr(r, "display", "") or "").strip().casefold() == cf
+                for r in (found or ())
+            )
+
         amb = check_hub_cross_module_write_ambiguity(
             entity=prop_entity,
             is_create=prop_is_create,
@@ -874,31 +984,36 @@ class SlimWriteGuardsMixin:
             labels=self._goal_entity_labels(s),
         )
         if amb is None:
-            return None
-        amb_msg, amb_choices = amb
-        if not amb_choices:
-            err_code = amb.error_code
-            return LoopToolResult(
-                amb_msg,
-                kind="write",
-                state="refused",
-                dispatch="not_dispatched",
-                error_code=err_code,
-            )
-        opts = tuple(
-            {
-                "id": f"mod_{idx}",
-                "label": ch[:80],
-                "prompt": f"选择 {ch}",
-            }
-            for idx, ch in enumerate(amb_choices[:4], start=1)
-        )
-        return LoopToolResult(
-            amb_msg + "\n可选模块：" + "；".join(amb_choices),
-            kind="write",
-            state="needs_input",
-            dispatch="not_dispatched",
-            error_code="cross_module_ambiguous",
-            input_options=opts,
-        )
+            res: LoopToolResult | None = None
+        else:
+            amb_msg, amb_choices = amb
+            if not amb_choices:
+                err_code = amb.error_code
+                res = LoopToolResult(
+                    amb_msg,
+                    kind="write",
+                    state="refused",
+                    dispatch="not_dispatched",
+                    error_code=err_code,
+                )
+            else:
+                opts = tuple(
+                    {
+                        "id": f"mod_{idx}",
+                        "label": ch[:80],
+                        "prompt": f"选择 {ch}",
+                    }
+                    for idx, ch in enumerate(amb_choices[:4], start=1)
+                )
+                res = LoopToolResult(
+                    amb_msg + "\n可选模块：" + "；".join(amb_choices),
+                    kind="write",
+                    state="needs_input",
+                    dispatch="not_dispatched",
+                    error_code="cross_module_ambiguous",
+                    input_options=opts,
+                )
+        if cache is not None and not probe_failed:
+            cache[cache_key] = res
+        return res
 

@@ -747,3 +747,128 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         )
         self.assertEqual(_fields(obs), {"请输入单据状态": "草稿"})
         self.assertEqual(_lines(obs), {1: {"备注": "line1"}})
+
+    def test_hub_write_ambiguity_avoids_full_schema_skips_unknown_aliases_and_caches_per_turn(self):
+        from web_operation_agent.goal.data import DataRefused
+        from web_operation_agent.transport.browser import TurnCancelled
+
+        loop = object.__new__(YudaoTurnExecutor)
+        loop.turn_context = NS(
+            current_request="把客户北辰景源电气设备有限责任公司的手机号改成13800138990",
+            earlier_requests=[],  # list (not tuple) must hash cleanly in cache_key
+            ordinal_binding=None,
+        )
+        loop.knowledge = NS(turn_targets={})
+        loop._earlier_words = ()
+
+        find_calls: list[tuple[str, str]] = []
+        outline_calls = 0
+        fail_mode: dict[str, object] = {"error": None}
+        client_stub = NS(read_generation=1)
+
+        class _OutlineOnlyData:
+            def __init__(self):
+                self._client = client_stub
+                self._entities: dict[str, object] = {}
+
+            def outline(self):
+                nonlocal outline_calls
+                outline_calls += 1
+                return NS(entities=(
+                    NS(key="crm/customer", label="CRM 客户"),
+                    NS(key="erp/customer", label="ERP 客户"),
+                    NS(key="mes/md/client", label="MES 客户"),
+                    NS(key="hrm/employee", label="HRM 员工"),
+                    NS(key="system/user", label="用户"),
+                ))
+
+            def schema(self):
+                raise AssertionError("hub write ambiguity check must not trigger full schema()")
+
+            def find(self, entity: str, text: str, *, limit: int = 6):
+                find_calls.append((entity, text))
+                err = fail_mode["error"]
+                if err is not None:
+                    raise err
+                if entity in ("erp/customer", "system/user"):
+                    return (NS(id="9", name=text, display=text),)
+                return ()
+
+        class _OutlineOnlyGoalPort:
+            def __init__(self):
+                self.data = _OutlineOnlyData()
+
+            def index(self, *, context=None):
+                raise AssertionError("hub write ambiguity check must not call full gp.index()")
+
+        loop.goal_port = _OutlineOnlyGoalPort()
+        obs = PageObservation(
+            1, 1, "http://app.test/index", "Home", [], [], page_route="/index", render_state="ready",
+        )
+        s = NS(
+            obs=obs,
+            message=NS(text="把客户北辰景源电气设备有限责任公司的手机号改成13800138990"),
+        )
+        turn: dict = {}
+        inputs = {"target": "北辰景源电气设备有限责任公司", "changes": {"mobile": "13800138990"}}
+
+        first = loop._check_hub_write_ambiguity(s, "crm_customer_update", inputs, turn=turn)
+        second = loop._check_hub_write_ambiguity(s, "crm_customer_update", inputs, turn=turn)
+
+        self.assertIsNotNone(first)
+        self.assertEqual(first.state, "needs_input")
+        self.assertEqual(first.error_code, "cross_module_ambiguous")
+        self.assertIs(first, second)
+        self.assertGreaterEqual(outline_calls, 1)
+        # Unknown homonym aliases (mes/md-client, wms/merchant) must be skipped before find(),
+        # and the second call (precheck -> _propose) must hit turn cache with zero extra find() calls.
+        self.assertEqual(sorted(ent for ent, _ in find_calls), ["erp/customer", "mes/md/client"])
+
+        # Same-turn verified write or credential renewal must invalidate cached ambiguity result.
+        find_calls.clear()
+        turn["written"] = [("crm_customer_update", "id=45")]
+        third = loop._check_hub_write_ambiguity(s, "crm_customer_update", inputs, turn=turn)
+        self.assertIsNotNone(third)
+        self.assertEqual(sorted(ent for ent, _ in find_calls), ["erp/customer", "mes/md/client"])
+
+        find_calls.clear()
+        client_stub.read_generation = 2
+        fourth = loop._check_hub_write_ambiguity(s, "crm_customer_update", inputs, turn=turn)
+        self.assertIsNotNone(fourth)
+        self.assertEqual(sorted(ent for ent, _ in find_calls), ["erp/customer", "mes/md/client"])
+
+        # Transient read errors must NOT cache a fail-open None result.
+        find_calls.clear()
+        transient_turn: dict = {}
+        fail_mode["error"] = DataRefused("transient timeout")
+        self.assertIsNone(loop._check_hub_write_ambiguity(s, "crm_customer_update", inputs, turn=transient_turn))
+        self.assertEqual(transient_turn.get("_hub_amb_cache"), {})
+        fail_mode["error"] = None
+        recovered = loop._check_hub_write_ambiguity(s, "crm_customer_update", inputs, turn=transient_turn)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered.error_code, "cross_module_ambiguous")
+
+        # Fatal errors (TurnCancelled) must propagate immediately rather than being swallowed.
+        fail_mode["error"] = TurnCancelled("stopped")
+        with self.assertRaises(TurnCancelled):
+            loop._check_hub_write_ambiguity(s, "crm_customer_update", inputs, turn={})
+        fail_mode["error"] = None
+
+        # Built-in `system/user` sibling must still be checked for the `person` family
+        # even when absent from private `data._entities`.
+        find_calls.clear()
+        loop.turn_context = NS(
+            current_request="把张三的手机号改成13800138990",
+            earlier_requests=(),
+            ordinal_binding=None,
+        )
+        person_s = NS(obs=obs, message=NS(text="把张三的手机号改成13800138990"))
+        person_res = loop._check_hub_write_ambiguity(
+            person_s,
+            "update_record",
+            {"entity": "hrm/employee", "target": "张三", "changes": [{"field": "mobile", "value": "13800138990"}]},
+            turn={},
+        )
+        self.assertIsNotNone(person_res)
+        self.assertEqual(person_res.error_code, "cross_module_ambiguous")
+        self.assertIn("system/user", [ent for ent, _ in find_calls])

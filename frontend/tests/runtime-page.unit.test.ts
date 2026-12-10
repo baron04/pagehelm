@@ -1211,4 +1211,64 @@ describe('application-owned form context on ordinary HTML', () => {
       expect(page.describe(state,5).observation.elements[0]!.attrs.form_mode).toBeUndefined()
     } finally {form.remove()}
   })
+
+  it('filters scroll containers with cached ancestor visibility, panel exclusion, dialog scoping, and 4-hint cap', () => {
+    const makeScrollable = (scrollHeight: number, clientHeight: number) => {
+      const el = document.createElement('div')
+      el.style.overflowY = 'auto'
+      Object.defineProperty(el, 'scrollHeight', {value: scrollHeight, configurable: true})
+      Object.defineProperty(el, 'clientHeight', {value: clientHeight, configurable: true})
+      return el
+    }
+    const parent = document.createElement('div')
+    const hiddenBranch = document.createElement('div')
+    hiddenBranch.style.display = 'none'
+    hiddenBranch.append(makeScrollable(500, 200))
+    const visibleBranch = document.createElement('div')
+    visibleBranch.append(makeScrollable(600, 240))
+    parent.append(hiddenBranch, visibleBranch)
+
+    const shortScrollable = makeScrollable(300, 80)
+
+    const panel = document.createElement('div')
+    panel.append(makeScrollable(700, 200))
+
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.append(makeScrollable(550, 200))
+
+    // Extra visible page containers to test the 4-hint cap.
+    const extra1 = makeScrollable(520, 200)
+    const extra2 = makeScrollable(530, 200)
+    const extra3 = makeScrollable(540, 200)
+
+    document.body.append(parent, shortScrollable, panel, dialog, extra1, extra2, extra3)
+    const api = controller()
+    const page = new Page(
+      api, () => null, createRedactor(),
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, panel,
+    )
+    const state = {url: location.href, title: '', content: ''}
+    try {
+      const reading = page.describe(state, 1)
+      const hintLines = reading.observation.content.split('\n').filter(line => line.startsWith('[scroll_container '))
+      expect(hintLines).toHaveLength(4)
+      expect(hintLines[0]).toBe('[scroll_container scope=dialog scroll_up_px=0 scroll_down_px=350]')
+      expect(hintLines).toContain('[scroll_container scope=page scroll_up_px=0 scroll_down_px=360]')
+      // Dialog container must not be duplicated under page scope; hidden, short, and panel containers must be excluded.
+      expect(hintLines.filter(line => line.includes('scroll_down_px=350'))).toHaveLength(1)
+      expect(reading.observation.content).not.toContain('scroll_down_px=300')
+      expect(reading.observation.content).not.toContain('scroll_down_px=220')
+      expect(reading.observation.content).not.toContain('scroll_down_px=500')
+    } finally {
+      parent.remove()
+      shortScrollable.remove()
+      panel.remove()
+      dialog.remove()
+      extra1.remove()
+      extra2.remove()
+      extra3.remove()
+    }
+  })
 })

@@ -633,6 +633,70 @@ class ModelLoopTests(unittest.TestCase):
         self.assertIn("epoch=2", full["content"])
         self.assertNotIn("更早的页面观察已省略", full["content"])
 
+    def test_undispatched_write_reuses_fresh_observation_while_asked_write_refreshes(self):
+        from web_operation_agent.business.write_service import OperationOutcome
+
+        # Un-dispatched write refusal/precheck reuses cached fresh page across responses.
+        def tool_undispatched(_fixture, name, _arguments):
+            if name == "read_one":
+                return LoopToolResult("total=1", kind="read")
+            return LoopToolResult("预检拒绝", kind="write", state="refused", dispatch="not_dispatched")
+
+        fixture = LoopFixture([
+            reply(call("read_one")),
+            reply(call("propose_write")),
+            reply(call("finish", status="cannot", answer="refused")),
+        ], tool_undispatched)
+        fixture.channel = NS(latest_observation_envelope=NS(observation=page()))
+        self.assertEqual("refused", fixture.run())
+        self.assertEqual(["observe"], fixture.actions)
+        write_msg = next(m for m in fixture.state.chat.seen[2]
+                         if m.get("tool_call_id") == "propose_write-call")
+        self.assertIn("当前页面观察与本次响应上一条完整观察相同", write_msg["content"])
+
+        # A write that paused for user approval or dispatched must still refresh observation.
+        def tool_asked(_fixture, name, _arguments):
+            if name == "read_one":
+                return LoopToolResult("total=1", kind="read")
+            return LoopToolResult(
+                "用户取消", kind="write", state="refused", dispatch="not_dispatched",
+                write_outcome=OperationOutcome("cancelled", asked=True),
+            )
+
+        asked_fixture = LoopFixture([
+            reply(call("read_one")),
+            reply(call("propose_write")),
+            reply(call("finish", status="cannot", answer="cancelled")),
+        ], tool_asked)
+        asked_fixture.channel = NS(latest_observation_envelope=NS(observation=page()))
+        self.assertEqual("cancelled", asked_fixture.run())
+        self.assertEqual(["observe", "observe"], asked_fixture.actions)
+
+        # A form_model(restore|validate) write refusal whose observation changed the DOM
+        # must deliver the full fresh observation rather than a stale _page_reference.
+        def tool_form_model_refusal(fx, name, _arguments):
+            if name == "read_one":
+                return LoopToolResult("total=1", kind="read")
+            changed_obs = page(3, content="validation error: phone required")
+            fx.state.obs = changed_obs
+            fx._tool_receipts.append(ActionReceipt(
+                1, "fm1", "form_model", {"kind": "validate"}, True, observation=changed_obs,
+            ))
+            return LoopToolResult("表单校验未通过", kind="write", state="needs_input", dispatch="not_dispatched")
+
+        fm_fixture = LoopFixture([
+            reply(call("read_one")),
+            reply(call("request_submit", index=1)),
+            reply(call("finish", status="need_input", answer="need phone")),
+        ], tool_form_model_refusal)
+        fm_fixture.channel = NS(latest_observation_envelope=NS(observation=page()))
+        self.assertEqual("need phone", fm_fixture.run())
+        self.assertEqual(["observe"], fm_fixture.actions)
+        fm_msg = next(m for m in fm_fixture.state.chat.seen[2]
+                      if m.get("tool_call_id") == "request_submit-call")
+        self.assertIn("epoch=3", fm_msg["content"])
+        self.assertNotIn("当前页面观察与本次响应上一条完整观察相同", fm_msg["content"])
+
     def test_feedback_language_does_not_determine_success_or_write_dispatch(self):
         for feedback in ("没有执行", "已执行", "not done", "finished"):
             with self.subTest(feedback=feedback):

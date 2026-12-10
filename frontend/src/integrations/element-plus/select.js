@@ -81,10 +81,45 @@ export function findElMenuInstance(root, appVNode, maxNodes = 8192) {
       }
       stack.push(candidate.subTree)
     }
-    if (Array.isArray(node.children)) stack.push(...node.children)
+    const children = node.children
+    if (Array.isArray(children)) stack.push(...children)
   }
   if (stack.length || !isLiveComponent(instance) || instance.subTree?.el !== root) return undefined
   return instance
+}
+
+/** Index mounted `ElMenuItem`/`ElSubMenu` instances inside `container` in one bounded VNode walk.
+ * Returns `null` if `maxNodes` is reached so callers can fall back to per-item `findElMenuInstance`. */
+export function indexElMenuInstances(container, appVNode, maxNodes = 65536) {
+  if (!(container instanceof HTMLElement) || !appVNode) return null
+  const stack = [appVNode], nodes = new Set(), byEl = new Map()
+  while (stack.length && nodes.size < maxNodes) {
+    const node = stack.pop()
+    if (!node || nodes.has(node)) continue
+    nodes.add(node)
+    if (node.el instanceof HTMLElement
+        && node.el !== container
+        && !node.el.contains(container)
+        && !container.contains(node.el)) continue
+    if (node.component) {
+      const candidate = node.component
+      if (!isLiveComponent(candidate)) continue
+      const compName = candidate.type?.name || candidate.type?.__name
+      if (compName === 'ElIcon') continue
+      if (['ElMenuItem', 'ElSubMenu'].includes(candidate.type?.name)) {
+        const el = candidate.subTree?.el
+        if (el instanceof HTMLElement && container.contains(el)) {
+          if (byEl.has(el) && byEl.get(el) !== candidate) byEl.set(el, undefined)
+          else byEl.set(el, candidate)
+        }
+      }
+      stack.push(candidate.subTree)
+    }
+    const children = node.children
+    if (Array.isArray(children)) stack.push(...children)
+  }
+  if (stack.length) return null
+  return byEl
 }
 
 /** Visible `.el-tree-node` hit areas omitted by the generic controller. Never index a branch's

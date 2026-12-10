@@ -37,6 +37,7 @@ import {
 import {
   collectElTreeQueryControls,
   findElMenuInstance,
+  indexElMenuInstances,
   resolveElControlElement,
 } from '../element-plus/select.js'
 import {
@@ -73,6 +74,7 @@ export function withObservationCache(fn) {
     pageComponent: OBS_UNSET,
     owned: new WeakMap(),
     menu: new WeakMap(),
+    menuIndex: new WeakMap(),
     facts: new WeakMap(),
   }
   try {
@@ -595,7 +597,7 @@ export function createPageFacts({view = window, doc = document} = {}) {
         rendered.add(node)
         if (node.suspense?.pendingBranch || node.component &&
             (!isLiveComponent(node.component) || errorComponent(node.component))) return store(undefined)
-        if (node.el?.nodeType === 1 && node.el.isConnected && main.contains(node.el) && isElVisible(node.el)) content = true
+        if (!content && node.el?.nodeType === 1 && node.el.isConnected && main.contains(node.el) && isElVisible(node.el)) content = true
         if (node.component) {
           const compName = node.component.type?.name || node.component.type?.__name
           if (compName !== 'ElOption' && compName !== 'ElOptionGroup') render.push(node.component.subTree)
@@ -841,16 +843,33 @@ export function readElementNavigation(element) {
   const root = element.closest('li.el-menu-item,li.el-sub-menu')
   if (!root || root.classList.contains('is-disabled')) return undefined
   const app = document.getElementById('app')?.__vue_app__
+  const appVNode = app?._container?._vnode
+  if (!appVNode) return undefined
   let instance
   if (activeObsCache) {
     if (activeObsCache.menu.has(root)) {
       instance = activeObsCache.menu.get(root)
     } else {
-      instance = findElMenuInstance(root, app?._container?._vnode)
+      let menuContainer = root.closest('.el-menu')
+      while (menuContainer?.parentElement) {
+        const parentMenu = menuContainer.parentElement.closest('.el-menu')
+        if (!parentMenu) break
+        menuContainer = parentMenu
+      }
+      let indexed = null
+      if (menuContainer instanceof HTMLElement) {
+        if (activeObsCache.menuIndex.has(menuContainer)) {
+          indexed = activeObsCache.menuIndex.get(menuContainer)
+        } else {
+          indexed = indexElMenuInstances(menuContainer, appVNode)
+          activeObsCache.menuIndex.set(menuContainer, indexed)
+        }
+      }
+      instance = indexed !== null ? indexed.get(root) : findElMenuInstance(root, appVNode)
       activeObsCache.menu.set(root, instance)
     }
   } else {
-    instance = findElMenuInstance(root, app?._container?._vnode)
+    instance = findElMenuInstance(root, appVNode)
   }
   if (!instance) return undefined
   const kind = instance.type.name === 'ElSubMenu' ? 'branch' : 'page'

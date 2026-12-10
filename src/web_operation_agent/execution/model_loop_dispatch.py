@@ -709,11 +709,21 @@ class ModelLoopDispatchMixin:
             turn.pop("goto_route_counts", None)
         if has_observation:
             read_observation_available = True
-            if has_page_action:
+            if has_page_action or self._page_fingerprint(s.obs) != before:
                 observation_delivered = (self._page_fingerprint(s.obs) == before)
+        non_mutating_write = (
+            result.kind == "write"
+            and result.dispatch == "not_dispatched"
+            and not receipts
+            and name != "request_submit"
+            and not (result.write_outcome is not None and result.write_outcome.asked)
+        )
         if not has_observation and not s.terminal_reason and s.obs is not None:
-            can_reuse = (result.kind in {"metadata", "read"}
-                         and read_observation_available and not has_page_action)
+            can_reuse = (
+                (result.kind in {"metadata", "read"} or non_mutating_write)
+                and read_observation_available
+                and not has_page_action
+            )
             if not can_reuse:
                 fresh = self._dispatch(s, "observe", {})
                 if fresh is None or not fresh.ok or fresh.observation is None:
@@ -797,7 +807,7 @@ class ModelLoopDispatchMixin:
         if result.kind == "read":
             entry["_api"] = True
         if not s.terminal_reason:
-            if observation_delivered and result.kind in {"metadata", "read"}:
+            if observation_delivered and (result.kind in {"metadata", "read"} or non_mutating_write):
                 entry["content"] = text + "\n" + self._page_reference(s)
             else:
                 entry["content"] = text + "\n" + self._page(s, turn)
