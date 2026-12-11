@@ -30,18 +30,17 @@ VALID_WRITE_SHAPES = frozenset({
     "prefill_handoff",
 })
 
-_EXPLICIT_WRITE_TOKENS = (
+_EXPLICIT_WRITE_CATEGORIES = frozenset({
     "write",
+    "writes",
     "record_create",
     "record_update",
     "prefill",
+    "prefill_handoff",
     "写入",
-    "新建",
-    "修改",
-    "变更",
     "预填",
-)
-_MIXED_TOKENS = ("mixed", "hybrid", "compound", "混合")
+})
+_MIXED_CATEGORIES = frozenset({"mixed", "hybrid", "compound", "mixed_read_write", "compound_read_write", "混合"})
 _BOUNDARY_TOKENS = ("boundary", "边界")
 
 
@@ -131,9 +130,9 @@ def _classify_positive_write(case: dict) -> tuple[bool | None, str]:
     if write_shape:
         return True, write_shape
     cat = str(case.get("category") or "").strip().lower()
-    if any(tok in cat for tok in _EXPLICIT_WRITE_TOKENS):
+    if cat in _EXPLICIT_WRITE_CATEGORIES:
         return True, write_shape
-    if any(tok in cat for tok in _MIXED_TOKENS):
+    if cat in _MIXED_CATEGORIES:
         return None, write_shape
     return False, write_shape
 
@@ -146,7 +145,7 @@ def _is_compound_read_write(case: dict) -> bool:
     if isinstance(diff.get("mixed_read_write"), bool):
         return diff["mixed_read_write"]
     cat = str(case.get("category") or "").strip().lower()
-    return any(tok in cat for tok in _MIXED_TOKENS)
+    return cat in _MIXED_CATEGORIES
 
 
 def check_set_dir(
@@ -215,9 +214,10 @@ def check_set_dir(
     if positive_cases > 0:
         if spec.exact_write_ratio is not None:
             expected_count = round(positive_cases * spec.exact_write_ratio)
+            effective_tol = max(spec.exact_write_tolerance, 0.5 / positive_cases)
             if (
                 write_positive_cases != expected_count
-                or abs(write_ratio - spec.exact_write_ratio) > spec.exact_write_tolerance + 1e-9
+                or abs(write_ratio - spec.exact_write_ratio) > effective_tol + 1e-9
             ):
                 problems.append(
                     f"write_positive_ratio_not_fixed:{write_positive_cases}/{positive_cases}"

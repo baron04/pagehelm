@@ -94,6 +94,21 @@ class QuestionSetsTests(unittest.TestCase):
             self.assertTrue(any("questions.json must not contain gold fields" in p for p in problems))
             self.assertTrue(any("must not expose prompt/turns/gold" in p for p in problems))
 
+            # P2-3: nested difficulty.write_shape / compound_read_write leaks must also be rejected.
+            nested = root / "leaked-nested-difficulty"
+            _write_json(nested / "projection.json", [
+                {"id": "W-002", "difficulty": {"write": True, "write_shape": "relational_doc"}},
+            ])
+            _write_json(nested / "private/cases.json", [
+                {"id": "W-002", "prompt": "建销售单", "difficulty": {"write": True, "write_shape": "relational_doc"}},
+            ])
+            _write_json(nested / "private/questions.json", [
+                {"id": "W-002", "prompt": "建销售单", "difficulty": {"compound_read_write": True}},
+            ])
+            nested_problems = check_set(nested)
+            self.assertTrue(any("questions.json must not contain gold fields" in p for p in nested_problems))
+            self.assertTrue(any("must not expose prompt/turns/gold" in p for p in nested_problems))
+
     def test_cli_list_accepts_positional_dir_and_viewer_preserves_placeholders(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

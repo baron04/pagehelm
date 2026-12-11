@@ -194,6 +194,36 @@ class WriteQuotaGateTests(unittest.TestCase):
             self.assertEqual(1, report["non_write_with_write_shape"])
             self.assertEqual(1, write_quota_cli_main(["--set-dir", str(root), "--profile", "hard"]))
 
+    def test_freq_satisfiable_for_non_multiple_of_4_and_read_category_not_misclassified(self):
+        # P2-2: 30 positives -> round(30 * 0.25) = 8 writes (26.67%) must pass; 7/30 must fail.
+        writes_8 = (
+            [("flat_crud", True)] * 1
+            + [("flat_crud", False)] * 3
+            + [("relational_doc", True)] * 1
+            + [("relational_doc", False)] * 1
+            + [("state_action", False)] * 1
+            + [("prefill_handoff", False)] * 1
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_set(Path(td) / "freq-30-ok", read_count=22, write_specs=writes_8)
+            report = check_write_quota(root, profile="freq")
+            self.assertTrue(report["passed"], report["problems"])
+            self.assertEqual(8, report["write_positive_cases"])
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_set(Path(td) / "freq-30-low", read_count=23, write_specs=writes_8[:-1])
+            report = check_write_quota(root, profile="freq")
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("write_positive_ratio_not_fixed" in p for p in report["problems"]))
+        # P2-4: Read category containing "修改"/"变更" without difficulty.write must not count as write.
+        cases = [{"id": "R-1", "prompt": "查修改记录", "category": "修改记录查询", "polarity": "positive"}]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "read-cat"
+            root.mkdir()
+            (root / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
+            report = check_write_quota(root, profile="freq")
+            self.assertEqual(0, report["write_positive_cases"])
+            self.assertEqual(0, report["missing_or_invalid_write_shape"])
+
 
 if __name__ == "__main__":
     unittest.main()

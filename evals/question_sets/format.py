@@ -288,6 +288,24 @@ def runs_of(
     return out
 
 
+_GOLD_ROW_KEYS = (
+    "expected_outcome",
+    "semantic_obligations",
+    "gold",
+    "write_shape",
+    "compound_read_write",
+    "mixed_read_write",
+)
+_PROJECTION_FORBIDDEN_KEYS = ("prompt",) + _GOLD_ROW_KEYS
+
+
+def _row_exposes_keys(row: dict, forbidden: tuple[str, ...]) -> bool:
+    if any(k in row for k in forbidden):
+        return True
+    diff = row.get("difficulty")
+    return isinstance(diff, dict) and any(k in diff for k in forbidden)
+
+
 def check_set(folder: Path) -> list[str]:
     """Validate one question-set directory (flat or sealed ``private/`` layout) against the canonical format."""
     folder = Path(folder).resolve()
@@ -325,16 +343,7 @@ def check_set(folder: Path) -> list[str]:
                     own.append(f"{parsed['id']}: duplicate question id")
                 seen_set.add(parsed["id"])
                 seen_ids.append(parsed["id"])
-            if name == "questions.json" and any(
-                k in row
-                for k in (
-                    "expected_outcome",
-                    "semantic_obligations",
-                    "gold",
-                    "write_shape",
-                    "compound_read_write",
-                )
-            ):
+            if name == "questions.json" and _row_exposes_keys(row, _GOLD_ROW_KEYS):
                 own.append(f"{row.get('id') or '(no id)'}: questions.json must not contain gold fields")
         ids_by_file[name] = seen_ids
         problems += [f"{label}: {p}" for p in own]
@@ -366,17 +375,7 @@ def check_set(folder: Path) -> list[str]:
                 else:
                     for row in proj_rows:
                         if isinstance(row, dict) and (
-                            any(
-                                k in row
-                                for k in (
-                                    "prompt",
-                                    "expected_outcome",
-                                    "semantic_obligations",
-                                    "gold",
-                                    "write_shape",
-                                    "compound_read_write",
-                                )
-                            )
+                            _row_exposes_keys(row, _PROJECTION_FORBIDDEN_KEYS)
                             or isinstance(row.get("turns"), list)
                         ):
                             problems.append(
