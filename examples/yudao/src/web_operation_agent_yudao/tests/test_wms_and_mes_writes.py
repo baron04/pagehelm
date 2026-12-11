@@ -1,10 +1,13 @@
 """Unit tests for T8.5 WMS order operations, WMS vs ERP disambiguation, and MES auto-code writes."""
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
+import re
 import tempfile
 from types import SimpleNamespace
 import unittest
+from zoneinfo import ZoneInfo
 
 from web_operation_agent.business.compiled_create_handler import CompiledCreateHandler
 from web_operation_agent.business.compiled_write_specs import CompiledCreateSpec, CompiledFieldDefault
@@ -12,9 +15,11 @@ from web_operation_agent.business.convention_write_specs import ConventionFieldS
 from web_operation_agent.business.errors import BusinessMutationRefusedError, BusinessToolReferenceError
 from web_operation_agent_yudao.executor.domain_toolpacks import search_write_directory
 from web_operation_agent_yudao.executor.page_module_context import resolve_effective_module
+from web_operation_agent_yudao.reads.bound_data_reads import turn_actor_reads
 from web_operation_agent_yudao.rules.compiled_write_java_analysis import _compile_vue_create_defaults
 from web_operation_agent_yudao.writes.convention_writes import YudaoConventionWritePort
 from web_operation_agent_yudao.writes.write_domain_ops import domain_op_tools
+from web_operation_agent_yudao.writes.write_inputs import generate_mes_auto_code
 from web_operation_agent_yudao.writes.write_status_ops import status_tools
 
 
@@ -28,6 +33,7 @@ class _StubBase:
 
 class _FakeWmsMesClient:
     def __init__(self):
+        self.read_generation = 0
         self.writes: list[tuple[str, str, dict | None, dict | None]] = []
         self.receipts: dict[int, dict] = {
             11: {"id": 11, "no": "RK202610220001", "status": 0, "warehouseId": 1, "type": 101},
@@ -106,10 +112,20 @@ class _FakeWmsMesClient:
             if name:
                 rows = [r for r in rows if name in r["name"]]
             return {"list": rows, "total": len(rows)}
+        if path == "mes/pro/work-order/page":
+            rows = list(self.work_orders.values())
+            if params.get("code"):
+                rows = [r for r in rows if r.get("code") == params["code"]]
+            return {"list": rows, "total": len(rows)}
         if path == "mes/pro/work-order/get":
             return self.work_orders.get(int(params["id"]))
         if path == "mes/dv/machinery/page":
             return {"list": [{"id": 5, "name": "数控车床", "code": "MC-005"}], "total": 1}
+        if path == "mes/dv/repair/page":
+            rows = list(self.repairs.values())
+            if params.get("code"):
+                rows = [r for r in rows if r.get("code") == params["code"]]
+            return {"list": rows, "total": len(rows)}
         if path == "mes/dv/repair/get":
             return self.repairs.get(int(params["id"]))
         if path == "system/auth/get-permission-info":
@@ -260,29 +276,73 @@ class WmsAndMesWriteTests(unittest.TestCase):
             handler.prepare({"document_type": "出库单", "no": "CK202610220006"})
         self.assertEqual(ctx.exception.reason, "already_in_target_state")
 
-    def test_mes_work_order_create_generates_auto_code_only_after_approval(self):
+    def test_wms_receipt_order_create_uses_session_anchor_date(self):
+        client = _FakeWmsMesClient()
+        handler = self._domain_handler(client, "wms_receipt_order_create")
+        with turn_actor_reads(client, turn_context=SimpleNamespace(today="2026-10-25")):
+            spec = handler.prepare({
+                "type": "采购入库",
+                "warehouse": "华东周转仓",
+                "merchant": "观澜景信物流设备有限责任公司",
+                "details": [{
+                    "item": "清越轴流散热风扇 16×30 mm / 24V",
+                    "spec": "标准版 / 10 型",
+                    "quantity": 5,
+                }],
+            })
+        body = spec.args["body"]
+        expected_ms = int(datetime(2026, 10, 25, 0, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+        self.assertEqual(body["orderTime"], expected_ms)
+        self.assertTrue(body["no"].startswith("RK1025"), body["no"])
+
+    def test_mes_work_order_create_binds_code_in_prepare_and_dispatches_once(self):
         client = _FakeWmsMesClient()
         handler = self._domain_handler(client, "mes_work_order_create")
-        spec = handler.prepare({
-            "name": "十月末网关补产工单",
-            "type": "自行生产",
-            "orderSourceType": "库存备货",
-            "product": "朔方工业以太网网关 GW-616",
-            "quantity": 40,
-            "requestDate": "2026-10-30",
-        })
-        # Pre-approval must have zero side effects (no POST /generate).
+        with turn_actor_reads(client, turn_context=SimpleNamespace(today="2026-10-25")):
+            spec = handler.prepare({
+                "name": "十月末网关补产工单",
+                "type": "自行生产",
+                "orderSourceType": "库存备货",
+                "product": "朔方工业以太网网关 GW-616",
+                "quantity": 40,
+                "requestDate": "2026-10-30",
+            })
+        # Pre-approval must have zero write side effects and bind concrete code for approval.
         self.assertEqual(client.writes, [])
-        self.assertEqual(spec.args["auto_code_rule"], "PRO_WORK_ORDER_CODE")
+        bound_code = spec.args["body"]["code"]
+        self.assertRegex(bound_code, r"^WO20261025\d{4}$")
 
         res = handler.dispatch(spec.args)
         self.assertTrue(res.content["verified"])
+        # Exactly one atomic POST dispatch — never calls mes/md/auto-code-record/generate.
         self.assertEqual(
             [p for _m, p, _b, _q in client.writes],
-            ["mes/md/auto-code-record/generate", "mes/pro/work-order/create"],
+            ["mes/pro/work-order/create"],
         )
         created = client.work_orders[int(res.content["record_id"])]
-        self.assertEqual(created["code"], "AUTO-PRO_WORK_ORDER_CODE-0001")
+        self.assertEqual(created["code"], bound_code)
+
+    def test_mes_auto_code_avoids_existing_code_collision(self):
+        seen_queries: list[str] = []
+
+        class _CollisionClient:
+            def get(self, _path, **params):
+                code = params.get("code", "")
+                seen_queries.append(code)
+                if len(seen_queries) == 1:
+                    return {"list": [{"id": 1, "code": code}], "total": 1}
+                return {"list": [], "total": 0}
+
+        dt = datetime(2026, 10, 25, 0, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        code = generate_mes_auto_code(
+            _CollisionClient(),
+            entity="mes/pro/work-order",
+            rule_code="PRO_WORK_ORDER_CODE",
+            today_dt=dt,
+        )
+        self.assertEqual(len(seen_queries), 2)
+        self.assertEqual(code, seen_queries[1])
+        self.assertRegex(code, r"^WO20261025\d{4}$")
 
     def test_compiled_vue_auto_code_and_create_record_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,24 +399,26 @@ class WmsAndMesWriteTests(unittest.TestCase):
         )
         port._creates = {"mes/dv/repair": repair_spec}
         handler = CompiledCreateHandler(port)
-        prepared = handler.prepare({
-            "entity": "mes/dv/repair",
-            "fields": [
-                {"field": "name", "value": "数控车床主轴异响检修"},
-                {"field": "machineryId", "value": "数控车床"},
-            ],
-        })
+        with turn_actor_reads(client, turn_context=SimpleNamespace(today="2026-10-25")):
+            prepared = handler.prepare({
+                "entity": "mes/dv/repair",
+                "fields": [
+                    {"field": "name", "value": "数控车床主轴异响检修"},
+                    {"field": "machineryId", "value": "数控车床"},
+                ],
+            })
         self.assertEqual(client.writes, [])
-        self.assertEqual(prepared.args["payload"]["code"], "__MES_AUTO_CODE__:DV_REPAIR_CODE")
+        bound_code = prepared.args["payload"]["code"]
+        self.assertRegex(bound_code, r"^REP20261025\d{4}$")
 
         result = handler.dispatch(prepared.args)
         self.assertTrue(result.content["verified"])
         self.assertEqual(
             [p for _m, p, _b, _q in client.writes],
-            ["mes/md/auto-code-record/generate", "mes/dv/repair/create"],
+            ["mes/dv/repair/create"],
         )
         created = client.repairs[int(result.content["record_id"])]
-        self.assertEqual(created["code"], "AUTO-DV_REPAIR_CODE-0001")
+        self.assertEqual(created["code"], bound_code)
 
     def test_wms_module_cues_and_write_directory_ranking(self):
         mod, _src = resolve_effective_module(

@@ -35,7 +35,7 @@ from web_operation_agent.business.write_pipeline import (
     preserved_detail,
 )
 from .write_definitions import object_schema, text
-from .write_inputs import normalize_local_datetime
+from .write_inputs import generate_mes_auto_code, normalize_local_datetime, session_today_dt
 
 _REF_ID_RE = re.compile(r"^(.+?)\s*[（(](?:(?:ID|编号)\s*[=：:]\s*|#)?(\d+)[）)]\s*$")
 _PLAIN_ID_RE = re.compile(r"^#?(\d+)$")
@@ -1590,17 +1590,16 @@ class _DomainOpsHandler:
             merchant_id = int(merchant["id"])
             merchant_name = str(merchant.get("name") or merchant_id)
 
+        today_dt = session_today_dt(goal_data=self.goal_data, zone=_TZ)
         if inputs.get("orderTime") not in (None, ""):
             order_ms = _to_epoch_ms(inputs["orderTime"], field_label="单据日期")
         else:
-            now_dt = datetime.now(_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
-            order_ms = int(now_dt.timestamp() * 1000)
+            order_ms = int(today_dt.timestamp() * 1000)
 
         order_no = str(inputs.get("no") or "").strip()
         if not order_no:
-            now_dt = datetime.now(_TZ)
             prefix = "CK" if is_shipment else "RK"
-            order_no = f"{prefix}{now_dt:%m%d}{secrets.randbelow(10000):04d}"
+            order_no = f"{prefix}{today_dt:%m%d}{secrets.randbelow(10000):04d}"
 
         raw_details = inputs.get("details") or []
         if not isinstance(raw_details, list) or not raw_details:
@@ -1722,9 +1721,15 @@ class _DomainOpsHandler:
         req_ms = _to_epoch_ms(inputs["requestDate"], field_label="需求日期")
 
         explicit_code = str(inputs.get("code") or "").strip()
-        auto_code_rule = "" if explicit_code else "PRO_WORK_ORDER_CODE"
+        work_order_code = explicit_code or generate_mes_auto_code(
+            self.client,
+            entity="mes/pro/work-order",
+            rule_code="PRO_WORK_ORDER_CODE",
+            today_dt=session_today_dt(goal_data=self.goal_data, zone=_TZ),
+        )
 
         body: dict[str, Any] = {
+            "code": work_order_code,
             "name": name,
             "type": wo_type,
             "orderSourceType": src_type,
@@ -1732,8 +1737,6 @@ class _DomainOpsHandler:
             "quantity": float(qty),
             "requestDate": req_ms,
         }
-        if explicit_code:
-            body["code"] = explicit_code
         if inputs.get("orderSourceCode") not in (None, ""):
             body["orderSourceCode"] = str(inputs["orderSourceCode"]).strip()
         if inputs.get("client") not in (None, ""):
@@ -1756,7 +1759,7 @@ class _DomainOpsHandler:
             body["remark"] = str(inputs["remark"])
 
         diff_details = [
-            create_detail("工单编码", explicit_code or "自动生成（编码规则 PRO_WORK_ORDER_CODE）"),
+            create_detail("工单编码", work_order_code),
             create_detail("工单名称", name),
             create_detail("工单类型", _MES_WORK_ORDER_TYPE_LABELS[wo_type]),
             create_detail("来源类型", _MES_WORK_ORDER_SOURCE_LABELS[src_type]),
@@ -1768,23 +1771,19 @@ class _DomainOpsHandler:
             diff_details.append(create_detail("备注", str(body["remark"])))
 
         expected: dict[str, Any] = {
+            "code": work_order_code,
             "name": name,
             "type": wo_type,
             "orderSourceType": src_type,
             "productId": product_id,
             "quantity": float(qty),
         }
-        if explicit_code:
-            expected["code"] = explicit_code
-        else:
-            expected["_auto_code"] = True
         return {
             "entity": "mes/pro/work-order",
             "method": "POST",
             "path": "mes/pro/work-order/create",
             "readback": "get",
             "record_id": None,
-            "auto_code_rule": auto_code_rule,
             "body": body,
             "expected": expected,
             "preserved": {},
@@ -1899,29 +1898,9 @@ class _DomainOpsHandler:
                         raise BusinessMutationRefusedError(f"target field {k} changed after approval", reason="precondition_changed")
             return {"record_id": args.get("record_id"), "preserved": args.get("preserved") or {}}
 
-        def dispatch_once(_actor, reread_state):
-            body = dict(args["body"]) if isinstance(args.get("body"), dict) else args.get("body")
-            rule_code = str(args.get("auto_code_rule") or "").strip()
-            if rule_code and isinstance(body, dict) and not body.get("code"):
-                gen = self.client.write_once(
-                    "POST",
-                    "mes/md/auto-code-record/generate",
-                    body={"ruleCode": rule_code},
-                    params={},
-                    operation=self.operation,
-                )
-                code_val = str(gen.get("data") if isinstance(gen, dict) else (gen or "")).strip()
-                if not code_val:
-                    raise BusinessMutationIndeterminate(
-                        f"auto-code generation for rule {rule_code} returned empty code",
-                        phase="dispatch",
-                        reconciliation={"entity": args["entity"], "ruleCode": rule_code},
-                    )
-                body["code"] = code_val
-                if isinstance(reread_state, dict):
-                    reread_state["generated_code"] = code_val
+        def dispatch_once(_actor, _reread_state):
             return self.client.write_once(
-                args["method"], args["path"], body=body, params={}, operation=self.operation,
+                args["method"], args["path"], body=args["body"], params={}, operation=self.operation,
             )
 
         def verify_readback(_actor, reread_state, dispatch_result, _uncertain):
@@ -2014,10 +1993,6 @@ class _DomainOpsHandler:
                             ok = _dec_matches(dv, act_d.get(dk)) if dk in ("quantity", "price", "totalPrice") else (act_d.get(dk) == dv)
                             if not ok:
                                 raise BusinessMutationIndeterminate(f"readback detail mismatch on {dk}", phase="postcondition", reconciliation={"id": record_id})
-                elif k == "_auto_code":
-                    gen_code = reread_state.get("generated_code") if isinstance(reread_state, dict) else None
-                    if not gen_code or str(actual.get("code") or "").strip() != str(gen_code).strip():
-                        raise BusinessMutationIndeterminate("readback auto-generated code mismatch", phase="postcondition", reconciliation={"id": record_id})
                 elif k == "_total":
                     if not _dec_matches(v, actual.get("total")) and not _dec_matches(v, actual.get("debitAmount")):
                         raise BusinessMutationIndeterminate("voucher total mismatch", phase="postcondition", reconciliation={"id": record_id})

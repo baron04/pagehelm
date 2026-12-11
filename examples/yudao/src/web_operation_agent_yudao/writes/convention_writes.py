@@ -106,7 +106,7 @@ from ..reads.bound_data_reads import current_turn_read_scope
 from ..reads.client import YudaoReadRefused
 from ..rules.compiled_write_source import compile_yudao_write_catalog
 from .write_definitions import RECORD_CONTRACTS
-from .write_inputs import _PROVINCE_ALIASES, _normalize_area_label
+from .write_inputs import _PROVINCE_ALIASES, _normalize_area_label, generate_mes_auto_code, session_today_dt
 from .write_status_ops import ERP_DOCUMENT_ENTITIES
 
 _SECRET = DEFAULT_SECRET_FIELD_PATTERN
@@ -188,7 +188,6 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
         self._immutable_fields: dict[str, frozenset[str]] = {}
         self._nonnull_refusals: dict[str, tuple[tuple[str, str], ...]] = {}
         self._composite_hints: dict[tuple[str, str], dict] = {}
-        self._generated_auto_codes: dict[tuple[str, str], str] = {}
 
     def _docs(self) -> dict:
         raw = getattr(self.goal_data, "_documents", None)
@@ -1204,39 +1203,23 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
 
     def encode_create_default(self, spec: CompiledCreateSpec, field: ConventionFieldSpec, d_spec, *, actor_id: str = ""):
         if isinstance(d_spec.value, str) and d_spec.value.startswith("__MES_AUTO_CODE__:"):
-            return d_spec.value, str(d_spec.display or "自动生成"), None
+            rule_code = d_spec.value.split(":", 1)[1].strip()
+            code_val = generate_mes_auto_code(
+                self.client,
+                entity=spec.entity,
+                rule_code=rule_code,
+                today_dt=session_today_dt(goal_data=self.goal_data, zone=self._zone()),
+            )
+            return code_val, code_val, None
         return super().encode_create_default(spec, field, d_spec, actor_id=actor_id)
 
     def matches_readback_value(self, spec, field: ConventionFieldSpec, readback_value, expected_api_value) -> bool:
-        if isinstance(expected_api_value, str) and expected_api_value.startswith("__MES_AUTO_CODE__:"):
-            generated = self._generated_auto_codes.get((spec.entity, field.name))
-            return bool(generated) and str(readback_value or "").strip() == generated
         if field.date_kind == "epoch_ms" and type(expected_api_value) is int and isinstance(readback_value, str):
             return readback_value.strip() == self._format_epoch_ms(expected_api_value)
         return _values_equal(readback_value, expected_api_value, kind=field.kind)
 
     def dispatch_create(self, spec: CompiledCreateSpec, payload: dict):
         send_payload = dict(payload)
-        for field_name, raw_val in list(send_payload.items()):
-            if isinstance(raw_val, str) and raw_val.startswith("__MES_AUTO_CODE__:"):
-                rule_code = raw_val.split(":", 1)[1].strip()
-                gen = self.client.write_once(
-                    "POST",
-                    "mes/md/auto-code-record/generate",
-                    body={"ruleCode": rule_code},
-                    operation="create_record",
-                )
-                code_val = str(gen.get("data") if isinstance(gen, dict) else (gen or "")).strip()
-                if not code_val:
-                    from web_operation_agent.business.errors import BusinessMutationIndeterminate
-
-                    raise BusinessMutationIndeterminate(
-                        f"auto-code generation for rule {rule_code} returned empty code",
-                        phase="dispatch",
-                        reconciliation={"entity": spec.entity, "field": field_name, "ruleCode": rule_code},
-                    )
-                send_payload[field_name] = code_val
-                self._generated_auto_codes[(spec.entity, field_name)] = code_val
         if spec.entity == "hrm/employee":
             from web_operation_agent.business.errors import BusinessMutationRefusedError
 

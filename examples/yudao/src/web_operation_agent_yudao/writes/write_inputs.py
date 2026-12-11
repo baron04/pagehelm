@@ -1,11 +1,115 @@
 """Reviewed label, region and datetime encoding for native CRM requests."""
 from datetime import datetime
 import re
+import secrets
 from zoneinfo import ZoneInfo
 
-from web_operation_agent.business.errors import (BusinessToolRequestError,
-                                                BusinessMutationRefusedError)
+from web_operation_agent.business.errors import (
+    BusinessToolAuthenticationError as _WoaAuthError,
+    BusinessToolPermissionError as _WoaPermError,
+    BusinessToolRequestError,
+    BusinessMutationRefusedError,
+)
+from web_operation_agent.modeling.spend import BudgetExhausted as _WoaBudgetExhausted
 from web_operation_agent.schemas.approval_details import ApprovalDetail
+from web_operation_agent.transport.browser import TurnCancelled as _WoaTurnCancelled
+
+from ..reads.bound_data_reads import current_turn_read_scope
+
+_FATAL_READ_ERRORS = (_WoaTurnCancelled, _WoaBudgetExhausted, _WoaAuthError, _WoaPermError)
+_DEFAULT_TZ = ZoneInfo("Asia/Shanghai")
+
+_MES_RULE_PREFIXES: dict[str, str] = {
+    "PRO_WORK_ORDER_CODE": "WO",
+    "PRO_TASK_CODE": "TASK",
+    "PRO_FEEDBACK_CODE": "FB",
+    "DV_REPAIR_CODE": "REP",
+    "DV_MACHINERY_CODE": "MAC",
+    "DV_CHECK_PLAN_CODE": "CP",
+    "DV_CHECK_RECORD_CODE": "CR",
+    "DV_MAINTEN_RECORD_CODE": "MR",
+    "MD_ITEM_CODE": "ITEM",
+    "MD_CLIENT_CODE": "CLI",
+    "MD_VENDOR_CODE": "VEN",
+    "MD_WORKSHOP_CODE": "WS",
+    "MD_WORKSTATION_CODE": "WST",
+    "QC_IQC_CODE": "IQC",
+    "QC_IPQC_CODE": "IPQC",
+    "QC_OQC_CODE": "OQC",
+    "QC_RQC_CODE": "RQC",
+    "WM_ITEM_RECEIPT_CODE": "IR",
+    "WM_PRODUCT_RECEIPT_CODE": "PR",
+    "WM_MATERIAL_ISSUE_CODE": "MI",
+    "WM_PRODUCT_SALES_CODE": "PS",
+    "WM_RETURN_ISSUE_CODE": "RI",
+    "WM_RETURN_VENDOR_CODE": "RV",
+    "WM_RETURN_SALES_CODE": "RS",
+    "WM_TRANSFER_CODE": "TR",
+    "WM_STOCK_TAKING_PLAN_CODE": "STP",
+    "WM_STOCK_TAKING_TASK_CODE": "STT",
+    "WM_OUTSOURCE_ISSUE_CODE": "OI",
+    "WM_OUTSOURCE_RECEIPT_CODE": "OR",
+    "WM_MISC_ISSUE_CODE": "MSI",
+    "WM_MISC_RECEIPT_CODE": "MSR",
+}
+
+
+def session_today_dt(*, goal_data=None, zone: ZoneInfo = _DEFAULT_TZ) -> datetime:
+    """Return midnight on the active session's anchor date (falling back to wall clock)."""
+    scope = current_turn_read_scope()
+    turn_ctx = scope.get("turn_context") if isinstance(scope, dict) else None
+    knowledge = scope.get("knowledge") if isinstance(scope, dict) else None
+    today_str = (
+        str(getattr(turn_ctx, "today", "") or "").strip()
+        or str(getattr(knowledge, "session_today", "") or "").strip()
+        or str(getattr(goal_data, "today", "") or "").strip()
+    )
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", today_str):
+        try:
+            return datetime.strptime(today_str, "%Y-%m-%d").replace(tzinfo=zone)
+        except ValueError:
+            pass
+    return datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _mes_code_prefix(rule_code: str) -> str:
+    clean = str(rule_code or "").strip().upper()
+    if clean in _MES_RULE_PREFIXES:
+        return _MES_RULE_PREFIXES[clean]
+    stem = re.sub(r"_CODE$", "", clean)
+    parts = [p for p in stem.split("_") if p]
+    if not parts:
+        return "MES"
+    tail = parts[-1]
+    return tail[:6] if len(tail) >= 2 else "".join(parts)[:6]
+
+
+def generate_mes_auto_code(
+    client,
+    *,
+    entity: str,
+    rule_code: str,
+    today_dt: datetime,
+) -> str:
+    """Generate a unique MES record code during prepare without any pre-approval POST."""
+    prefix = _mes_code_prefix(rule_code)
+    date_tag = f"{today_dt:%Y%m%d}"
+    clean_entity = str(entity or "").strip().strip("/")
+    candidate = f"{prefix}{date_tag}{secrets.randbelow(10000):04d}"
+    if not clean_entity or client is None:
+        return candidate
+    for _ in range(4):
+        try:
+            res = client.get(f"{clean_entity}/page", code=candidate, pageNo=1, pageSize=1)
+        except _FATAL_READ_ERRORS:
+            raise
+        except Exception:
+            return candidate
+        rows = res.get("list") if isinstance(res, dict) else (res if isinstance(res, list) else [])
+        if not any(isinstance(r, dict) and str(r.get("code") or "").strip() == candidate for r in (rows or [])):
+            return candidate
+        candidate = f"{prefix}{date_tag}{secrets.randbelow(10000):04d}"
+    return candidate
 
 CUSTOMER_DICTIONARIES = {"industryId": "crm_customer_industry",
                          "source": "crm_customer_source", "level": "crm_customer_level"}
