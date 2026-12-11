@@ -1885,6 +1885,21 @@ describe('native editor mode is current application state', () => {
     expect(facts.readPageRoute()).toBeUndefined()
   })
 
+  it('proves arrival on numeric-constrained dynamic detail routes while still rejecting wildcards', () => {
+    const state = mountedPage('/mall/trade/order/detail/230131125', 'TradeOrderDetail')
+    state.matched.path = '/mall/trade/order/detail/:id(\\d+)'
+    expect(createPageFacts().readPageRoute()).toBe('/mall/trade/order/detail/230131125')
+
+    state.matched.path = '/mall/trade/order/detail/:id([0-9]+)'
+    expect(createPageFacts().readPageRoute()).toBe('/mall/trade/order/detail/230131125')
+
+    // Catch-all wildcards and arbitrary regex parameter routes must still fail closed.
+    state.matched.path = '/mall/trade/order/detail/:path(.*)'
+    expect(createPageFacts().readPageRoute()).toBeUndefined()
+    state.matched.path = '/:pathMatch(.*)*'
+    expect(createPageFacts().readPageRoute()).toBeUndefined()
+  })
+
   it('short-circuits readPageRoute before VNode walk while pending/loading and skips primaryReady without auxForbidden', async () => {
     const {instance, section} = mountedPage('/crm/contract', 'CrmContract')
     let subTreeReads = 0

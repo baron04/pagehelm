@@ -102,6 +102,38 @@ describe('observable form labels and scopes', () => {
     } finally { dialog.remove() }
   })
 
+  it('binds an aria-label-only prompt dialog to its live DOM lifetime and label/for control', () => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.setAttribute('aria-label', '停止招聘')
+    dialog.innerHTML = '<label for="prompt-input">请输入停止原因</label>' +
+      '<input id="prompt-input" type="text"><button type="button">确 定</button>'
+    document.body.append(dialog)
+    try {
+      const input = dialog.querySelector('input')!, button = dialog.querySelector('button')!
+      const scope = formControlScope(input)
+      expect(scope).toMatch(/^dialog_instance:[0-9a-f-]{36}$/)
+      expect(formControlScope(button)).toBe(scope)
+      const elements = elementsFrom('[0]<input type=text />\n[1]<button>确 定 />', 1, redactor)
+      hydrateFormFacts(elements, {}, (_map, index) => [input, button][index], redactor)
+      expect(elements[0]?.attrs).toMatchObject({field_label: '请输入停止原因', form_scope: scope})
+      expect(elements[1]?.attrs.form_scope).toBe(scope)
+      expect(elements[0]?.attrs.form_instance).toBe(elements[1]?.attrs.form_instance)
+      // Assistant drawer push width/--woa-drawer-offset on <html> must not invalidate dialog_instance.
+      document.documentElement.style.setProperty('width', 'calc(100% - 420px)', 'important')
+      document.documentElement.style.setProperty('--woa-drawer-offset', '420px')
+      expect(formControlScope(input)).toBe(scope)
+      document.documentElement.style.removeProperty('width')
+      document.documentElement.style.removeProperty('--woa-drawer-offset')
+      expect(formControlScope(input)).toBe(scope)
+    } finally {
+      document.documentElement.style.removeProperty('width')
+      document.documentElement.style.removeProperty('--woa-drawer-offset')
+      dialog.remove()
+    }
+  })
+
   it('refuses duplicate identities and conflicting accessible labels', () => {
     const form = document.createElement('form')
     form.id = 'editor'

@@ -325,6 +325,79 @@ class ModelLoopTransientRetryTests(unittest.TestCase):
             )
         self.assertEqual(chat.calls, 1)
 
+    def test_exhausted_retries_count_as_one_circuit_breaker_failure(self):
+        clock = _FakeClock()
+        guard = ProviderRuntimeGuard(
+            max_concurrent_requests=4, failure_threshold=3, cooldown_s=30.0, clock=clock
+        )
+
+        class _GuardedStubChat:
+            model = "m"
+
+            def __init__(self, outcomes):
+                self._outcomes = list(outcomes)
+                self.calls = 0
+
+            def complete_cancellable(self, messages, tools, run_id, *, cancelled, **kwargs):
+                self.calls += 1
+                guard.acquire(1.0, cancelled=cancelled)
+                try:
+                    item = self._outcomes.pop(0)
+                    if isinstance(item, BaseException):
+                        guard.record_outcome(ProviderOutcome.TRANSIENT_PROVIDER_FAILURE)
+                        raise item
+                    guard.record_outcome(ProviderOutcome.SUCCESS)
+                    return item
+                finally:
+                    guard.release()
+
+        executor = object.__new__(model_loop.ModelDrivenTurnExecutor)
+        err = ProviderError("503", code="provider_unavailable", retryable=True, dispatched=True)
+
+        # Logical call 1 exhausts all 3 attempts (1 + 2 retries) -> must count as 1 failure, NOT 3.
+        chat1 = _GuardedStubChat([err, err, err])
+        with self.assertRaises(ProviderError):
+            executor._complete_with_transient_retry(
+                self._make_state(chat1), [], [], {"cancelled": lambda: False}, {}, taken=1
+            )
+        self.assertEqual(chat1.calls, 3)
+        st = guard.status()
+        self.assertEqual(st["consecutive_transient_failures"], 1)
+        self.assertEqual(st["circuit_state"], CircuitState.CLOSED.value)
+        self.assertFalse(st["circuit_open"])
+
+        # Logical call 2 hits 503 twice then recovers on attempt 3 -> resets count to 0.
+        chat2 = _GuardedStubChat([err, err, {"role": "assistant", "content": "ok"}])
+        reply = executor._complete_with_transient_retry(
+            self._make_state(chat2), [], [], {"cancelled": lambda: False}, {}, taken=2
+        )
+        self.assertEqual(reply["content"], "ok")
+        self.assertEqual(guard.status()["consecutive_transient_failures"], 0)
+        self.assertEqual(guard.status()["circuit_state"], CircuitState.CLOSED.value)
+
+        # Three distinct failing logical calls open the circuit cleanly on the 3rd logical call.
+        for call_idx in range(1, 4):
+            chat = _GuardedStubChat([err, err, err])
+            with self.assertRaises(ProviderError):
+                executor._complete_with_transient_retry(
+                    self._make_state(chat), [], [], {"cancelled": lambda: False}, {}, taken=call_idx
+                )
+            st = guard.status()
+            self.assertEqual(st["consecutive_transient_failures"], call_idx)
+            self.assertEqual(st["circuit_open"], call_idx == 3)
+
+        # HALF_OPEN probe failure must still reopen immediately (never deferred).
+        clock.advance(31.0)
+        self.assertEqual(guard.status()["circuit_state"], CircuitState.HALF_OPEN.value)
+        chat_probe = _GuardedStubChat([err, {"role": "assistant", "content": "never"}])
+        with self.assertRaises(ProviderError):
+            executor._complete_with_transient_retry(
+                self._make_state(chat_probe), [], [], {"cancelled": lambda: False}, {}, taken=4
+            )
+        # Attempt 1 failed the half-open probe and reopened immediately; attempt 2 hit circuit_open.
+        self.assertEqual(guard.status()["circuit_state"], CircuitState.OPEN.value)
+        self.assertTrue(guard.status()["circuit_open"])
+
 
 if __name__ == "__main__":
     unittest.main()

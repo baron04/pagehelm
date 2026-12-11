@@ -115,6 +115,45 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         )
         self.assertEqual(rejected, [])
 
+    def test_unrequested_draft_fields_allows_relative_time_range_and_blocks_extra_dates(self):
+        # Relative time range ("时间从下周一到下周五") supports 开始时间 / 结束时间.
+        fields = [
+            {"label": "计划名称", "value": "2026Q4研发绩效考核"},
+            {"label": "开始时间", "value": "2026-10-26"},
+            {"label": "结束时间", "value": "2026-10-30"},
+        ]
+        rejected = _unrequested_draft_fields(
+            fields,
+            "建一个绩效计划，计划名称写2026Q4研发绩效考核，时间从下周一到下周五，千万别点提交",
+            (),
+            other_labels=["计划名称", "开始时间", "结束时间", "备注"],
+        )
+        self.assertEqual(rejected, [])
+
+        # When only 开始时间 is named with a relative date, an unrequested 结束时间 stays blocked.
+        extra_end = _unrequested_draft_fields(
+            [
+                {"label": "开始时间", "value": "2026-10-26"},
+                {"label": "结束时间", "value": "2026-10-30"},
+            ],
+            "把开始时间改成下周一，别点提交",
+            (),
+            other_labels=["开始时间", "结束时间"],
+        )
+        self.assertEqual(extra_end, ["结束时间"])
+
+        # Without any date/time mention in the request, date fields remain blocked.
+        no_date = _unrequested_draft_fields(
+            [
+                {"label": "计划名称", "value": "测试计划"},
+                {"label": "开始时间", "value": "2026-10-26"},
+            ],
+            "把计划名称改成测试计划，别点提交",
+            (),
+            other_labels=["计划名称", "开始时间"],
+        )
+        self.assertEqual(no_date, ["开始时间"])
+
     def test_write_control_precedence_and_dialog_row_switch_blocking(self):
         picker_btn = ElementRef("e20", "button", "确 定", "button", 1, {"form_scope": "dialog:sel", "picker_confirm": "true"})
         self.assertFalse(_write_control(picker_btn))

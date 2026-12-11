@@ -4,7 +4,7 @@ from __future__ import annotations
 import random
 import time
 
-from ..modeling.provider import ProviderError
+from ..modeling.provider import ProviderError, logical_provider_call
 from ..modeling.reasoning import ReasoningScenario, scenario_options
 from .model_loop_contracts import LoopToolResult
 
@@ -202,53 +202,54 @@ class ModelLoopThinkingMixin:
         turn: dict, *, taken: int,
     ) -> dict:
         """Dispatch a model call with audited jittered exponential backoff for safe transient codes."""
-        attempt = 0
-        while True:
-            attempt += 1
-            kwargs = dict(call_kwargs)
-            kwargs["timeout_s"] = max(1.0, s.budget.remaining())
-            try:
-                return s.chat.complete_cancellable(wire, tools, s.run_id, **kwargs)
-            except ProviderError as exc:
-                used = int(turn.get("_provider_retries", 0))
-                if (
-                    attempt > MAX_MODEL_RETRIES_PER_CALL
-                    or used >= MAX_MODEL_RETRIES_PER_TURN
-                    or not self._is_safe_model_retry(exc)
-                    or (callable(getattr(s, "cancelled", None)) and s.cancelled())
-                ):
-                    raise
-                code = getattr(exc, "code", "provider_error")
-                retry_after = getattr(exc, "retry_after_s", None)
-                if retry_after is not None:
-                    base = float(retry_after)
-                else:
-                    base_unit = (
-                        MODEL_RETRY_BASE_RATE_LIMITED_S
-                        if code == "provider_rate_limited"
-                        else MODEL_RETRY_BASE_DEFAULT_S
+        with logical_provider_call():
+            attempt = 0
+            while True:
+                attempt += 1
+                kwargs = dict(call_kwargs)
+                kwargs["timeout_s"] = max(1.0, s.budget.remaining())
+                try:
+                    return s.chat.complete_cancellable(wire, tools, s.run_id, **kwargs)
+                except ProviderError as exc:
+                    used = int(turn.get("_provider_retries", 0))
+                    if (
+                        attempt > MAX_MODEL_RETRIES_PER_CALL
+                        or used >= MAX_MODEL_RETRIES_PER_TURN
+                        or not self._is_safe_model_retry(exc)
+                        or (callable(getattr(s, "cancelled", None)) and s.cancelled())
+                    ):
+                        raise
+                    code = getattr(exc, "code", "provider_error")
+                    retry_after = getattr(exc, "retry_after_s", None)
+                    if retry_after is not None:
+                        base = float(retry_after)
+                    else:
+                        base_unit = (
+                            MODEL_RETRY_BASE_RATE_LIMITED_S
+                            if code == "provider_rate_limited"
+                            else MODEL_RETRY_BASE_DEFAULT_S
+                        )
+                        base = base_unit * (2 ** (attempt - 1))
+                    jitter = random.uniform(0.0, base * 0.25) if base > 0 else 0.0
+                    backoff_s = min(MODEL_RETRY_MAX_BACKOFF_S, max(0.0, base + jitter))
+                    remaining = s.budget.remaining()
+                    if remaining - backoff_s < MODEL_RETRY_MIN_REMAINING_S:
+                        raise
+                    turn["_provider_retries"] = used + 1
+                    dispatched = bool(getattr(exc, "dispatched", None))
+                    s.ledger.append(
+                        "provider_retry",
+                        step=taken,
+                        attempt=attempt,
+                        provider_error_code=code,
+                        provider_request_id=getattr(exc, "request_id", "") or "",
+                        dispatched=dispatched,
+                        backoff_s=round(backoff_s, 3),
+                        accounting_status="usage_unavailable" if dispatched else "not_dispatched",
                     )
-                    base = base_unit * (2 ** (attempt - 1))
-                jitter = random.uniform(0.0, base * 0.25) if base > 0 else 0.0
-                backoff_s = min(MODEL_RETRY_MAX_BACKOFF_S, max(0.0, base + jitter))
-                remaining = s.budget.remaining()
-                if remaining - backoff_s < MODEL_RETRY_MIN_REMAINING_S:
-                    raise
-                turn["_provider_retries"] = used + 1
-                dispatched = bool(getattr(exc, "dispatched", None))
-                s.ledger.append(
-                    "provider_retry",
-                    step=taken,
-                    attempt=attempt,
-                    provider_error_code=code,
-                    provider_request_id=getattr(exc, "request_id", "") or "",
-                    dispatched=dispatched,
-                    backoff_s=round(backoff_s, 3),
-                    accounting_status="usage_unavailable" if dispatched else "not_dispatched",
-                )
-                if backoff_s > 0:
-                    until = time.monotonic() + backoff_s
-                    while time.monotonic() < until:
-                        if callable(getattr(s, "cancelled", None)) and s.cancelled():
-                            raise
-                        time.sleep(min(0.05, max(0.0, until - time.monotonic())))
+                    if backoff_s > 0:
+                        until = time.monotonic() + backoff_s
+                        while time.monotonic() < until:
+                            if callable(getattr(s, "cancelled", None)) and s.cancelled():
+                                raise
+                            time.sleep(min(0.05, max(0.0, until - time.monotonic())))

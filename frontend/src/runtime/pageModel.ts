@@ -180,15 +180,22 @@ export function formControlScope(element: ElementLike | null | undefined): strin
   const dialog = element.closest?.('[role="dialog"],dialog')
   if (dialog) {
     const id = explicitAttribute(dialog, 'id')
-    if (id && uniqueId(element.ownerDocument, id) === dialog) return `dialog:${id}`
+    if (id) return uniqueId(element.ownerDocument, id) === dialog ? `dialog:${id}` : null
+    let hasAssociation = false
     for (const association of ['labelledby', 'describedby']) {
-      const id = explicitAttribute(dialog, `aria-${association}`)
-      if (id && uniqueId(element.ownerDocument, id)
-          && dialog.querySelectorAll?.(`[id="${id}"]`).length === 1
-          && element.ownerDocument?.querySelectorAll(`[role="dialog"][aria-${association}="${id}"],dialog[aria-${association}="${id}"]`)
-            .length === 1) return `dialog_${association}:${id}`
+      const assocId = explicitAttribute(dialog, `aria-${association}`)
+      if (!assocId) continue
+      hasAssociation = true
+      if (uniqueId(element.ownerDocument, assocId)
+          && dialog.querySelectorAll?.(`[id="${assocId}"]`).length === 1
+          && element.ownerDocument?.querySelectorAll(`[role="dialog"][aria-${association}="${assocId}"],dialog[aria-${association}="${assocId}"]`)
+            .length === 1) return `dialog_${association}:${assocId}`
     }
-    return null
+    if (hasAssociation) return null
+    // A valid ARIA dialog may name itself via aria-label (e.g. prompt modals) without
+    // declaring an id or aria-labelledby/describedby. Bind it to its live DOM lifetime.
+    const instance = formInstance(dialog as Element | null)
+    return instance ? `dialog_instance:${instance}` : null
   }
   const form = element.form || element.closest?.('form')
   const id = explicitAttribute(form, 'id')

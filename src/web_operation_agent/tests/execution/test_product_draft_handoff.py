@@ -40,6 +40,41 @@ class DraftHandoffTests(unittest.TestCase):
         self.assertEqual("Save", result.marked)
         self.assertEqual(1, len(calls))
 
+    def test_aria_label_only_prompt_dialog_instance_scope_hands_off_cleanly(self):
+        from web_operation_agent.business.tools.contracts import validate_form_scope
+        scope = "dialog_instance:11111111-2222-3333-4444-555555555555"
+        instance = "11111111-2222-3333-4444-555555555555"
+        validate_form_scope(scope, "确 定", label_binding=True)
+
+        def prompt_page(epoch, value):
+            attrs = {"form_scope": scope, "form_instance": instance}
+            return PageObservation(1, epoch, "http://app.test/list", "List", [], [
+                ElementRef("e4", "textbox", "", "input", epoch,
+                           {**attrs, "field_label": "请输入停止原因", "value": value}),
+                ElementRef("e6", "button", "确 定", "button", epoch, attrs),
+            ], "dialog", page_route="/list", render_state="ready")
+
+        before = prompt_page(1, "")
+        after = prompt_page(2, "编制已满")
+        calls = []
+        context = NS(obs=after, audit=lambda *a, **k: None)
+
+        def dispatch(fields, submit):
+            calls.append((fields, submit))
+            context.obs = prompt_page(3, "编制已满")
+            receipt = ActionReceipt(1, "prompt-handoff", "handoff_form", {}, True,
+                observation=context.obs, url_before=after.url, url_after=after.url)
+            return PageActionOutcome("completed", "acknowledged", receipt_json=json.dumps(receipt.to_json()))
+
+        context.page = NS(checkpoint=lambda: None, handoff=dispatch)
+        result = handoff_draft(context, before, [(field_identity(before.elements[0]), "编制已满")], "确 定")
+        self.assertEqual("completed", result.state)
+        self.assertEqual("确 定", result.marked)
+        self.assertEqual(1, len(calls))
+        self.assertEqual(calls[0][0][0]["scope"], scope)
+        self.assertEqual(calls[0][0][0]["binding"], "label")
+        self.assertEqual(calls[0][0][0]["label"], "请输入停止原因")
+
     def test_an_unrestorable_form_never_gets_its_submit_marked(self):
         from web_operation_agent.execution.draft_handoff import unrestorable_form
         record = {"scope": "form:entry", "instance": "live", "lifetime": "L1",

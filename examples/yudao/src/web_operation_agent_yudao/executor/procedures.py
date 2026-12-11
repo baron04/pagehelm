@@ -58,7 +58,7 @@ from .page_prompts import (
     _unavailable_already_matches,
 )
 
-_SCOPE = re.compile(r"(?:form|dialog|dialog_labelledby|dialog_describedby):")
+_SCOPE = re.compile(r"(?:form|dialog|dialog_labelledby|dialog_describedby|dialog_instance):")
 from .procedures_data import (
     YudaoDataProceduresMixin,
     _draft_only_request,
@@ -146,6 +146,20 @@ def _business_scope(scope) -> bool:
 
 
 
+_DATE_LABEL_RE = re.compile(r"(?:时间|日期|期限|周期|年月|截止|到期)")
+_START_DATE_LABEL_RE = re.compile(r"(?:开始|起始|生效|计划开始)(?:时间|日期)$")
+_END_DATE_LABEL_RE = re.compile(r"(?:结束|终止|截止|到期|计划结束)(?:时间|日期)$")
+_TIME_RANGE_REQUEST_RE = re.compile(
+    r"(?:(?:时间|日期|周期|期间|期限).{0,6}(?:从.{1,16}[到至~～—]|起止|.{1,12}[~～至到])|"
+    r"起止(?:时间|日期)|从.{1,12}(?:下周|本周|这周|上周|今天|明天|后天|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}[月日号/-]).{0,8}[到至~～])"
+)
+_RELATIVE_DATE_RE = re.compile(
+    r"(?:今天|今日|明天|明日|后天|昨天|前天|本周|这周|下周|上周|本月|这个月|下个月|下月|上个月|"
+    r"月底|月初|年初|年底|次日|次周|次月|周[一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天]|"
+    r"\d+\s*(?:天|周|个?月)[后前内])"
+)
+
+
 def _draft_field_named(label: str, text: str, *, labels=()) -> bool:
     def base(value):
         return re.sub(r"\s*[（(]\s*(?:%|％|元|万元|千元|KG|kg|吨|千克|公斤|件|个)\s*[）)]$", "", value)
@@ -158,29 +172,64 @@ def _draft_field_named(label: str, text: str, *, labels=()) -> bool:
         "联系电话": ("联系电话", "固定电话", "电话"),
         "下次联系时间": ("下次联系时间", "下次联系日期"),
     }
-    return any(word in text for word in aliases.get(label, (label,)))
+    if any(word in text for word in aliases.get(label, (label,))):
+        return True
+    if _START_DATE_LABEL_RE.search(label) or _END_DATE_LABEL_RE.search(label):
+        if _TIME_RANGE_REQUEST_RE.search(text):
+            return True
+        if _START_DATE_LABEL_RE.search(label) and re.search(r"(?:开始|起始|生效)(?:时间|日期|于|从)", text):
+            return True
+        if _END_DATE_LABEL_RE.search(label) and re.search(r"(?:结束|终止|截止|到期)(?:时间|日期|于|至|到)?", text):
+            return True
+    return False
 
 
-def _value_mentioned_in_request(value: str, compact_request: str) -> bool:
-    """Match an entered field value against the user's request, including common date notations."""
+def _iso_date_matches_request(date_str: str, compact_request: str) -> bool:
+    date_m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)", date_str.strip())
+    if not date_m:
+        return False
+    y, mo, d = int(date_m.group(1)), int(date_m.group(2)), int(date_m.group(3))
+    variants = (
+        f"{y}-{mo:02d}-{d:02d}",
+        f"{y}年{mo}月{d}日",
+        f"{y}年{mo:02d}月{d:02d}日",
+        f"{mo}月{d}日",
+        f"{mo:02d}月{d:02d}日",
+        f"{y}/{mo}/{d}",
+        f"{y}/{mo:02d}/{d:02d}",
+    )
+    return any(v in compact_request for v in variants)
+
+
+def _value_mentioned_in_request(
+    value: str,
+    compact_request: str,
+    *,
+    label: str = "",
+    named_labels: set[str] | frozenset[str] = frozenset(),
+) -> bool:
+    """Match an entered field value against the user's request, including date notations."""
     compact_val = re.sub(r"\s+", "", value or "")
     if not compact_val:
         return False
     if compact_val in compact_request:
         return True
-    date_m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)", value.strip())
-    if date_m:
-        y, mo, d = int(date_m.group(1)), int(date_m.group(2)), int(date_m.group(3))
-        variants = (
-            f"{y}年{mo}月{d}日",
-            f"{y}年{mo:02d}月{d:02d}日",
-            f"{mo}月{d}日",
-            f"{mo:02d}月{d:02d}日",
-            f"{y}/{mo}/{d}",
-            f"{y}/{mo:02d}/{d:02d}",
-        )
-        if any(v in compact_request for v in variants):
-            return True
+    raw = (value or "").strip()
+    parts = [part.strip() for part in re.split(r"\s*(?:~|～|至|到)\s*", raw)]
+    is_iso_date = bool(re.match(r"^\d{4}-\d{2}-\d{2}(?:$|T|\s)", raw))
+    is_iso_range = len(parts) == 2 and all(re.match(r"^\d{4}-\d{2}-\d{2}(?:$|T|\s)", p) for p in parts)
+    if is_iso_date and _iso_date_matches_request(raw, compact_request):
+        return True
+    if is_iso_range and all(_iso_date_matches_request(p, compact_request) for p in parts):
+        return True
+    if (is_iso_date or is_iso_range) and _RELATIVE_DATE_RE.search(compact_request):
+        if not label or _DATE_LABEL_RE.search(label):
+            other_date_named = any(
+                other != label and _DATE_LABEL_RE.search(other)
+                for other in named_labels
+            )
+            if not other_date_named:
+                return True
     return False
 
 
@@ -197,11 +246,18 @@ def _unrequested_draft_fields(
     items = [(str(item.get("label", "")).strip().rstrip(":：").strip(), str(item.get("value", ""))) for item in fields]
     labels = {label for label, _ in items if label and label not in _PAGING} | {label for label in other_labels if label}
     named_now = {label for label in labels if _draft_field_named(label, current, labels=labels)}
+    named_history = {label for label in labels if _draft_field_named(label, history, labels=labels)} if history else set()
     return [
         label for label, value in items
         if label in labels and label not in named_now
-        and not _value_mentioned_in_request(value, current)
-        and (named_now or not _draft_field_named(label, history, labels=labels))
+        and not _value_mentioned_in_request(value, current, label=label, named_labels=named_now)
+        and (
+            named_now
+            or (
+                label not in named_history
+                and not _value_mentioned_in_request(value, history, label=label, named_labels=named_history)
+            )
+        )
     ]
 
 

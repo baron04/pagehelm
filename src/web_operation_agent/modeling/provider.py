@@ -7,10 +7,40 @@ never prompts, responses, credentials, or retryable request bodies.
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import threading
 import time
 from enum import Enum
+
+
+_DEFERRED_TRANSIENT_FAILURES: ContextVar[dict[int, ProviderRuntimeGuard] | None] = ContextVar(
+    "woa_deferred_transient_failures", default=None
+)
+
+
+@contextmanager
+def logical_provider_call():
+    """Coalesce transient failure counts across retries of one logical model call.
+
+    While active, a CLOSED guard defers TRANSIENT_PROVIDER_FAILURE recordings until the
+    logical call exits. If any retry succeeds (or hits a permanent failure) on that guard,
+    its pending transient failure is cleared. Otherwise each guard that observed one or
+    more deferred transient failures records exactly ONE TRANSIENT_PROVIDER_FAILURE on exit.
+    HALF_OPEN probes are never deferred so a failed probe reopens the circuit immediately.
+    """
+    if _DEFERRED_TRANSIENT_FAILURES.get() is not None:
+        yield
+        return
+    pending: dict[int, ProviderRuntimeGuard] = {}
+    token = _DEFERRED_TRANSIENT_FAILURES.set(pending)
+    try:
+        yield
+    finally:
+        _DEFERRED_TRANSIENT_FAILURES.reset(token)
+        for guard in list(pending.values()):
+            guard.record_outcome(ProviderOutcome.TRANSIENT_PROVIDER_FAILURE)
 
 
 class ProviderError(Exception):
@@ -231,6 +261,9 @@ class ProviderRuntimeGuard:
                 self._open_until = 0.0
                 self._circuit_state = CircuitState.CLOSED
                 self._half_open_probe_in_flight = False
+                pending = _DEFERRED_TRANSIENT_FAILURES.get()
+                if pending is not None:
+                    pending.pop(id(self), None)
                 return
             # TRANSIENT_PROVIDER_FAILURE
             if self._circuit_state is CircuitState.HALF_OPEN:
@@ -240,6 +273,10 @@ class ProviderRuntimeGuard:
                 self._consecutive_transient_failures = max(
                     self._consecutive_transient_failures + 1, self.failure_threshold
                 )
+                return
+            pending = _DEFERRED_TRANSIENT_FAILURES.get()
+            if pending is not None:
+                pending[id(self)] = self
                 return
             self._consecutive_transient_failures += 1
             if self._consecutive_transient_failures >= self.failure_threshold:

@@ -542,8 +542,13 @@ export function createPageFacts({view = window, doc = document} = {}) {
       // The live proxy and its fullPath key below bind the concrete instance.
       if (!matched || active.path !== route || matched.redirect || typeof matched.path !== 'string') return store(undefined)
       const segments = matched.path.split('/')
-      if (segments.some(segment => /[:()*?]/.test(segment) && !/^:[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) return store(undefined)
-      const pattern = segments.map(segment => segment.startsWith(':') ? '[^/]+'
+      const isSimpleParam = segment => /^:[A-Za-z_][A-Za-z0-9_]*$/.test(segment)
+      const isNumericParam = segment => /^:[A-Za-z_][A-Za-z0-9_]*(?:\(\\d\+\)|\(\[0-9\]\+\))$/.test(segment)
+      if (segments.some(segment => /[:()*?]/.test(segment) && !isSimpleParam(segment) && !isNumericParam(segment))) {
+        return store(undefined)
+      }
+      const pattern = segments.map(segment => isNumericParam(segment) ? '[0-9]+'
+        : isSimpleParam(segment) ? '[^/]+'
         : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('/')
       if (!new RegExp('^' + pattern + '$').test(route)) return store(undefined)
       const instance = matchedPageInstance(app, active, matched)

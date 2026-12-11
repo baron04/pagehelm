@@ -26,14 +26,25 @@ export function formInstance(element: Element | null | undefined): string | null
         (owner.getAttribute(a) || '').split(/\s+/).filter(Boolean))
       return ids.some(id => owner.ownerDocument.getElementById(id)?.contains(target))
     }
+    const stripDrawerPushStyle = (value: string | null) => (value || '')
+      .replace(/(?:^|;)\s*(?:width|--woa-drawer-offset)\s*:[^;]*/gi, '')
+      .replace(/[\s;]+/g, ' ')
+      .trim()
+    const isDrawerPushMutation = (record: MutationRecord) =>
+      record.type === 'attributes'
+      && record.target === document.documentElement
+      && record.attributeName === 'style'
+      && stripDrawerPushStyle(record.oldValue) === stripDrawerPushStyle(document.documentElement.getAttribute('style'))
     const invalidate = (records: MutationRecord[]) => {
+      const relevant = records.filter(record => !isDrawerPushMutation(record))
+      if (!relevant.length) return
       for (const owner of lifetimes.keys()) {
-        if (!owner.isConnected || records.some(record => record.type === 'attributes'
+        if (!owner.isConnected || relevant.some(record => record.type === 'attributes'
             ? record.target === owner || (record.target instanceof Element && record.target.contains(owner))
             : Array.from(record.removedNodes).some(node => node === owner || node.contains(owner)))) lifetimes.delete(owner)
       }
       for (const [owner, entry] of roots) {
-        if (!owner.isConnected || records.some(record => record.type === 'attributes'
+        if (!owner.isConnected || relevant.some(record => record.type === 'attributes'
           ? record.target === owner || (record.target instanceof Element && record.target.contains(owner))
           : Array.from(record.removedNodes).some(node => node === owner || node.contains(owner))
             || owner.contains(record.target) && (changesName(owner, record.target) ||
@@ -57,7 +68,8 @@ export function formInstance(element: Element | null | undefined): string | null
     }
     const observer = new MutationObserver(invalidate)
     observer.observe(document.documentElement, {subtree: true, childList: true,
-      attributes: true, attributeFilter: ['hidden', 'inert', 'open', 'aria-hidden', 'aria-label', 'aria-labelledby', 'aria-describedby', 'class', 'style']})
+      attributes: true, attributeOldValue: true,
+      attributeFilter: ['hidden', 'inert', 'open', 'aria-hidden', 'aria-label', 'aria-labelledby', 'aria-describedby', 'class', 'style']})
     state = {roots, lifetimes, observer, invalidate}
     documents.set(document, state)
   }
