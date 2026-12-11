@@ -378,7 +378,7 @@ class ScopedModuleContextTests(unittest.TestCase):
 
         # 1. Fixed clean_flat capability: curated OperationSpec dedicated operations + statically vetted flat compiled writes.
         self.assertEqual(get_yudao_write_route_capability(), YUDAO_WRITE_ROUTE_CAPABILITY)
-        self.assertEqual(len(build_yudao_operation_specs().dedicated_specs()), 56)
+        self.assertEqual(len(build_yudao_operation_specs().dedicated_specs()), 60)
 
         skills_only_cap = WriteRouteCapability(
             compiled_api_writes=False,

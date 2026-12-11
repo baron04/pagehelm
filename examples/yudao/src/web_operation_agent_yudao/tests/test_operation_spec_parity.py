@@ -157,9 +157,13 @@ class YudaoOperationSpecTests(unittest.TestCase):
         reg = build_yudao_operation_specs(docs={}, source=None, ui=None)
         directory = build_yudao_write_directory(docs={}, source=None, ui=None)
         self.assertEqual(directory, reg.to_directory_entries())
-        self.assertEqual(len(reg.dedicated_specs()), 56)
+        self.assertEqual(len(reg.dedicated_specs()), 60)
         self.assertEqual(len(reg.catalog_sha256), 64)
-        for op_name in ("product_spu_update", "promotion_coupon_send", "system_user_update"):
+        for op_name in (
+            "product_spu_update", "promotion_coupon_send", "system_user_update",
+            "wms_order_complete", "wms_receipt_order_create", "wms_shipment_order_create",
+            "mes_work_order_create",
+        ):
             self.assertIsNotNone(reg.get(op_name), f"missing {op_name} from OperationRegistry")
 
         from web_operation_agent_yudao.executor.domain_toolpacks import search_write_directory

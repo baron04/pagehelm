@@ -38,6 +38,31 @@ ERP_DOCUMENT_ENTITIES = {
     "收款单": "erp/finance-receipt",
     "付款单": "erp/finance-payment",
 }
+WMS_ORDER_ENTITIES = {
+    "入库单": "wms/receipt-order",
+    "出库单": "wms/shipment-order",
+}
+_WMS_DOC_TYPE_ALIASES = {
+    "采购入库单": "入库单",
+    "生产入库单": "入库单",
+    "退货入库单": "入库单",
+    "归还入库单": "入库单",
+    "销售出库单": "出库单",
+    "退货出库单": "出库单",
+    "生产出库单": "出库单",
+    "待入库单": "入库单",
+    "待出库单": "出库单",
+}
+_WMS_STATUS_LABELS = {0: "待执行（草稿）", 4: "已完成", 5: "已作废"}
+_WMS_SIDE_EFFECTS = {
+    "入库单": "完成入库后将按单据明细同步增加对应仓库 SKU 库存并生成库存流水，且状态不可回退",
+    "出库单": "完成出库后将按单据明细同步扣减对应仓库 SKU 库存并生成库存流水，且状态不可回退",
+}
+
+
+def _canonical_wms_doc_type(raw: str) -> str:
+    text_val = str(raw or "").strip()
+    return _WMS_DOC_TYPE_ALIASES.get(text_val, text_val)
 _DOC_TYPE_ALIASES = {
     "库存调度单": "库存调拨单",
     "库存调度": "库存调拨单",
@@ -92,6 +117,7 @@ class StatusEffects:
     def __init__(self, operation: str):
         if operation not in {
             "erp_document_status",
+            "wms_order_complete",
             "promotion_coupon_template_status",
             "promotion_seckill_activity_close",
         }:
@@ -105,6 +131,11 @@ class StatusEffects:
             target_label = "已审核" if inputs["action"] == "审批" else "未审核"
             return RequestedEffect(entity, "state_change", entity, inputs["no"],
                                    canonical({"status": target_label}))
+        if self.operation == "wms_order_complete":
+            doc_type = _canonical_wms_doc_type(inputs["document_type"])
+            entity = WMS_ORDER_ENTITIES[doc_type]
+            return RequestedEffect(entity, "state_change", entity, inputs["no"],
+                                   canonical({"status": "已完成"}))
         if self.operation == "promotion_coupon_template_status":
             return RequestedEffect("promotion/coupon-template", "state_change",
                                    "promotion/coupon-template", inputs["target"],
@@ -200,6 +231,54 @@ class _StatusHandler:
                                         reconciliation={"entity": entity, "operation": self.operation,
                                                         "id": record["id"], "expected": payload["expected"],
                                                         "before": {"status": record.get("status")}},
+                                        effect_projection=effect)
+
+        if self.operation == "wms_order_complete":
+            doc_type = _canonical_wms_doc_type(inputs["document_type"])
+            entity = WMS_ORDER_ENTITIES[doc_type]
+            record = self._find_erp_doc(entity, inputs["no"])
+            cur_status = record.get("status")
+            if cur_status == 4:
+                raise BusinessMutationRefusedError(
+                    f"WMS {doc_type}「{inputs['no']}」当前已是已完成状态，无需重复完成。",
+                    reason="already_in_target_state",
+                )
+            if cur_status != 0:
+                cur_label = _WMS_STATUS_LABELS.get(cur_status, str(cur_status))
+                raise BusinessMutationRefusedError(
+                    f"WMS {doc_type}「{inputs['no']}」当前状态为「{cur_label}」，仅待执行（草稿）单据可执行完成操作。",
+                    reason="invalid_source_state",
+                )
+            action_word = "完成入库" if doc_type == "入库单" else "完成出库"
+            before_label = _WMS_STATUS_LABELS.get(cur_status, str(cur_status))
+            summary = f"{action_word}：WMS {doc_type}「{record.get('no')}」"
+            diff = ProposalDiff.from_details(
+                (str(record.get("no")),),
+                (
+                    preserved_detail("单据类型", f"WMS {doc_type}"),
+                    preserved_detail("单号", str(record.get("no"))),
+                    change_detail("单据状态", before_label, "已完成"),
+                    side_effect_detail("连带业务影响", _WMS_SIDE_EFFECTS[doc_type]),
+                ),
+            )
+            change = RequestedEffect(entity, "state_change", entity, str(record.get("no")), canonical({"status": "已完成"}))
+            preserved = {k: record[k] for k in ("no", "warehouseId", "type") if k in record}
+            effect = EffectProjection(change, canonical([]), canonical(preserved), canonical({}),
+                                      ("record", "unrelated_field_preservation"), preserves_unmentioned=True)
+            payload = {
+                "actor": str(actor["id"]), "operation": self.operation, "entity": entity,
+                "record_id": record["id"], "snapshot": {"id": record["id"], "no": record.get("no"), "status": cur_status},
+                "preserved": preserved, "method": "PUT", "path": entity + "/complete",
+                "params": {"id": record["id"]}, "body": None,
+                "expected": {"status": 4},
+            }
+            key = hashlib.sha256(json.dumps({"op": self.operation, "entity": entity, "id": record["id"]},
+                                            sort_keys=True).encode()).hexdigest()
+            return BusinessMutationSpec(payload, summary, diff.targets,
+                                        details=diff.details(), reconcile_key=key,
+                                        reconciliation={"entity": entity, "operation": self.operation,
+                                                        "id": record["id"], "expected": payload["expected"],
+                                                        "before": {"status": cur_status}},
                                         effect_projection=effect)
 
         if self.operation == "promotion_coupon_template_status":
@@ -353,6 +432,21 @@ def status_tools(client, goal_data, handler_factory):
             input_fields=(),
             effect_contract=StatusEffects("erp_document_status"),
             scope_entities=tuple(ERP_DOCUMENT_ENTITIES.values()),
+            preserves_unmentioned=True,
+        ),
+        ToolDefinition(
+            "wms_order_complete",
+            "完成 WMS 待执行的入库单或出库单（PUT wms/{receipt,shipment}-order/complete），完成后同步更新仓库库存。",
+            json.dumps(object_schema({
+                "document_type": {"type": "string", "enum": [*WMS_ORDER_ENTITIES, *_WMS_DOC_TYPE_ALIASES]},
+                "no": text(100, description="已有 WMS 入库单或出库单的确切单号，例如 RK.../CK...；不填内部数字 ID。"),
+            }, ("document_type", "no"))),
+            "write", "yudao.write", ToolOperation("wms_order", "update"),
+            _StatusHandler(client, "wms_order_complete", goal_data, handler_factory),
+            reference_inputs=("no",),
+            input_fields=(),
+            effect_contract=StatusEffects("wms_order_complete"),
+            scope_entities=tuple(WMS_ORDER_ENTITIES.values()),
             preserves_unmentioned=True,
         ),
         ToolDefinition(

@@ -402,6 +402,25 @@ describe('Element Plus form, picker_confirm, switch, contenteditable, and VNode 
     expect(readElControlLabel(popCb)).toBe('审核人')
   })
 
+  it('2.1b exposes non-form tree filter input labels inside picker dialogs while keeping plain dialogs null', () => {
+    document.body.innerHTML = `
+      <div role="dialog" class="el-dialog" id="host-dlg" style="display:block">
+        <div class="el-dialog__header"><span class="el-dialog__title">新增生产工单</span></div>
+        <input id="plain-dlg-in" placeholder="无关输入框" />
+      </div>
+      <div role="dialog" class="el-dialog" id="picker-dlg" style="display:block">
+        <div class="el-dialog__header"><span class="el-dialog__title">物料产品选择</span></div>
+        <div class="el-tree"></div>
+        <input id="tree-filter-in" placeholder="搜索分类" />
+      </div>`
+    const box = {width: 400, height: 300, top: 0, left: 0, right: 400, bottom: 300, x: 0, y: 0, toJSON() {}} as DOMRect
+    for (const id of ['host-dlg', 'picker-dlg']) {
+      ;(document.getElementById(id) as HTMLElement).getBoundingClientRect = () => box
+    }
+    expect(readElControlLabel(document.getElementById('tree-filter-in') as HTMLInputElement)).toBe('搜索分类')
+    expect(readElControlLabel(document.getElementById('plain-dlg-in') as HTMLInputElement)).toBeNull()
+  })
+
   it('2.2 annotates picker dialog el-table rows by row key text and scrubs spoofed picker_row', () => {
     document.body.innerHTML = `
       <div role="dialog" class="el-dialog">

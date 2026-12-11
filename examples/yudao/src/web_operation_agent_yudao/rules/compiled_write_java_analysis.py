@@ -865,6 +865,12 @@ def _extract_vue_child_defaults(vue_path: Path, text: str, ts_consts: dict) -> t
     return tuple(out.values())
 
 
+_MES_AUTO_CODE_ASSIGN_RE = re.compile(
+    r"formData(?:\.value)?\.([A-Za-z_]\w*)\s*=\s*(?:await\s+)?AutoCodeRecordApi\.generateAutoCode\(\s*"
+    r"(?:MesAutoCodeRuleCode\.([A-Z][A-Z0-9_]*)|['\"]([A-Z][A-Z0-9_]*)['\"])\s*\)"
+)
+
+
 def _compile_vue_create_defaults(
     source, ui=None,
 ) -> tuple[
@@ -933,6 +939,8 @@ def _compile_vue_create_defaults(
                         orig, local = parts[0].strip(), parts[-1].strip()
                         if orig in api_lists[mod] and local:
                             idx_directs[local] = api_lists[mod][orig]
+                        elif local:
+                            idx_aliases.setdefault(local, mod)
             for obj, fn in re.findall(r"\b(\w+)\.(\w+)\(", text):
                 mod = idx_aliases.get(obj)
                 if mod and fn in api_lists[mod]:
@@ -954,6 +962,8 @@ def _compile_vue_create_defaults(
                     local = parts[-1].strip()
                     if orig in api_creates[mod] and local:
                         directs[local] = api_creates[mod][orig]
+                    elif local:
+                        aliases.setdefault(local, mod)
         matched_entities: set[str] = set()
         for obj, fn in re.findall(r"\b(\w+)\.(\w+)\(", text):
             mod = aliases.get(obj)
@@ -989,6 +999,17 @@ def _compile_vue_create_defaults(
         for m_act in _OWNER_ACTOR_ASSIGN_RE.finditer(text):
             f_name = m_act.group(1)
             field_defaults[f_name] = CompiledFieldDefault(field=f_name, kind="actor", display="当前登录账号")
+        # Scan MES AutoCodeRecordApi.generateAutoCode(MesAutoCodeRuleCode.<RULE>) assignments
+        for m_ac in _MES_AUTO_CODE_ASSIGN_RE.finditer(text):
+            f_name = m_ac.group(1)
+            rule_code = m_ac.group(2) or m_ac.group(3)
+            if rule_code and f_name not in field_defaults and f_name != "id" and not _SECRET.search(f_name):
+                field_defaults[f_name] = CompiledFieldDefault(
+                    field=f_name,
+                    kind="literal",
+                    value=f"__MES_AUTO_CODE__:{rule_code}",
+                    display=f"自动生成（编码规则 {rule_code}）",
+                )
 
         if field_defaults:
             defaults_out[entity] = tuple(field_defaults.values())

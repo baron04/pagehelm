@@ -2084,15 +2084,15 @@ class WriteLoopAndTableVerificationTests(unittest.TestCase):
                 "/admin-api/wms/warehouse/simple-list": {"get": {"responses": {"200": {"description": "ok"}}}},
                 "/admin-api/erp/warehouse/simple-list": {"get": {"responses": {"200": {"description": "ok"}}}},
                 "/admin-api/wms/item-sku/page": {"get": {"responses": {"200": {"description": "ok"}}}},
-                "/admin-api/wms/receipt-order/create": {
+                "/admin-api/wms/movement-order/create": {
                     "post": {
-                        "tags": ["管理后台 - WMS 入库单"],
-                        "summary": "创建入库单",
+                        "tags": ["管理后台 - WMS 移库单"],
+                        "summary": "创建移库单",
                         "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/WmsReceiptOrderSaveReqVO"}}}},
                         "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/CommonResultLong"}}}}},
                     }
                 },
-                "/admin-api/wms/receipt-order/get": {
+                "/admin-api/wms/movement-order/get": {
                     "get": {"responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/CommonResultWmsReceiptOrderRespVO"}}}}}}
                 },
             },
@@ -2192,7 +2192,7 @@ class WriteLoopAndTableVerificationTests(unittest.TestCase):
 
         client = _Cat5Client()
         port = YudaoConventionWritePort(client, NS(_documents=docs, _source=None, _ui=None, invalidate_reads=lambda _e: None))
-        wms_spec = port.create_specs()["wms/receipt-order"]
+        wms_spec = port.create_specs()["wms/movement-order"]
         wms_wh = next(f for f in wms_spec.fields if f.name == "warehouseId")
         self.assertEqual(wms_wh.reference_entity, "wms/warehouse")
         wms_sku = next(f for f in wms_spec.collections[0].fields if f.name == "skuId")

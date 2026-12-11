@@ -198,6 +198,24 @@ export function withElFormSelects(selectorMap, html, doc = document, {findCompon
   return appended.length ? (updated ? updated + '\n' + appended.join('\n') : appended.join('\n')) : updated
 }
 
+function isElPickerDialog(dialog, doc) {
+  if (!dialog) return false
+  const title = String(
+    dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '',
+  ).replace(/\s+/g, ' ').trim()
+  if (/分配|授权|权限|绑定/.test(title)) return false
+  if (!dialog.querySelector?.('.el-table,.el-tree,.el-transfer')
+      || dialog.querySelector?.('form.el-form .el-form-item.is-required')) return false
+  if (/^选择/.test(title)) return true
+  if (/选择/.test(title)) {
+    const openLayers = doc
+      ? Array.from(doc.querySelectorAll('.el-dialog,.el-drawer,dialog[open]')).filter(isElVisible).length
+      : 0
+    return openLayers >= 2
+  }
+  return false
+}
+
 /** Return whether an element is a live non-submit confirmation button in a picker, filter popover, or selection sub-dialog. */
 export function isElPickerConfirmButton(element) {
   if (!(element instanceof Element)) return false
@@ -219,22 +237,7 @@ export function isElPickerConfirmButton(element) {
     })
     if (hasFilterControl && hasResetBtn) return true
   }
-  if (!dialog) return false
-  const title = String(
-    dialog.querySelector?.('.el-dialog__title,.el-dialog__header')?.textContent || '',
-  ).replace(/\s+/g, ' ').trim()
-  if (/分配|授权|权限|绑定/.test(title)) return false
-  if (!dialog.querySelector?.('.el-table,.el-tree,.el-transfer')
-      || dialog.querySelector?.('form.el-form .el-form-item.is-required')) return false
-  if (/^选择/.test(title)) return true
-  if (/选择/.test(title)) {
-    const doc = element.ownerDocument
-    const openLayers = doc
-      ? Array.from(doc.querySelectorAll('.el-dialog,.el-drawer,dialog[open]')).filter(isElVisible).length
-      : 0
-    return openLayers >= 2
-  }
-  return false
+  return isElPickerDialog(dialog, element.ownerDocument)
 }
 
 function cleanElHint(value) {
@@ -335,6 +338,11 @@ export function readElControlLabel(element, {findComponent} = {}) {
   if (!item) {
     const popover = element.closest?.('.el-popover,.el-popper')
     if (popover && !popover.closest?.('[role="dialog"],dialog')) {
+      return readElHintLabel(element, findComponent)
+    }
+    const dialog = element.closest?.('[role="dialog"],.el-dialog')
+    if (dialog && !element.closest?.('form') && isElPickerDialog(dialog, element.ownerDocument)
+        && element.matches?.('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"])')) {
       return readElHintLabel(element, findComponent)
     }
     return null

@@ -13,6 +13,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
 import re
+import secrets
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -44,6 +45,30 @@ _OA_SCHEDULE_TYPES = {"1": 1, "日程提醒": 1, "2": 2, "假日安排": 2}
 _OA_PRIORITIES = {"1": 1, "一般": 1, "2": 2, "重要": 2, "3": 3, "紧急": 3}
 _OA_SUPPLY_USE_TYPES = {"1": 1, "领用": 1, "2": 2, "借用": 2}
 _FMS_DIRECTIONS = {"1": 1, "借": 1, "借方": 1, "2": 2, "贷": 2, "贷方": 2}
+_WMS_RECEIPT_TYPES = {
+    "100": 100, "生产入库": 100, "生产入库单": 100,
+    "101": 101, "采购入库": 101, "采购入库单": 101,
+    "102": 102, "退货入库": 102, "退货入库单": 102,
+    "103": 103, "归还入库": 103, "归还入库单": 103,
+}
+_WMS_RECEIPT_TYPE_LABELS = {100: "生产入库", 101: "采购入库", 102: "退货入库", 103: "归还入库"}
+_WMS_SHIPMENT_TYPES = {
+    "200": 200, "退货出库": 200, "退货出库单": 200,
+    "201": 201, "销售出库": 201, "销售出库单": 201,
+    "202": 202, "生产出库": 202, "生产出库单": 202,
+}
+_WMS_SHIPMENT_TYPE_LABELS = {200: "退货出库", 201: "销售出库", 202: "生产出库"}
+_MES_WORK_ORDER_TYPES = {
+    "1": 1, "自行生产": 1, "自产": 1,
+    "2": 2, "代工": 2, "委外生产": 2, "委外": 2,
+    "3": 3, "采购": 3, "外购": 3,
+}
+_MES_WORK_ORDER_TYPE_LABELS = {1: "自行生产", 2: "代工", 3: "采购"}
+_MES_WORK_ORDER_SOURCE_TYPES = {
+    "1": 1, "客户订单": 1, "销售订单": 1, "订单": 1,
+    "2": 2, "库存备货": 2, "备货": 2,
+}
+_MES_WORK_ORDER_SOURCE_LABELS = {1: "客户订单", 2: "库存备货"}
 _FMS_SUBJECT_TYPES = {"1": 1, "资产": 1, "2": 2, "负债": 2, "3": 3, "所有者权益": 3, "4": 4, "成本": 4, "5": 5, "损益": 5, "6": 6, "共同": 6}
 _FMS_SUBJECT_CATEGORIES: dict[str, tuple[int, int, str]] = {
     "流动资产": (1, 1, "资产"),
@@ -1458,6 +1483,314 @@ class _DomainOpsHandler:
             "preserved_keys": [],
         }, details, [f"采购入库({order_detail.get('no')})"], inputs
 
+    def _resolve_wms_sku(self, item_ref: Any, spec_ref: Any = None) -> tuple[int, str]:
+        """Resolve one WMS item + optional SKU spec uniquely to (sku_id, display_label)."""
+        def _norm(s: Any) -> str:
+            return re.sub(r"\s+", "", str(s or "")).casefold()
+
+        spec_clean = str(spec_ref or "").strip()
+        name_hint, id_hint = _parse_id_hint(item_ref)
+        if id_hint is not None and not spec_clean:
+            sku_rows = _list_rows(self.client, "wms/item-sku/page", paged=True)
+            hit = next((r for r in sku_rows if str(r.get("id")) == str(id_hint)), None)
+            if hit is not None:
+                lbl = f"{hit.get('itemName') or ''} / {hit.get('name') or ''}".strip(" /") or str(hit["id"])
+                return int(hit["id"]), lbl
+
+        item_rows = _list_rows(self.client, "wms/item/page", paged=True, name=name_hint) if name_hint else []
+        if not item_rows:
+            item_rows = _list_rows(self.client, "wms/item/page", paged=True)
+        matched_item = None
+        try:
+            matched_item = _pick_unique(item_rows, item_ref, entity="wms/item", keys=("name", "code"))
+        except BusinessToolReferenceError:
+            # Try matching SKU directly (e.g. combined "itemName / spec" or sku code/name).
+            sku_rows = _list_rows(self.client, "wms/item-sku/page", paged=True)
+            q_norm = _norm(item_ref)
+            combo_hits = [
+                r for r in sku_rows
+                if q_norm in {
+                    _norm(r.get("name")),
+                    _norm(r.get("code")),
+                    _norm(f"{r.get('itemName', '')}{r.get('name', '')}"),
+                    _norm(f"{r.get('itemName', '')}/{r.get('name', '')}"),
+                }
+            ]
+            if len(combo_hits) == 1:
+                h = combo_hits[0]
+                return int(h["id"]), f"{h.get('itemName') or ''} / {h.get('name') or ''}".strip(" /")
+            raise
+
+        item_id = int(matched_item["id"])
+        item_name = str(matched_item.get("name") or item_id)
+        item_detail = self.client.get("wms/item/get", id=item_id)
+        skus = (
+            [s for s in (item_detail.get("skus") or []) if isinstance(s, dict) and s.get("id") is not None]
+            if isinstance(item_detail, dict) else []
+        )
+        if not skus:
+            all_skus = _list_rows(self.client, "wms/item-sku/page", paged=True, itemId=item_id)
+            skus = [s for s in all_skus if isinstance(s, dict) and str(s.get("itemId")) == str(item_id)]
+        if not skus:
+            raise BusinessToolReferenceError(
+                f"WMS 货品「{item_name}」下没有可用规格 SKU", entity="wms/item-sku", choices=(),
+            )
+        if spec_clean:
+            sn = _norm(spec_clean)
+            exact = [s for s in skus if _norm(s.get("name")) == sn or _norm(s.get("code")) == sn]
+            if not exact:
+                exact = [s for s in skus if sn in _norm(s.get("name")) or _norm(s.get("name")) in sn]
+            if len(exact) == 1:
+                chosen = exact[0]
+                return int(chosen["id"]), f"{item_name}（{chosen.get('name') or chosen['id']}）"
+            choices = tuple(f"{item_name} / {s.get('name') or s.get('code') or s['id']}（ID={s['id']}）" for s in skus)[:6]
+            raise BusinessToolReferenceError(
+                f"货品「{item_name}」下按规格「{spec_clean}」找不到唯一 SKU",
+                entity="wms/item-sku", choices=choices,
+            )
+        if len(skus) == 1:
+            chosen = skus[0]
+            return int(chosen["id"]), f"{item_name}（{chosen.get('name') or chosen['id']}）"
+        choices = tuple(f"{item_name} / {s.get('name') or s.get('code') or s['id']}（ID={s['id']}）" for s in skus)[:6]
+        raise BusinessToolReferenceError(
+            f"货品「{item_name}」有多个规格 SKU，请指定 spec", entity="wms/item-sku", choices=choices,
+        )
+
+    def _prepare_wms_order(self, inputs: dict, *, is_shipment: bool):
+        entity = "wms/shipment-order" if is_shipment else "wms/receipt-order"
+        kind_label = "WMS 出库单" if is_shipment else "WMS 入库单"
+        type_map = _WMS_SHIPMENT_TYPES if is_shipment else _WMS_RECEIPT_TYPES
+        type_labels = _WMS_SHIPMENT_TYPE_LABELS if is_shipment else _WMS_RECEIPT_TYPE_LABELS
+        raw_type = str(inputs.get("type") or "").strip()
+        if raw_type not in type_map:
+            allowed = "、".join(type_labels.values())
+            raise BusinessToolRequestError(f"{kind_label}类型 type 无效（可选：{allowed}）")
+        order_type = type_map[raw_type]
+
+        wh_rows = _list_rows(self.client, "wms/warehouse/simple-list")
+        if not wh_rows:
+            wh_rows = _list_rows(self.client, "wms/warehouse/page", paged=True)
+        wh = _pick_unique(wh_rows, inputs["warehouse"], entity="wms/warehouse", keys=("name", "code"))
+        wh_id = int(wh["id"])
+        wh_name = str(wh.get("name") or wh_id)
+
+        merchant_id = None
+        merchant_name = ""
+        if inputs.get("merchant") not in (None, ""):
+            m_name_hint, _ = _parse_id_hint(inputs["merchant"])
+            m_rows = _list_rows(self.client, "wms/merchant/page", paged=True, name=m_name_hint) if m_name_hint else []
+            if not m_rows:
+                m_rows = _list_rows(self.client, "wms/merchant/page", paged=True)
+            merchant = _pick_unique(m_rows, inputs["merchant"], entity="wms/merchant", keys=("name", "code"))
+            m_type = merchant.get("type")
+            if is_shipment and m_type not in (None, 1, 3):
+                raise BusinessToolRequestError(f"往来企业「{merchant.get('name')}」不是客户类型，不能用于出库单")
+            if not is_shipment and m_type not in (None, 2, 3):
+                raise BusinessToolRequestError(f"往来企业「{merchant.get('name')}」不是供应商类型，不能用于入库单")
+            merchant_id = int(merchant["id"])
+            merchant_name = str(merchant.get("name") or merchant_id)
+
+        if inputs.get("orderTime") not in (None, ""):
+            order_ms = _to_epoch_ms(inputs["orderTime"], field_label="单据日期")
+        else:
+            now_dt = datetime.now(_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+            order_ms = int(now_dt.timestamp() * 1000)
+
+        order_no = str(inputs.get("no") or "").strip()
+        if not order_no:
+            now_dt = datetime.now(_TZ)
+            prefix = "CK" if is_shipment else "RK"
+            order_no = f"{prefix}{now_dt:%m%d}{secrets.randbelow(10000):04d}"
+
+        raw_details = inputs.get("details") or []
+        if not isinstance(raw_details, list) or not raw_details:
+            raise BusinessToolRequestError(f"{kind_label}至少需要一条明细 details")
+
+        inv_by_sku: dict[int, Decimal] | None = None
+        if is_shipment:
+            try:
+                inv_rows = _list_rows(self.client, "wms/inventory/list", warehouseId=wh_id)
+                inv_by_sku = {}
+                for r in inv_rows:
+                    if isinstance(r, dict) and r.get("skuId") is not None:
+                        sid = int(r["skuId"])
+                        inv_by_sku[sid] = inv_by_sku.get(sid, Decimal("0")) + _dec(r.get("quantity", 0), field_label="库存")
+            except _FATAL_READ_ERRORS:
+                raise
+            except Exception:
+                inv_by_sku = None
+
+        details_body: list[dict[str, Any]] = []
+        detail_previews: list[str] = []
+        for idx, it in enumerate(raw_details, 1):
+            sku_ref = it.get("sku") if it.get("sku") not in (None, "") else it.get("item")
+            if sku_ref in (None, ""):
+                raise BusinessToolRequestError(f"第{idx}行明细缺少货品 item/sku")
+            sku_id, sku_disp = self._resolve_wms_sku(sku_ref, it.get("spec"))
+            qty = _dec(it["quantity"], field_label=f"第{idx}行数量")
+            if qty <= 0:
+                raise BusinessToolRequestError(f"第{idx}行数量必须大于 0")
+            if is_shipment and inv_by_sku is not None:
+                avail = inv_by_sku.get(sku_id, Decimal("0"))
+                if avail < qty:
+                    raise BusinessMutationRefusedError(
+                        f"仓库「{wh_name}」中「{sku_disp}」当前库存为 {avail}，不足出库数量 {qty}。",
+                        reason="insufficient_inventory",
+                    )
+            row: dict[str, Any] = {"skuId": sku_id, "quantity": float(qty)}
+            if it.get("price") is not None:
+                price_dec = _dec(it["price"], field_label=f"第{idx}行单价")
+                if price_dec < 0:
+                    raise BusinessToolRequestError(f"第{idx}行单价不能为负")
+                row["price"] = float(price_dec)
+                row["totalPrice"] = float((qty * price_dec).quantize(Decimal("0.01")))
+                detail_previews.append(f"{sku_disp} × {qty} @ {price_dec}元")
+            else:
+                detail_previews.append(f"{sku_disp} × {qty}")
+            details_body.append(row)
+
+        body: dict[str, Any] = {
+            "no": order_no,
+            "type": order_type,
+            "orderTime": order_ms,
+            "warehouseId": wh_id,
+            "details": details_body,
+        }
+        if merchant_id is not None:
+            body["merchantId"] = merchant_id
+        if inputs.get("bizOrderNo") not in (None, ""):
+            body["bizOrderNo"] = str(inputs["bizOrderNo"]).strip()
+        if inputs.get("remark") not in (None, ""):
+            body["remark"] = str(inputs["remark"])
+
+        diff_details = [
+            create_detail("单号", order_no),
+            create_detail("单据类型", type_labels[order_type]),
+            create_detail("仓库", wh_name),
+            create_detail("单据日期", _format_epoch_ms(order_ms)),
+        ]
+        if merchant_name:
+            diff_details.append(create_detail("往来企业", merchant_name))
+        if body.get("remark"):
+            diff_details.append(create_detail("备注", str(body["remark"])))
+        diff_details.append(create_detail("明细", "；".join(detail_previews)))
+
+        expected: dict[str, Any] = {
+            "no": order_no,
+            "type": order_type,
+            "warehouseId": wh_id,
+            "_details_expected": [{"skuId": r["skuId"], "quantity": r["quantity"]} for r in details_body],
+        }
+        if merchant_id is not None:
+            expected["merchantId"] = merchant_id
+        return {
+            "entity": entity,
+            "method": "POST",
+            "path": f"{entity}/create",
+            "readback": "get",
+            "record_id": None,
+            "body": body,
+            "expected": expected,
+            "preserved": {},
+            "preserved_keys": [],
+        }, diff_details, [f"{type_labels[order_type]}({order_no})"], inputs
+
+    def _prepare_mes_work_order(self, inputs: dict):
+        name = str(inputs.get("name") or "").strip()
+        if not name:
+            raise BusinessToolRequestError("工单名称 name 不能为空")
+        raw_type = str(inputs.get("type") or "").strip()
+        if raw_type not in _MES_WORK_ORDER_TYPES:
+            raise BusinessToolRequestError("工单类型 type 无效（可选：自行生产、代工、采购）")
+        wo_type = _MES_WORK_ORDER_TYPES[raw_type]
+        raw_src = str(inputs.get("orderSourceType") or "").strip()
+        if raw_src not in _MES_WORK_ORDER_SOURCE_TYPES:
+            raise BusinessToolRequestError("来源类型 orderSourceType 无效（可选：客户订单、库存备货）")
+        src_type = _MES_WORK_ORDER_SOURCE_TYPES[raw_src]
+
+        prod_hint, _ = _parse_id_hint(inputs["product"])
+        prod_rows = _list_rows(self.client, "mes/md/item/page", paged=True, name=prod_hint) if prod_hint else []
+        if not prod_rows:
+            prod_rows = _list_rows(self.client, "mes/md/item/page", paged=True)
+        product = _pick_unique(prod_rows, inputs["product"], entity="mes/md/item", keys=("name", "code"))
+        product_id = int(product["id"])
+        product_name = str(product.get("name") or product_id)
+
+        qty = _dec(inputs["quantity"], field_label="生产数量")
+        if qty <= 0:
+            raise BusinessToolRequestError("生产数量 quantity 必须大于 0")
+        req_ms = _to_epoch_ms(inputs["requestDate"], field_label="需求日期")
+
+        explicit_code = str(inputs.get("code") or "").strip()
+        auto_code_rule = "" if explicit_code else "PRO_WORK_ORDER_CODE"
+
+        body: dict[str, Any] = {
+            "name": name,
+            "type": wo_type,
+            "orderSourceType": src_type,
+            "productId": product_id,
+            "quantity": float(qty),
+            "requestDate": req_ms,
+        }
+        if explicit_code:
+            body["code"] = explicit_code
+        if inputs.get("orderSourceCode") not in (None, ""):
+            body["orderSourceCode"] = str(inputs["orderSourceCode"]).strip()
+        if inputs.get("client") not in (None, ""):
+            c_hint, _ = _parse_id_hint(inputs["client"])
+            c_rows = _list_rows(self.client, "mes/md/client/page", paged=True, name=c_hint) if c_hint else []
+            if not c_rows:
+                c_rows = _list_rows(self.client, "mes/md/client/page", paged=True)
+            client_rec = _pick_unique(c_rows, inputs["client"], entity="mes/md/client", keys=("name", "code"))
+            body["clientId"] = int(client_rec["id"])
+        if inputs.get("vendor") not in (None, ""):
+            v_hint, _ = _parse_id_hint(inputs["vendor"])
+            v_rows = _list_rows(self.client, "mes/md/vendor/page", paged=True, name=v_hint) if v_hint else []
+            if not v_rows:
+                v_rows = _list_rows(self.client, "mes/md/vendor/page", paged=True)
+            vendor_rec = _pick_unique(v_rows, inputs["vendor"], entity="mes/md/vendor", keys=("name", "code"))
+            body["vendorId"] = int(vendor_rec["id"])
+        if inputs.get("batchCode") not in (None, ""):
+            body["batchCode"] = str(inputs["batchCode"]).strip()
+        if inputs.get("remark") not in (None, ""):
+            body["remark"] = str(inputs["remark"])
+
+        diff_details = [
+            create_detail("工单编码", explicit_code or "自动生成（编码规则 PRO_WORK_ORDER_CODE）"),
+            create_detail("工单名称", name),
+            create_detail("工单类型", _MES_WORK_ORDER_TYPE_LABELS[wo_type]),
+            create_detail("来源类型", _MES_WORK_ORDER_SOURCE_LABELS[src_type]),
+            create_detail("产品", product_name),
+            create_detail("生产数量", str(qty)),
+            create_detail("需求日期", _format_epoch_ms(req_ms)),
+        ]
+        if body.get("remark"):
+            diff_details.append(create_detail("备注", str(body["remark"])))
+
+        expected: dict[str, Any] = {
+            "name": name,
+            "type": wo_type,
+            "orderSourceType": src_type,
+            "productId": product_id,
+            "quantity": float(qty),
+        }
+        if explicit_code:
+            expected["code"] = explicit_code
+        else:
+            expected["_auto_code"] = True
+        return {
+            "entity": "mes/pro/work-order",
+            "method": "POST",
+            "path": "mes/pro/work-order/create",
+            "readback": "get",
+            "record_id": None,
+            "auto_code_rule": auto_code_rule,
+            "body": body,
+            "expected": expected,
+            "preserved": {},
+            "preserved_keys": [],
+        }, diff_details, [name], inputs
+
     def prepare(self, inputs, *, context=None) -> BusinessMutationSpec:
         actor = self.base._actor(context)
         builders = {
@@ -1477,6 +1810,9 @@ class _DomainOpsHandler:
             "erp_purchase_order_create": lambda: self._prepare_erp_order(inputs, is_sale=False),
             "erp_sale_order_create": lambda: self._prepare_erp_order(inputs, is_sale=True),
             "erp_purchase_in_create": lambda: self._prepare_erp_purchase_in(inputs),
+            "wms_receipt_order_create": lambda: self._prepare_wms_order(inputs, is_shipment=False),
+            "wms_shipment_order_create": lambda: self._prepare_wms_order(inputs, is_shipment=True),
+            "mes_work_order_create": lambda: self._prepare_mes_work_order(inputs),
         }
         private, details, targets, vals = builders[self.operation]()
         private["actor"] = str(actor["id"])
@@ -1563,9 +1899,29 @@ class _DomainOpsHandler:
                         raise BusinessMutationRefusedError(f"target field {k} changed after approval", reason="precondition_changed")
             return {"record_id": args.get("record_id"), "preserved": args.get("preserved") or {}}
 
-        def dispatch_once(_actor, _reread_state):
+        def dispatch_once(_actor, reread_state):
+            body = dict(args["body"]) if isinstance(args.get("body"), dict) else args.get("body")
+            rule_code = str(args.get("auto_code_rule") or "").strip()
+            if rule_code and isinstance(body, dict) and not body.get("code"):
+                gen = self.client.write_once(
+                    "POST",
+                    "mes/md/auto-code-record/generate",
+                    body={"ruleCode": rule_code},
+                    params={},
+                    operation=self.operation,
+                )
+                code_val = str(gen.get("data") if isinstance(gen, dict) else (gen or "")).strip()
+                if not code_val:
+                    raise BusinessMutationIndeterminate(
+                        f"auto-code generation for rule {rule_code} returned empty code",
+                        phase="dispatch",
+                        reconciliation={"entity": args["entity"], "ruleCode": rule_code},
+                    )
+                body["code"] = code_val
+                if isinstance(reread_state, dict):
+                    reread_state["generated_code"] = code_val
             return self.client.write_once(
-                args["method"], args["path"], body=args["body"], params={}, operation=self.operation,
+                args["method"], args["path"], body=body, params={}, operation=self.operation,
             )
 
         def verify_readback(_actor, reread_state, dispatch_result, _uncertain):
@@ -1647,6 +2003,21 @@ class _DomainOpsHandler:
                         act_p = [p["userId"] for p in actual["participants"] if isinstance(p, dict) and p.get("userId") is not None]
                     if sorted(v) != sorted(act_p or []):
                         raise BusinessMutationIndeterminate("participants mismatch", phase="postcondition", reconciliation={"id": record_id})
+                elif k == "_details_expected":
+                    act_details = actual.get("details")
+                    if not isinstance(act_details, list) or len(act_details) != len(v):
+                        raise BusinessMutationIndeterminate("details count mismatch", phase="postcondition", reconciliation={"id": record_id})
+                    for exp_d, act_d in zip(v, act_details):
+                        if not isinstance(act_d, dict):
+                            raise BusinessMutationIndeterminate("invalid readback detail", phase="postcondition", reconciliation={"id": record_id})
+                        for dk, dv in exp_d.items():
+                            ok = _dec_matches(dv, act_d.get(dk)) if dk in ("quantity", "price", "totalPrice") else (act_d.get(dk) == dv)
+                            if not ok:
+                                raise BusinessMutationIndeterminate(f"readback detail mismatch on {dk}", phase="postcondition", reconciliation={"id": record_id})
+                elif k == "_auto_code":
+                    gen_code = reread_state.get("generated_code") if isinstance(reread_state, dict) else None
+                    if not gen_code or str(actual.get("code") or "").strip() != str(gen_code).strip():
+                        raise BusinessMutationIndeterminate("readback auto-generated code mismatch", phase="postcondition", reconciliation={"id": record_id})
                 elif k == "_total":
                     if not _dec_matches(v, actual.get("total")) and not _dec_matches(v, actual.get("debitAmount")):
                         raise BusinessMutationIndeterminate("voucher total mismatch", phase="postcondition", reconciliation={"id": record_id})
@@ -1702,6 +2073,9 @@ _OP_ENTITIES = {
     "erp_purchase_order_create": "erp/purchase-order",
     "erp_sale_order_create": "erp/sale-order",
     "erp_purchase_in_create": "erp/purchase-in",
+    "wms_receipt_order_create": "wms/receipt-order",
+    "wms_shipment_order_create": "wms/shipment-order",
+    "mes_work_order_create": "mes/pro/work-order",
 }
 DOMAIN_OP_NAMES = tuple(_OP_ENTITIES)
 _OP_DESCRIPTIONS = {
@@ -1721,6 +2095,9 @@ _OP_DESCRIPTIONS = {
     "erp_purchase_order_create": "新建 ERP 采购订单（含多行产品明细）",
     "erp_sale_order_create": "新建 ERP 销售订单（含多行产品明细）",
     "erp_purchase_in_create": "按采购订单新建 ERP 采购入库单（绑定订单行与仓库）",
+    "wms_receipt_order_create": "新建 WMS 入库单（支持采购入库/生产入库/退货入库/归还入库，绑定 WMS 仓库、往来企业与货品规格 SKU 明细）",
+    "wms_shipment_order_create": "新建 WMS 出库单（支持销售出库/退货出库/生产出库，校验仓库库存并绑定往来企业与货品规格 SKU 明细）",
+    "mes_work_order_create": "新建 MES 生产工单（工单编码 code 省略时按编码规则自动生成，并由后端自动生成工单 BOM 与条码）",
 }
 
 
@@ -1880,6 +2257,58 @@ def domain_op_tools(client, goal_data, handler_factory, *, dictionary_rows=None)
             "discountPercent": num, "otherPrice": num, "remark": text(500),
             "items": {"type": "array", "minItems": 1, "items": in_item},
         }, ("order", "inTime", "items")), ("order", "warehouse", "account"), ("remark",), ("erp/purchase-in", "erp/purchase-order", "erp/warehouse", "erp/account")),
+        ("wms_receipt_order_create", object_schema({
+            "type": str_or_int,
+            "warehouse": text(200, description="WMS 仓库确切名称或编码。"),
+            "merchant": text(300, description="WMS 往来企业（供应商）确切名称或编码，选填。"),
+            "orderTime": text(30, description="单据日期 YYYY-MM-DD（省略时默认当天）。"),
+            "no": text(64, description="入库单号（省略时自动生成 RK 单号）。"),
+            "bizOrderNo": text(64),
+            "remark": text(500),
+            "details": {
+                "type": "array", "minItems": 1,
+                "items": object_schema({
+                    "item": text(300, description="WMS 货品名称、编码或 SKU ID 引用。"),
+                    "sku": text(300, description="SKU 名称/ID 引用（可替代 item）。"),
+                    "spec": text(200, description="货品规格名称，如“标准版 / 10 型”；货品多规格时必填。"),
+                    "quantity": {"type": "number", "minimum": 0, "description": "入库数量，须大于 0。"},
+                    "price": {"type": "number", "minimum": 0, "description": "单价（元），选填。"},
+                }, ("quantity",)),
+            },
+        }, ("type", "warehouse", "details")), ("warehouse", "merchant"), ("remark", "bizOrderNo"), ("wms/receipt-order", "wms/warehouse", "wms/merchant", "wms/item", "wms/item-sku")),
+        ("wms_shipment_order_create", object_schema({
+            "type": str_or_int,
+            "warehouse": text(200, description="WMS 仓库确切名称或编码。"),
+            "merchant": text(300, description="WMS 往来企业（客户）确切名称或编码，选填。"),
+            "orderTime": text(30, description="单据日期 YYYY-MM-DD（省略时默认当天）。"),
+            "no": text(64, description="出库单号（省略时自动生成 CK 单号）。"),
+            "bizOrderNo": text(64),
+            "remark": text(500),
+            "details": {
+                "type": "array", "minItems": 1,
+                "items": object_schema({
+                    "item": text(300, description="WMS 货品名称、编码或 SKU ID 引用。"),
+                    "sku": text(300, description="SKU 名称/ID 引用（可替代 item）。"),
+                    "spec": text(200, description="货品规格名称；货品多规格时必填。"),
+                    "quantity": {"type": "number", "minimum": 0, "description": "出库数量，须大于 0。"},
+                    "price": {"type": "number", "minimum": 0, "description": "单价（元），选填。"},
+                }, ("quantity",)),
+            },
+        }, ("type", "warehouse", "details")), ("warehouse", "merchant"), ("remark", "bizOrderNo"), ("wms/shipment-order", "wms/warehouse", "wms/merchant", "wms/item", "wms/item-sku", "wms/inventory")),
+        ("mes_work_order_create", object_schema({
+            "name": text(200, description="生产工单名称。"),
+            "type": str_or_int,
+            "orderSourceType": str_or_int,
+            "product": text(300, description="MES 产品/物料确切名称、编码或 ID 引用。"),
+            "quantity": {"type": "number", "minimum": 0, "description": "生产数量，须大于 0。"},
+            "requestDate": text(30, description="需求日期 YYYY-MM-DD。"),
+            "code": text(64, description="工单编码（省略时提交后按编码规则 PRO_WORK_ORDER_CODE 自动生成）。"),
+            "orderSourceCode": text(64),
+            "client": text(300),
+            "vendor": text(300),
+            "batchCode": text(64),
+            "remark": text(500),
+        }, ("name", "type", "orderSourceType", "product", "quantity", "requestDate")), ("product", "client", "vendor"), ("name", "remark", "code", "orderSourceCode", "batchCode"), ("mes/pro/work-order", "mes/md/item", "mes/md/client", "mes/md/vendor")),
     ]
     out: list[ToolDefinition] = []
     for op, schema_dict, ref_in, lit_in, scopes in specs:

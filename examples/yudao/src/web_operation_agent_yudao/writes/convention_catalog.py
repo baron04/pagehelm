@@ -116,6 +116,9 @@ _YUDAO_VALUE_HINTS: dict[str, tuple[str, ...]] = {
     "erp_purchase_order_create": ("单价与金额按元填写，税率填百分数",),
     "erp_sale_order_create": ("单价与金额按元填写，税率填百分数",),
     "erp_purchase_in_create": ("单价与金额按元填写，税率填百分数",),
+    "wms_receipt_order_create": ("货品多规格时 spec 填确切规格名称，单价按元填写，单号/单据日期省略时自动生成",),
+    "wms_shipment_order_create": ("货品多规格时 spec 填确切规格名称，单价按元填写，单号/单据日期省略时自动生成",),
+    "mes_work_order_create": ("工单编码 code 省略时按规则自动生成，type 支持自行生产/代工/采购，orderSourceType 支持客户订单/库存备货",),
     "product_brand_create": ("品牌图片仅填用户提供的既有地址",),
     "product_brand_update": ("品牌图片仅填用户提供的既有地址",),
 }
@@ -139,7 +142,23 @@ _YUDAO_SELECTION_NOTES: dict[str, tuple[str, str]] = {
     ),
     "erp_document_status": (
         "对 ERP 采购/销售/出入库/收付款单据执行审批或反审批",
-        "不用于新建或修改单据明细",
+        "不用于新建或修改单据明细，也不用于 WMS 出入库单完成",
+    ),
+    "wms_order_complete": (
+        "对 WMS 待执行的入库单或出库单执行完成入库/完成出库（同步更新 WMS 库存）",
+        "不用于 ERP 单据审批/反审批或新建单据",
+    ),
+    "wms_receipt_order_create": (
+        "新建 WMS 采购入库单/生产入库单/退货入库单/归还入库单（含往来企业与货品规格 SKU 明细，不依赖 ERP 采购订单）",
+        "需要绑定已有 ERP 采购订单时请改用 erp_purchase_in_create",
+    ),
+    "wms_shipment_order_create": (
+        "新建 WMS 销售出库单/退货出库单/生产出库单（校验 WMS 仓库库存，含往来企业与货品规格 SKU 明细）",
+        "需要按 ERP 销售订单发货时请查 ERP 销售模块",
+    ),
+    "mes_work_order_create": (
+        "新建 MES 生产工单（省略 code 时提交后按规则自动生成，后端自动生成工单 BOM 与条码）",
+        "不用于修改已有工单或新建设备维修单",
     ),
 }
 
@@ -161,6 +180,9 @@ _DEDICATED_CREATES.update({
     "erp/purchase-order": "erp_purchase_order_create",
     "erp/sale-order": "erp_sale_order_create",
     "erp/purchase-in": "erp_purchase_in_create",
+    "wms/receipt-order": "wms_receipt_order_create",
+    "wms/shipment-order": "wms_shipment_order_create",
+    "mes/pro/work-order": "mes_work_order_create",
 })
 _DEDICATED_UPDATES = {
     contract.entity: f"{contract.prefix}_update"
@@ -184,6 +206,8 @@ _SAFE_BOUND_ID_ARRAY_ENTITIES = frozenset({"system/user", "system/dept", "hrm/em
 _DEDICATED_STATUSES = {
     "promotion/coupon-template": "promotion_coupon_template_status",
     "promotion/seckill-activity": "promotion_seckill_activity_close",
+    "wms/receipt-order": "wms_order_complete",
+    "wms/shipment-order": "wms_order_complete",
     **{
         ent: "erp_document_status"
         for ent in (
@@ -784,6 +808,9 @@ def build_yudao_operation_specs(
         ("erp_purchase_order_create", "erp/purchase-order", "ERP 采购订单新建", ("supplier", "orderTime", "items")),
         ("erp_sale_order_create", "erp/sale-order", "ERP 销售订单新建", ("customer", "orderTime", "items")),
         ("erp_purchase_in_create", "erp/purchase-in", "ERP 采购入库单新建", ("order", "inTime", "items")),
+        ("wms_receipt_order_create", "wms/receipt-order", "WMS 入库单新建（采购入库单/生产入库单/退货入库单）", ("type", "warehouse", "details")),
+        ("wms_shipment_order_create", "wms/shipment-order", "WMS 出库单新建（销售出库单/退货出库单/生产出库单）", ("type", "warehouse", "details")),
+        ("mes_work_order_create", "mes/pro/work-order", "MES 生产工单新建（自动生成工单编码）", ("name", "type", "orderSourceType", "product", "quantity", "requestDate")),
     )
     for tname, entity, label, req in special_specs:
         use_when, not_for = _YUDAO_SELECTION_NOTES.get(tname, ("", ""))
@@ -815,6 +842,20 @@ def build_yudao_operation_specs(
         not_for=erp_not_for,
         dangerous_when=_YUDAO_DANGEROUS_PREDICATES.get("erp_document_status"),
         atomicity=BACKEND_WRITE_ATOMICITY.get("erp_document_status"),
+    ))
+    wms_use_when, wms_not_for = _YUDAO_SELECTION_NOTES.get("wms_order_complete", ("", ""))
+    specs.append(OperationSpec(
+        name="wms_order_complete",
+        entity="wms/order-complete",
+        entities=("wms/receipt-order", "wms/shipment-order"),
+        label="WMS 出入库单完成（完成入库、完成出库、入库单、出库单、采购入库单、销售出库单）",
+        kind="dedicated_status",
+        mode="propose_operation",
+        domain_id="erp_wms",
+        required=("document_type", "no"),
+        use_when=wms_use_when,
+        not_for=wms_not_for,
+        atomicity=BACKEND_WRITE_ATOMICITY.get("wms_order_complete"),
     ))
 
     cat = get_yudao_write_catalog(docs=docs, source=source, ui=ui)

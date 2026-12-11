@@ -73,12 +73,16 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="ERP 进销存与 WMS 仓储",
         aliases=(
             "erp_wms", "erp", "wms", "erp-trade-stock", "erp-wms",
-            "采购", "销售", "库存", "仓库", "入库", "出库", "调拨", "盘点", "盘点单", "库存盘点", "库存盘点单",
-            "计量单位", "单位", "供应商", "结算账户", "货位", "库位", "货架", "拣货", "波次",
+            "采购", "销售", "库存", "库存台账", "仓库", "入库", "出库", "入库管理", "出库管理", "待出库", "待入库",
+            "调拨", "盘点", "盘点单", "库存盘点", "库存盘点单",
+            "计量单位", "单位", "供应商", "往来企业", "货品", "结算账户", "货位", "库位", "货架", "拣货", "波次",
         ),
         route_prefixes=("/erp", "/wms"),
-        write_contract_text="ERP 单据审批/反审批与采购/销售/采购入库新建优先用专用 propose_operation（erp_document_status / erp_purchase_order_create / erp_sale_order_create / erp_purchase_in_create）；计量单位与主数据按契约工具办理。",
-        read_contract_text="/erp/{product(含standard/unitName),warehouse(同名取defaultStatus=true默认仓并注非默认),account,supplier,customer(往来同名双查supplier+customer),stock*,{purchase,sale,finance}-*}/{page,get},stock-record/page(createTime异于inTime/outTime),*-statistics/*。/wms/{inventory/{page(必type),list(必warehouseId)},{receipt,shipment,movement,check}-order/{page,get}}。10/20,0/4/5。",
+        write_contract_text=(
+            "先区分 WMS 仓储与 ERP 进销存：含“往来企业/货品/SKU/出库管理/入库管理/待出库/完成出库/库存台账”或未指定前置采购/销售订单号直接建出入库单时，先查 /wms/{warehouse,merchant,item,item-sku,inventory,receipt-order,shipment-order}，并用 propose_operation 的 wms_receipt_order_create（WMS 入库单）/ wms_shipment_order_create（WMS 出库单）/ wms_order_complete（完成入库/完成出库）；"
+            "含“采购订单/销售订单/供应商/结算账户”或审批 ERP 单据时用 erp_document_status / erp_purchase_order_create / erp_sale_order_create / erp_purchase_in_create；计量单位与主数据按契约工具办理。"
+        ),
+        read_contract_text="/erp/{product(含standard/unitName),warehouse(defaultStatus=true默认仓),account,supplier,customer(往来双查),stock*,{purchase,sale,finance}-*}/{page,get},stock-record/page(createTime异于in/outTime),*-statistics/*。/wms/{warehouse,merchant,item,item-sku,inventory/{page(必type),list(必warehouseId)},{receipt,shipment,movement,check}-order}/{page,get}。10/20,0/4/5。",
         default_priority=2,
     ),
     DomainToolpack(
@@ -135,7 +139,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="MES 生产制造与 IoT 物联",
         aliases=("mes_iot", "mes", "iot", "制造", "生产工单", "工单", "质检", "点检", "检验", "工艺路线", "报工", "物料", "车间", "排产", "物联", "物联网", "物联设备"),
         route_prefixes=("/mes", "/iot"),
-        write_contract_text="扁平主数据与草稿/待检计划按实体契约用 create_record/update_record；复杂多行工单草稿走页面表单预填。",
+        write_contract_text="MES 生产工单新建优先用 propose_operation(mes_work_order_create，工单编码 code 省略时自动按规则生成)；扁平主数据与维修/点检/检验工单按实体契约用 create_record/update_record（带自动编码规则的实体省略 code 时提交后自动生成）；多行复杂草稿走页面表单预填。",
         read_contract_text="IoT未入pom缺api-docs；/iot/device/page筛status返state(0未激活/1在线/2离线)，detail有tab=model|subDevice|log；property/get-latest与message/page|pair-page必传deviceId，history-list加identifier，updateTime为ms；thing-model/get-tsl必传productId。MES:material-stock有virtualFilter(exclude|only)；cal/calendar/list必传startDay+endDay+queryType(TYPE|TEAM|USER)；工单完成=2而任务=4。",
         default_priority=0,
     ),
@@ -233,6 +237,8 @@ def search_write_directory(
 ) -> list[dict]:
     """Rank programmatic write directory entries by subject keyword, write intent, and page module."""
     subject_tokens, intent = _terms_from_query(query)
+    if not intent and prompt:
+        _, intent = _terms_from_query(prompt)
     if not subject_tokens and not intent:
         return []
     directory = build_yudao_write_directory(docs=docs, source=source, ui=ui)
@@ -298,11 +304,11 @@ def search_write_directory(
         if score <= 0.0:
             continue
         kind = str(entry.get("kind") or "")
-        if intent == "create" and "create" in kind:
+        if intent == "create" and ("create" in kind or tool.endswith("_create")):
             score += 4.0
-        elif intent == "update" and "update" in kind:
+        elif intent == "update" and ("update" in kind or tool.endswith("_update")):
             score += 4.0
-        elif intent == "status" and "status" in kind:
+        elif intent == "status" and ("status" in kind or tool.endswith(("_status", "_complete", "_close"))):
             score += 4.0
         elif intent == "relation" and "relation" in kind:
             score += 4.0
