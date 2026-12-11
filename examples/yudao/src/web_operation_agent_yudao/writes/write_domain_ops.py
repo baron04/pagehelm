@@ -1609,23 +1609,8 @@ class _DomainOpsHandler:
         if not isinstance(raw_details, list) or not raw_details:
             raise BusinessToolRequestError(f"{kind_label}至少需要一条明细 details")
 
-        inv_by_sku: dict[int, Decimal] | None = None
-        if is_shipment:
-            try:
-                inv_rows = _list_rows(self.client, "wms/inventory/list", warehouseId=wh_id)
-                inv_by_sku = {}
-                for r in inv_rows:
-                    if isinstance(r, dict) and r.get("skuId") is not None:
-                        sid = int(r["skuId"])
-                        inv_by_sku[sid] = inv_by_sku.get(sid, Decimal("0")) + _dec(r.get("quantity", 0), field_label="库存")
-            except _FATAL_READ_ERRORS:
-                raise
-            except Exception:
-                inv_by_sku = None
-
         details_body: list[dict[str, Any]] = []
         detail_previews: list[str] = []
-        qty_by_sku: dict[int, tuple[Decimal, str]] = {}
         for idx, it in enumerate(raw_details, 1):
             sku_ref = it.get("sku") if it.get("sku") not in (None, "") else it.get("item")
             if sku_ref in (None, ""):
@@ -1634,8 +1619,6 @@ class _DomainOpsHandler:
             qty = _dec(it["quantity"], field_label=f"第{idx}行数量")
             if qty <= 0:
                 raise BusinessToolRequestError(f"第{idx}行数量必须大于 0")
-            prev_qty, _prev_disp = qty_by_sku.get(sku_id, (Decimal("0"), sku_disp))
-            qty_by_sku[sku_id] = (prev_qty + qty, sku_disp)
             row: dict[str, Any] = {"skuId": sku_id, "quantity": float(qty)}
             if it.get("price") is not None:
                 price_dec = _dec(it["price"], field_label=f"第{idx}行单价")
@@ -1647,14 +1630,6 @@ class _DomainOpsHandler:
             else:
                 detail_previews.append(f"{sku_disp} × {qty}")
             details_body.append(row)
-        if is_shipment and inv_by_sku is not None:
-            for sku_id, (total_qty, sku_disp) in qty_by_sku.items():
-                avail = inv_by_sku.get(sku_id, Decimal("0"))
-                if avail < total_qty:
-                    raise BusinessMutationRefusedError(
-                        f"仓库「{wh_name}」中「{sku_disp}」当前库存为 {avail}，不足累计出库数量 {total_qty}。",
-                        reason="insufficient_inventory",
-                    )
 
         body: dict[str, Any] = {
             "no": order_no,
@@ -2093,7 +2068,7 @@ _OP_DESCRIPTIONS = {
     "erp_sale_order_create": "新建 ERP 销售订单（含多行产品明细）",
     "erp_purchase_in_create": "按采购订单新建 ERP 采购入库单（绑定订单行与仓库）",
     "wms_receipt_order_create": "新建 WMS 入库单（支持采购入库/生产入库/退货入库/归还入库；warehouse/merchant 往来企业/item 直接传名称由 prepare 自动解析，含货品规格 SKU 明细）",
-    "wms_shipment_order_create": "新建 WMS 出库单（支持销售出库/退货出库/生产出库；warehouse/merchant 往来企业(客户)/item 直接传名称由 prepare 自动解析，含库存预检与货品规格 SKU 明细）",
+    "wms_shipment_order_create": "新建 WMS 出库单（支持销售出库/退货出库/生产出库；warehouse/merchant 往来企业(客户)/item 直接传名称由 prepare 自动解析，含货品规格 SKU 明细；新建为待出库草稿，完成出库时才校验并扣减库存）",
     "mes_work_order_create": "新建 MES 生产工单（省略 code 时由助手生成唯一编码，未使用系统编码规则；后端自动生成工单 BOM 与条码）",
 }
 

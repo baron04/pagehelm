@@ -1451,6 +1451,20 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                     f"「{label}」属于受限控件（{restricted_kind}），不能由助手自动填入，请留给用户手动输入。",
                     kind="page", state="refused", error_code="invalid_target",
                 )
+            if element.attrs.get("page_control") == "query" and not scope.startswith("dialog"):
+                has_dialog_form, dialog_labels = self._visible_dialog_form_controls(s.obs)
+                if has_dialog_form:
+                    avail_hint = (
+                        f"当前弹窗内可用字段：{'、'.join(dialog_labels[:12])}。"
+                        if dialog_labels
+                        else ""
+                    )
+                    return LoopToolResult(
+                        f"未操作「{label}」：该控件位于弹窗背后的列表查询栏（page_control=query），"
+                        f"不能穿透已打开的弹窗直接填写背景查询条件。{avail_hint}"
+                        "请改用弹窗内对应字段，或先关闭弹窗再筛选列表。",
+                        kind="page", state="refused", error_code="occluded_query_control",
+                    )
             if (isinstance(intent, WriteIntent) and intent.mode == "draft"
                     and _business_scope(scope)
                     and element.attrs.get("page_control") != "query"):
@@ -1674,6 +1688,27 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             return LoopToolResult(f"{label}：已改为{'每页 ' + number + ' 条' if control == 'page_size' else '第 ' + number + ' 页'}（列表读回：第 {read.get('page')} 页，每页 {read.get('page_size')} 条，共 {read.get('total')} 条）", kind="page", state="completed", completion_command=completion)
         return LoopToolResult(f"{label}：已操作，但列表读回的不是 {number}（{got if got is not None else '没有读回'}），看下面的页面再决定", kind="page", state="unverified")
 
+    @staticmethod
+    def _visible_dialog_form_controls(obs, shown_refs: set[str] | None = None) -> tuple[bool, list[str]]:
+        if shown_refs is None:
+            vis_lines, _ = _page_lines(obs)
+            shown_refs = {m.group(2) for line in vis_lines if (m := _DEPTH.match(line))}
+        dialog_controls = [
+            e for e in obs.elements
+            if (not shown_refs or e.ref[1:] in shown_refs)
+            and str(e.attrs.get("form_scope") or "").startswith("dialog")
+            and e.attrs.get("page_control") != "query"
+            and e.role not in {"button", "link"}
+        ]
+        if not dialog_controls:
+            return False, []
+        available = list(dict.fromkeys(
+            str(e.attrs.get("field_label") or e.attrs.get("title") or "").rstrip(":：").strip()
+            for e in dialog_controls
+            if str(e.attrs.get("field_label") or e.attrs.get("title") or "").strip()
+        ))
+        return True, available
+
     def _fill_fields(self, s, fields, then_click: str, turn: dict, *, then_highlight="", add_lines=None,
                      query_only=False, locate=None, choose=None) -> LoopToolResult:
         """Fill or choose several named fields one after another, each found afresh."""
@@ -1817,21 +1852,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 for e in found_els
             ):
                 return False, []
-            dialog_controls = [
-                e for e in s.obs.elements
-                if e.ref[1:] in shown_refs
-                and str(e.attrs.get("form_scope") or "").startswith("dialog")
-                and e.attrs.get("page_control") != "query"
-                and e.role not in {"button", "link"}
-            ]
-            if not dialog_controls:
-                return False, []
-            available = list(dict.fromkeys(
-                str(e.attrs.get("field_label") or e.attrs.get("title") or "").rstrip(":：").strip()
-                for e in dialog_controls
-                if str(e.attrs.get("field_label") or e.attrs.get("title") or "").strip()
-            ))
-            return True, available
+            return self._visible_dialog_form_controls(s.obs, shown_refs)
 
         if (
             form_batch

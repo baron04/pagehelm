@@ -23,11 +23,15 @@ def product_price_readback(context, before, expected, data):
         if (key in wanted or key not in old or not row
                 or field_value(old[key]) == field_value(element)):
             continue
-        product_key = (*key[:5], f"明细第{row[1]}行·产品名称")
-        # Role differs between the combobox and numeric price.
-        product_key = (*product_key[:2], "combobox", *product_key[3:])
-        if product_key in wanted:
-            changes.append((element, wanted[product_key]))
+        # Match the same row's product combobox in the same form instance regardless of
+        # its ElFormItem prop/field_label (e.g. `0.productId` vs `0.productPrice`).
+        product_title = f"明细第{row[1]}行·产品名称"
+        product_matches = [
+            val for wkey, val in wanted.items()
+            if wkey[:2] == key[:2] and wkey[2] == "combobox" and wkey[5] == product_title
+        ]
+        if len(product_matches) == 1:
+            changes.append((element, product_matches[0]))
     if not changes:
         return expected
     bound = BoundDataReads(data, context.operation, context.page.checkpoint)

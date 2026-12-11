@@ -242,34 +242,11 @@ class WmsAndMesWriteTests(unittest.TestCase):
             })
         self.assertTrue(any("标准版 / 10 型" in c for c in ctx.exception.choices))
 
-    def test_wms_shipment_order_create_checks_inventory_and_completes(self):
+    def test_wms_shipment_order_create_allows_low_or_zero_stock_draft(self):
         client = _FakeWmsMesClient()
         handler = self._domain_handler(client, "wms_shipment_order_create")
-        # skuId 202 has inventory=2 -> requesting 5 must refuse pre-approval.
-        with self.assertRaises(BusinessMutationRefusedError) as ctx:
-            handler.prepare({
-                "type": "销售出库",
-                "warehouse": "华东周转仓",
-                "merchant": "北辰益诚电力技术有限责任公司",
-                "details": [{"item": "澜庭直线导轨 HG10-25", "quantity": 5, "price": 120}],
-            })
-        self.assertEqual(ctx.exception.reason, "insufficient_inventory")
-
-        # Split-line cumulative quantity exceeding available inventory must refuse pre-approval (6 + 6 > 10).
-        with self.assertRaises(BusinessMutationRefusedError) as split_ctx:
-            handler.prepare({
-                "type": "销售出库",
-                "warehouse": "华东周转仓",
-                "merchant": "北辰益诚电力技术有限责任公司",
-                "details": [
-                    {"item": "清越轴流散热风扇 16×30 mm / 24V", "spec": "标准版 / 10 型", "quantity": 6},
-                    {"item": "清越轴流散热风扇 16×30 mm / 24V", "spec": "标准版 / 10 型", "quantity": 6},
-                ],
-            })
-        self.assertEqual(split_ctx.exception.reason, "insufficient_inventory")
-
-        # Increase inventory to 20 -> succeeds cleanly.
-        client.inventory[1]["quantity"] = 20
+        # Creating a PREPARE draft does NOT deduct stock on the backend (WmsShipmentOrderServiceImpl#createShipmentOrder),
+        # so low-stock (inventory=2 < 5) and zero-stock (skuId 203 not in inventory) drafts must succeed cleanly.
         spec = handler.prepare({
             "type": "销售出库",
             "warehouse": "华东周转仓",
@@ -277,10 +254,24 @@ class WmsAndMesWriteTests(unittest.TestCase):
             "remark": "华东客户调拨发货",
             "details": [{"item": "澜庭直线导轨 HG10-25", "quantity": 5, "price": 120}],
         })
+        self.assertEqual(client.writes, [])
         self.assertEqual(spec.args["body"]["type"], 201)
         self.assertEqual(spec.args["body"]["merchantId"], 32)
         res = handler.dispatch(spec.args)
         self.assertTrue(res.content["verified"])
+
+        # Zero-stock SKU draft also succeeds at prepare + dispatch (stock check happens at wms_order_complete).
+        spec_zero = handler.prepare({
+            "type": "销售出库",
+            "warehouse": "华东周转仓",
+            "merchant": "北辰益诚电力技术有限责任公司",
+            "details": [
+                {"item": "清越轴流散热风扇 16×30 mm / 24V", "spec": "加厚版 / 20 型", "quantity": 8},
+            ],
+        })
+        self.assertEqual(spec_zero.args["body"]["details"][0]["skuId"], 203)
+        res_zero = handler.dispatch(spec_zero.args)
+        self.assertTrue(res_zero.content["verified"])
 
     def test_wms_order_complete_transitions_pending_and_refuses_finished(self):
         client = _FakeWmsMesClient()
@@ -296,10 +287,19 @@ class WmsAndMesWriteTests(unittest.TestCase):
             handler.prepare({"document_type": "出库单", "no": "CK202610220006"})
         self.assertEqual(ctx.exception.reason, "already_in_target_state")
 
-        # P2 #4: shipment completion must pre-check aggregated SKU inventory (6 + 6 = 12 > 10).
+        # Shipment completion pre-checks aggregated SKU inventory (split-line 6 + 6 = 12 > 10).
         with self.assertRaises(BusinessMutationRefusedError) as inv_ctx:
             handler.prepare({"document_type": "出库单", "no": "CK202610220007"})
         self.assertEqual(inv_ctx.exception.reason, "insufficient_inventory")
+
+        # Single-line zero-stock completion also refuses pre-approval with insufficient_inventory.
+        client.shipments[8] = {
+            "id": 8, "no": "CK202610220008", "status": 0, "warehouseId": 1, "type": 201,
+            "details": [{"skuId": 203, "quantity": 1}],
+        }
+        with self.assertRaises(BusinessMutationRefusedError) as zero_ctx:
+            handler.prepare({"document_type": "出库单", "no": "CK202610220008"})
+        self.assertEqual(zero_ctx.exception.reason, "insufficient_inventory")
 
     def test_wms_receipt_order_create_uses_session_anchor_date(self):
         client = _FakeWmsMesClient()

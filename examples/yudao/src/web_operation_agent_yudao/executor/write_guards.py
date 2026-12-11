@@ -949,9 +949,48 @@ class SlimWriteGuardsMixin:
             if data._entities:
                 known_entities = set(data._entities) | set(_BUILTIN_PEOPLE_ENTITIES)
 
+        action_supported_entities: set[str] | None = None
+        if operation in {"toggle_record_status", "assign_record_relations"}:
+            c_docs = None
+            c_src = getattr(data, "_source", None) if data is not None else None
+            c_ui = getattr(data, "_ui", None) if data is not None else None
+            proc = getattr(self, "procedures", None)
+            compiled_inputs_fn = getattr(proc, "_compiled_catalog_inputs", None) if proc is not None else None
+            try:
+                if callable(compiled_inputs_fn):
+                    c_docs, c_src, c_ui = compiled_inputs_fn()
+                else:
+                    know = getattr(self, "knowledge", None)
+                    loaded = getattr(know, "_loaded_docs", None)
+                    if isinstance(loaded, dict):
+                        c_docs = loaded
+                    else:
+                        raw_docs = getattr(know, "_docs", None)
+                        if callable(raw_docs):
+                            raw_docs = raw_docs()
+                        if isinstance(raw_docs, dict):
+                            c_docs = raw_docs
+                if isinstance(c_docs, dict) and c_docs.get("paths"):
+                    from ..writes.convention_catalog import _DEDICATED_STATUSES
+                    from ..writes.convention_writes import get_yudao_write_catalog
+
+                    cat = get_yudao_write_catalog(docs=c_docs, source=c_src, ui=c_ui)
+                    bucket_key = "statuses" if operation == "toggle_record_status" else "relations"
+                    bucket = cat.get(bucket_key)
+                    if isinstance(bucket, dict) and prop_entity in bucket:
+                        action_supported_entities = set(bucket.keys())
+                        if bucket_key == "statuses":
+                            action_supported_entities |= set(_DEDICATED_STATUSES.keys())
+            except _FATAL_GUARD_ERRORS:
+                raise
+            except Exception:
+                pass
+
         def _sibling_has_exact_record(sib_ent: str, target_nm: str) -> bool:
             nonlocal probe_failed
             if data is None or not hasattr(data, "find"):
+                return False
+            if action_supported_entities is not None and sib_ent not in action_supported_entities:
                 return False
             # Homonym siblings are top-level business entities (or built-in people tables), never line tables.
             # Skip unknown alias keys before `find()` so they never trigger full `schema()` line-table fetches.

@@ -1071,3 +1071,208 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
             "已标出提交按钮。",
         )
         self.assertEqual(clean, "已标出提交按钮。")
+
+    def test_single_step_select_and_input_block_occluded_background_query_when_dialog_open(self):
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        obs_with_dialog = PageObservation(
+            1,
+            1,
+            "https://example.test/crm/customer",
+            "客户管理",
+            [],
+            [
+                ElementRef(
+                    "e1", "combobox", "客户级别", "input", 1,
+                    {"field_label": "客户级别", "page_control": "query", "value": ""},
+                ),
+                ElementRef(
+                    "e2", "textbox", "客户名称", "input", 1,
+                    {"field_label": "客户名称", "page_control": "query", "value": ""},
+                ),
+                ElementRef(
+                    "e3", "combobox", "客户级别", "input", 1,
+                    {"field_label": "客户级别", "form_scope": "dialog:edit", "form_instance": "d1", "value": ""},
+                ),
+                ElementRef(
+                    "e4", "textbox", "备注", "input", 1,
+                    {"field_label": "备注", "form_scope": "dialog:edit", "form_instance": "d1", "value": ""},
+                ),
+            ],
+            content=(
+                "[1]<input 客户级别 />\n"
+                "[2]<input 客户名称 />\n"
+                "[3]<input 客户级别 />\n"
+                "[4]<input 备注 />"
+            ),
+            render_state="ready",
+            page_route="/crm/customer",
+        )
+        proc = object.__new__(YudaoProceduresBase)
+        proc.turn_context = NS(
+            current_request="把客户级别改成A（重点客户）",
+            earlier_requests=(),
+            write_intent=WriteIntent("draft"),
+            executor_turn={},
+            today="2026-10-25",
+            turn_tables=None,
+        )
+        proc.goal_port = NS(data=None)
+        proc.knowledge = None
+        dispatched: list[tuple[str, object]] = []
+        proc._act = lambda _s, action, cmd, **_kw: dispatched.append((action, cmd)) or None
+        proc._select = lambda _s, el, val: dispatched.append(("select", (el.ref, val))) or None
+        proc._choice_label = lambda _s, _el, val: val
+        proc._settled = lambda *_a, **_kw: None
+        s = NS(obs=obs_with_dialog, terminal_reason="", audit=lambda *_a, **_kw: None)
+
+        # Single-step select on occluded background query bar e1 MUST be refused.
+        res_sel = proc._tool(s, "select", {"index": 1, "option": "A（重点客户）"}, {"touched": []})
+        self.assertEqual(res_sel.state, "refused")
+        self.assertEqual(res_sel.error_code, "occluded_query_control")
+        self.assertIn("客户级别", res_sel.feedback)
+        self.assertIn("备注", res_sel.feedback)
+        self.assertEqual(dispatched, [])
+
+        # Single-step input on occluded background query bar e2 MUST also be refused.
+        res_inp = proc._tool(s, "input", {"index": 2, "text": "某客户"}, {"touched": []})
+        self.assertEqual(res_inp.state, "refused")
+        self.assertEqual(res_inp.error_code, "occluded_query_control")
+        self.assertEqual(dispatched, [])
+
+        # Selecting the dialog control e3 itself succeeds cleanly.
+        res_dlg = proc._tool(s, "select", {"index": 3, "option": "A（重点客户）"}, {"touched": []})
+        self.assertEqual(res_dlg.state, "completed")
+        self.assertEqual(dispatched, [("select", ("e3", "A（重点客户）"))])
+
+        # Without any open dialog, querying the list query bar e1 works normally.
+        dispatched.clear()
+        obs_no_dialog = PageObservation(
+            1,
+            1,
+            "https://example.test/crm/customer",
+            "客户管理",
+            [],
+            obs_with_dialog.elements[:2],
+            content="[1]<input 客户级别 />\n[2]<input 客户名称 />",
+            render_state="ready",
+            page_route="/crm/customer",
+        )
+        s_list = NS(obs=obs_no_dialog, terminal_reason="", audit=lambda *_a, **_kw: None)
+        res_list = proc._tool(s_list, "select", {"index": 1, "option": "A（重点客户）"}, {"touched": []})
+        self.assertEqual(res_list.state, "completed")
+        self.assertEqual(dispatched, [("select", ("e1", "A（重点客户）"))])
+
+    def test_hub_toggle_status_filters_siblings_lacking_status_capability_and_recognizes_login_account_cues(self):
+        from web_operation_agent_yudao.executor.page_module_context import resolve_prompt_module_clues
+
+        # Unambiguous login-account cues resolve directly to `system`.
+        self.assertEqual(resolve_prompt_module_clues("把邵逸言的登录账号停用", {"system", "hrm", "mall"}), {"system"})
+        self.assertEqual(resolve_prompt_module_clues("停用张三的系统账号", {"system", "hrm", "mall"}), {"system"})
+        # Bare "商城会员" is not hijacked to `system`.
+        self.assertEqual(resolve_prompt_module_clues("把商城会员张三的积分改一下", {"system", "hrm", "mall"}), {"mall"})
+
+        # Minimal OpenAPI document where system/user, product/spu, and mes/md/item support two-state
+        # update-status, while hrm/employee has NO update-status endpoint.
+        bool_resp = {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/CommonResultBoolean"}}}}}
+        obj_resp = {"200": {"content": {"*/*": {"schema": {"$ref": "#/components/schemas/CommonResultObject"}}}}}
+        status_req = {
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {"id": {"type": "integer"}, "status": {"type": "integer"}},
+                        "required": ["id", "status"],
+                    }
+                }
+            }
+        }
+        docs = {
+            "paths": {
+                "/admin-api/system/user/get": {"get": {"responses": obj_resp}},
+                "/admin-api/system/user/update-status": {"put": {"tags": ["管理后台 - 用户"], "requestBody": status_req, "responses": bool_resp}},
+                "/admin-api/hrm/employee/get": {"get": {"responses": obj_resp}},
+                "/admin-api/product/spu/get-detail": {"get": {"responses": obj_resp}},
+                "/admin-api/product/spu/update-status": {"put": {"tags": ["管理后台 - 商品 SPU"], "requestBody": status_req, "responses": bool_resp}},
+                "/admin-api/mes/md/item/get": {"get": {"responses": obj_resp}},
+                "/admin-api/mes/md/item/update-status": {"put": {"tags": ["管理后台 - 物料产品"], "requestBody": status_req, "responses": bool_resp}},
+            },
+            "components": {"schemas": {}},
+        }
+        loop = object.__new__(YudaoTurnExecutor)
+        loop.knowledge = NS(turn_targets={}, _loaded_docs=docs)
+        loop._earlier_words = ()
+        find_calls: list[str] = []
+
+        class _StubData:
+            def __init__(self):
+                self._client = NS(read_generation=1)
+                self._entities = {}
+                self._source = None
+                self._ui = None
+
+            def outline(self):
+                return NS(entities=(
+                    NS(key="system/user", label="用户"),
+                    NS(key="hrm/employee", label="员工档案"),
+                    NS(key="product/spu", label="商品 SPU"),
+                    NS(key="mes/md/item", label="MES 物料产品"),
+                ))
+
+            def find(self, entity: str, text: str, *, limit: int = 6):
+                find_calls.append(entity)
+                return (NS(id="100", name=text, display=text),)
+
+        loop.goal_port = NS(data=_StubData())
+        obs = PageObservation(
+            1, 1, "http://app.test/index", "Home", [], [], page_route="/index", render_state="ready",
+        )
+
+        # 1. toggle_record_status on system/user: hrm/employee has NO status toggle -> skipped, no false ambiguity.
+        loop.turn_context = NS(
+            current_request="帮我把她的账号停用吧",
+            earlier_requests=("查一下邵逸言现在属于哪个部门、账号是不是开启状态",),
+            ordinal_binding=None,
+        )
+        res_user = loop._check_hub_write_ambiguity(
+            NS(obs=obs, message=NS(text="帮我把她的账号停用吧")),
+            "toggle_record_status",
+            {"entity": "system/user", "target": "邵逸言（ID=998524）", "status": "关闭"},
+            turn={},
+        )
+        self.assertIsNone(res_user)
+        self.assertNotIn("hrm/employee", find_calls)
+
+        # 2. toggle_record_status on product/spu: mes/md/item ALSO supports toggle_record_status -> STILL ambiguous!
+        find_calls.clear()
+        loop.turn_context = NS(
+            current_request="把标准件A停用",
+            earlier_requests=(),
+            ordinal_binding=None,
+        )
+        res_prod = loop._check_hub_write_ambiguity(
+            NS(obs=obs, message=NS(text="把标准件A停用")),
+            "toggle_record_status",
+            {"entity": "product/spu", "target": "标准件A", "status": "下架"},
+            turn={},
+        )
+        self.assertIsNotNone(res_prod)
+        self.assertEqual(res_prod.error_code, "cross_module_ambiguous")
+        self.assertIn("mes/md/item", find_calls)
+
+        # 3. update_record on hrm/employee still checks system/user sibling -> STILL ambiguous!
+        find_calls.clear()
+        loop.turn_context = NS(
+            current_request="把邵逸言的手机号改成13800138990",
+            earlier_requests=(),
+            ordinal_binding=None,
+        )
+        res_upd = loop._check_hub_write_ambiguity(
+            NS(obs=obs, message=NS(text="把邵逸言的手机号改成13800138990")),
+            "update_record",
+            {"entity": "hrm/employee", "target": "邵逸言", "changes": [{"field": "mobile", "value": "13800138990"}]},
+            turn={},
+        )
+        self.assertIsNotNone(res_upd)
+        self.assertEqual(res_upd.error_code, "cross_module_ambiguous")
+        self.assertIn("system/user", find_calls)

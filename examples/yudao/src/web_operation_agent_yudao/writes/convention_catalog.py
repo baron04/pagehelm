@@ -153,7 +153,7 @@ _YUDAO_SELECTION_NOTES: dict[str, tuple[str, str]] = {
         "需要绑定已有 ERP 采购订单时请改用 erp_purchase_in_create",
     ),
     "wms_shipment_order_create": (
-        "新建 WMS 销售出库单/退货出库单/生产出库单（校验 WMS 仓库库存，含往来企业与货品规格 SKU 明细）",
+        "新建 WMS 销售出库单/退货出库单/生产出库单（含往来企业与货品规格 SKU 明细；新建为待出库草稿，完成出库时校验并扣减库存）",
         "需要按 ERP 销售订单发货时请查 ERP 销售模块",
     ),
     "mes_work_order_create": (
