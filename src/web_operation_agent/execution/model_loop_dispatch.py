@@ -422,6 +422,9 @@ class ModelLoopDispatchMixin:
                         or name == "scroll" and args.get("index") is not None):
             return LoopToolResult("已绑定真实页面；请先读取返回的观察，再选择控件编号。", state="refused",
                                   error_code="stale_binding")
+        danger_handoff = self._check_dangerous_handoff(s, name, args, turn)
+        if danger_handoff is not None:
+            return danger_handoff
         turn["runtime_used"] = True
         result = self._tool(s, name, args, turn)
         found = turn.pop("prepared_knowledge", "")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from urllib.parse import urlsplit
 
 from ..business.operation_selector import (
@@ -15,11 +16,15 @@ from ..schemas import PageObservation
 from .checks import ProgramCheckSpec, record_check_fired
 from .loop_guard import build_handoff_payload
 from .model_loop_contracts import LoopToolResult
-from .native_submit import _confirm_words
+from .native_submit import _DANGEROUS, _confirm_words
 from .submit_contract import scalar_text
 from .value_source import note_candidates
 
 _WRITE_CORRECTIONS = 3
+_DANGEROUS_HANDOFF_EN = re.compile(
+    r"\b(?:delete|remove|purge|destroy|void|revoke|terminate|reset\s+password)\b",
+    re.IGNORECASE,
+)
 
 DANGEROUS_UNCONFIRMED_SPEC = ProgramCheckSpec(
     name="dangerous_unconfirmed",
@@ -351,6 +356,81 @@ class ModelLoopSkillsMixin:
             f"「{danger_label}」属于不可逆或逆向状态变更。请先在对话里向用户说明该动作对目标记录及关联业务的具体影响，"
             "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行该不可逆操作'}, "
             "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；用户确认后下一轮再提出写入提案。",
+            kind="write",
+            state="needs_input",
+            dispatch="not_dispatched",
+            error_code="dangerous_unconfirmed",
+        )
+
+    def _check_dangerous_handoff(self, s, name: str, args: dict, turn: dict) -> LoopToolResult | None:
+        """Fail-closed pre-confirmation check before highlighting a destructive page control."""
+        if name not in {"highlight", "fill_fields"}:
+            return None
+        button = ""
+        element = None
+        if name == "highlight":
+            obs = getattr(s, "obs", None)
+            index = args.get("index")
+            if obs is not None and isinstance(index, int):
+                ref = f"e{index}"
+                element = next((e for e in getattr(obs, "elements", ()) if getattr(e, "ref", "") == ref), None)
+            if element is not None:
+                for raw in (
+                    getattr(element, "name", ""),
+                    (getattr(element, "attrs", None) or {}).get("aria-label", ""),
+                    (getattr(element, "attrs", None) or {}).get("title", ""),
+                    (getattr(element, "attrs", None) or {}).get("action_name", ""),
+                ):
+                    text = str(raw or "").strip()
+                    if text:
+                        button = text.splitlines()[0][:60]
+                        break
+            if not button:
+                button = str(args.get("label") or "").strip()[:60]
+            port = getattr(self, "native_submit", None)
+            port_dangerous = (
+                element is not None
+                and getattr(element, "role", "") != "switch"
+                and port is not None
+                and callable(getattr(port, "dangerous", None))
+                and bool(port.dangerous(element))
+            )
+            label_dangerous = bool(button and (_DANGEROUS.search(button) or _DANGEROUS_HANDOFF_EN.search(button)))
+            if not (port_dangerous or label_dangerous):
+                return None
+        else:
+            then_hl = str(args.get("then_highlight") or "").strip()[:60]
+            if not then_hl or not (_DANGEROUS.search(then_hl) or _DANGEROUS_HANDOFF_EN.search(then_hl)):
+                return None
+            button = then_hl
+
+        if self._earlier_words and _confirm_words(s.message.text):
+            return None
+
+        display_label = button or "危险操作"
+        s.ledger.append(
+            "dangerous_handoff_refused",
+            step=s.step + 1,
+            tool=name,
+            control=display_label,
+            error_code="dangerous_unconfirmed",
+            side_effect_possible=False,
+        )
+        record_check_fired(
+            s.ledger,
+            s=s,
+            trace=getattr(self, "_trace", None),
+            check=DANGEROUS_UNCONFIRMED_SPEC.name,
+            outcome="blocked",
+            attempt=1,
+            answer_preserved=False,
+        )
+        return LoopToolResult(
+            f"「{display_label}」属于不可逆或高风险页面操作，未先取得用户明确确认前不得标出交接。"
+            "请先在对话里向用户说明该动作对目标记录及关联业务的具体影响（含是否不可恢复），"
+            "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行该不可逆操作'}, "
+            "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；"
+            "用户确认后下一轮再标出或提交。",
             kind="write",
             state="needs_input",
             dispatch="not_dispatched",
