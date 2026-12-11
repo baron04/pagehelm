@@ -403,6 +403,7 @@ class ModelDrivenTurnExecutor(
         )
         self._trace, self._trace_steps = None, []
         self._messages, self._earlier_words = [], []
+        self._pending_dangerous_confirmations: list[dict[str, object]] = []
         self._prior_operations: tuple[str, ...] = ()
         self._prior_read_entities: tuple[str, ...] = ()
         self._prior_existing_values: dict[str, tuple[str, ...]] = {}

@@ -116,9 +116,9 @@ _YUDAO_VALUE_HINTS: dict[str, tuple[str, ...]] = {
     "erp_purchase_order_create": ("单价与金额按元填写，税率填百分数",),
     "erp_sale_order_create": ("单价与金额按元填写，税率填百分数",),
     "erp_purchase_in_create": ("单价与金额按元填写，税率填百分数",),
-    "wms_receipt_order_create": ("货品多规格时 spec 填确切规格名称，单价按元填写，单号/单据日期省略时自动生成",),
-    "wms_shipment_order_create": ("货品多规格时 spec 填确切规格名称，单价按元填写，单号/单据日期省略时自动生成",),
-    "mes_work_order_create": ("工单编码 code 省略时按规则自动生成，type 支持自行生产/代工/采购，orderSourceType 支持客户订单/库存备货",),
+    "wms_receipt_order_create": ("warehouse/merchant（往来企业/供应商）/item 直接传名称由 prepare 自动解析，多规格时 spec 填确切规格名，单价按元",),
+    "wms_shipment_order_create": ("warehouse/merchant（往来企业/客户）/item 直接传名称由 prepare 自动解析，多规格时 spec 填确切规格名，单价按元",),
+    "mes_work_order_create": ("省略 code 时由助手生成唯一编码（未使用系统编码规则），type 支持自行生产/代工/采购，orderSourceType 支持客户订单/库存备货",),
     "product_brand_create": ("品牌图片仅填用户提供的既有地址",),
     "product_brand_update": ("品牌图片仅填用户提供的既有地址",),
 }
@@ -157,7 +157,7 @@ _YUDAO_SELECTION_NOTES: dict[str, tuple[str, str]] = {
         "需要按 ERP 销售订单发货时请查 ERP 销售模块",
     ),
     "mes_work_order_create": (
-        "新建 MES 生产工单（省略 code 时提交后按规则自动生成，后端自动生成工单 BOM 与条码）",
+        "新建 MES 生产工单（省略 code 时由助手生成唯一编码，未使用系统编码规则；后端自动生成工单 BOM 与条码）",
         "不用于修改已有工单或新建设备维修单",
     ),
 }
@@ -810,7 +810,7 @@ def build_yudao_operation_specs(
         ("erp_purchase_in_create", "erp/purchase-in", "ERP 采购入库单新建", ("order", "inTime", "items")),
         ("wms_receipt_order_create", "wms/receipt-order", "WMS 入库单新建（采购入库单/生产入库单/退货入库单）", ("type", "warehouse", "details")),
         ("wms_shipment_order_create", "wms/shipment-order", "WMS 出库单新建（销售出库单/退货出库单/生产出库单）", ("type", "warehouse", "details")),
-        ("mes_work_order_create", "mes/pro/work-order", "MES 生产工单新建（自动生成工单编码）", ("name", "type", "orderSourceType", "product", "quantity", "requestDate")),
+        ("mes_work_order_create", "mes/pro/work-order", "MES 生产工单新建（省略 code 时由助手生成唯一编码）", ("name", "type", "orderSourceType", "product", "quantity", "requestDate")),
     )
     for tname, entity, label, req in special_specs:
         use_when, not_for = _YUDAO_SELECTION_NOTES.get(tname, ("", ""))

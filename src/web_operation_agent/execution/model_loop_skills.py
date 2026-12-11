@@ -317,6 +317,68 @@ class ModelLoopSkillsMixin:
         if op not in used:
             used.append(op)
 
+    def _pending_confirmations_store(self) -> list[dict[str, object]]:
+        store = getattr(self, "_pending_dangerous_confirmations", None)
+        if not isinstance(store, list):
+            store = []
+            self._pending_dangerous_confirmations = store
+        return store
+
+    @staticmethod
+    def _dangerous_op_key(operation: str, inputs: dict | None) -> tuple[str, str, str]:
+        data = inputs if isinstance(inputs, dict) else {}
+        entity = str(data.get("entity") or "").strip().strip("/")
+        target = ""
+        for k in ("id", "record_id", "no", "target", "name", "document_type"):
+            v = data.get(k)
+            if v not in (None, ""):
+                target = f"{k}={str(v).strip()[:80]}"
+                break
+        return ("operation", f"{operation}:{entity}", target)
+
+    @staticmethod
+    def _dangerous_handoff_key(name: str, button: str, element) -> tuple[str, str, str]:
+        attrs = getattr(element, "attrs", None) or {}
+        row_tok = ""
+        for k in ("record_id", "row_id", "row_label", "target_id"):
+            v = attrs.get(k)
+            if v not in (None, ""):
+                row_tok = f"{k}={str(v).strip()[:80]}"
+                break
+        if not row_tok and element is not None:
+            scope = str(attrs.get("form_scope") or "").strip()
+            if scope:
+                row_tok = f"scope={scope[:80]}"
+        norm_btn = re.sub(r"\s+", "", str(button or "")).strip().lower()[:60]
+        return ("handoff", name, f"{norm_btn}|{row_tok}")
+
+    def _consume_pending_dangerous_confirmation(self, key: tuple[str, str, str], message_text: str) -> bool:
+        earlier_len = len(getattr(self, "_earlier_words", ()) or ())
+        if earlier_len <= 0 or not _confirm_words(message_text):
+            return False
+        store = self._pending_confirmations_store()
+        # Expire confirmations older than the immediately preceding turn.
+        store[:] = [
+            entry for entry in store
+            if isinstance(entry, dict) and int(entry.get("turn_len", -99)) >= earlier_len - 1
+        ]
+        for idx, entry in enumerate(store):
+            if entry.get("key") == key and int(entry.get("turn_len", earlier_len)) < earlier_len:
+                store.pop(idx)
+                return True
+        return False
+
+    def _record_pending_dangerous_confirmation(self, key: tuple[str, str, str]) -> None:
+        earlier_len = len(getattr(self, "_earlier_words", ()) or ())
+        store = self._pending_confirmations_store()
+        store[:] = [
+            entry for entry in store
+            if isinstance(entry, dict)
+            and int(entry.get("turn_len", -99)) >= earlier_len - 1
+            and entry.get("key") != key
+        ]
+        store.append({"key": key, "turn_len": earlier_len})
+
     def _check_dangerous_operation(self, s, writes, operation: str, inputs: dict, turn: dict) -> LoopToolResult | None:
         """Generic fail-closed pre-confirmation check driven by ``OperationSpec.dangerous_when``."""
         spec = None
@@ -332,8 +394,10 @@ class ModelLoopSkillsMixin:
         danger_label = spec.danger_reason(inputs) if spec is not None else ""
         if not danger_label:
             return None
-        if self._earlier_words and _confirm_words(s.message.text):
+        confirm_key = self._dangerous_op_key(operation, inputs)
+        if self._consume_pending_dangerous_confirmation(confirm_key, s.message.text):
             return None
+        self._record_pending_dangerous_confirmation(confirm_key)
         self._record_used_operation(writes, operation, turn)
         s.ledger.append(
             "skill_operation_refused",
@@ -354,7 +418,7 @@ class ModelLoopSkillsMixin:
         )
         return LoopToolResult(
             f"「{danger_label}」属于不可逆或逆向状态变更。请先在对话里向用户说明该动作对目标记录及关联业务的具体影响，"
-            "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行该不可逆操作'}, "
+            "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行上述操作'}, "
             "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；用户确认后下一轮再提出写入提案。",
             kind="write",
             state="needs_input",
@@ -404,8 +468,10 @@ class ModelLoopSkillsMixin:
                 return None
             button = then_hl
 
-        if self._earlier_words and _confirm_words(s.message.text):
+        confirm_key = self._dangerous_handoff_key(name, button, element)
+        if self._consume_pending_dangerous_confirmation(confirm_key, s.message.text):
             return None
+        self._record_pending_dangerous_confirmation(confirm_key)
 
         display_label = button or "危险操作"
         s.ledger.append(
@@ -428,7 +494,7 @@ class ModelLoopSkillsMixin:
         return LoopToolResult(
             f"「{display_label}」属于不可逆或高风险页面操作，未先取得用户明确确认前不得标出交接。"
             "请先在对话里向用户说明该动作对目标记录及关联业务的具体影响（含是否不可恢复），"
-            "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行该不可逆操作'}, "
+            "并用 finish(status='need_input', answer=..., options=[{'id': 'confirm', 'label': '确认执行', 'prompt': '确认执行上述操作'}, "
             "{'id': 'cancel', 'label': '取消操作', 'prompt': '暂不执行，取消'}]) 请用户明确确认；"
             "用户确认后下一轮再标出或提交。",
             kind="write",

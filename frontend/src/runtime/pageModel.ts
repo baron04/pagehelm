@@ -192,6 +192,7 @@ export function formControlScope(element: ElementLike | null | undefined): strin
             .length === 1) return `dialog_${association}:${assocId}`
     }
     if (hasAssociation) return null
+    if (!explicitAttribute(dialog, 'aria-label')) return null
     // A valid ARIA dialog may name itself via aria-label (e.g. prompt modals) without
     // declaring an id or aria-labelledby/describedby. Bind it to its live DOM lifetime.
     const instance = formInstance(dialog as Element | null)

@@ -49,11 +49,18 @@ REQUEST_SUBMIT_TOOL = {"type": "function", "function": {
     "parameters": {"type": "object", "properties": {
         "index": {"type": "integer"}}, "required": ["index"], "additionalProperties": False}}}
 
-_DANGEROUS = re.compile(r"删除|移除|清除|作废|关闭|撤销|取消订单|注销|清空|反审|退款|终止|重置密码")
+_DANGEROUS = re.compile(
+    r"删除|移除|清除|作废|关闭(?:订单|活动|工单|项目|任务|账号|商机|合同)"
+    r"|撤销|取消订单|注销|清空|反审|退款|终止|重置密码|强制下线|强退|解绑|驳回"
+)
+DANGEROUS_ACTION_RE = _DANGEROUS
 _BENIGN_CONFIRM = re.compile(r"确认|确定|是否|要.{0,12}吗|继续")
 _CONSEQUENCE = re.compile(r"不可恢复|无法恢复|不可逆|永久|彻底|连带|同时(?:删除|作废|清理|取消)|级联|清理|将会?(?:被)?(?:删除|清空)|删除后|关联.{0,6}(?:删除|清除)")
 _AFFIRMATIVE = re.compile(r"确认|确定|同意|是的|好的|可以|继续|没问题|删吧|执行|办吧|照做")
-_NEGATIVE = re.compile(r"不|别|勿|否|没有|没法|取消|算了|等等|先不|暂停|停下")
+_NEGATIVE = re.compile(
+    r"不要|不用|不必|不能|不可以|不行|不准|不许|不同意|不删|不删除|不做|不执行|不提交|不继续|不确认"
+    r"|先不|暂不|别|勿|否|没有|没法|算了|等等|暂停|停下|放弃|撤回|取消执行|取消操作"
+)
 
 MESSAGES = {
     "form_data_unreadable": "这张表单的整份数据读不出来，没有提交；已填好的表单留给你自己确认提交。",

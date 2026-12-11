@@ -1210,7 +1210,7 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
                 rule_code=rule_code,
                 today_dt=session_today_dt(goal_data=self.goal_data, zone=self._zone()),
             )
-            return code_val, code_val, None
+            return code_val, f"{code_val}（助手生成的唯一编码，未使用系统编码规则）", None
         return super().encode_create_default(spec, field, d_spec, actor_id=actor_id)
 
     def matches_readback_value(self, spec, field: ConventionFieldSpec, readback_value, expected_api_value) -> bool:
@@ -1337,22 +1337,38 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
     def read_aggregate_record(self, spec: CompiledAggregateUpdateSpec, record_id, *, composite_id: dict | None = None) -> dict | None:
         return self.read_record(spec.entity, record_id, spec=spec, composite_id=composite_id)
 
+    def prepare_aggregate_payload(
+        self,
+        spec: CompiledAggregateUpdateSpec,
+        payload: dict,
+        *,
+        current_record: dict,
+    ) -> list:
+        from web_operation_agent.business.write_pipeline import create_detail
+
+        extra: list = []
+        if spec.readback_strategy == "change_record_id" and payload.get("recordType") == 2:
+            if payload.get("changeReason") is None:
+                payload["changeReason"] = 8
+                extra.append(create_detail("调薪原因（默认）", "8"))
+            # Guard stale historical salary-set effectTime during prepare using session anchor date.
+            today_dt = session_today_dt(goal_data=self.goal_data, zone=self._zone())
+            today_ms = int(today_dt.timestamp() * 1000)
+            cur_eff = payload.get("effectTime")
+            cur_ms = cur_eff
+            if isinstance(cur_eff, str) and cur_eff.strip():
+                cur_ms, _ = self._parse_epoch_ms(cur_eff, shown_label="生效时间")
+            orig_eff = current_record.get("effectTime")
+            if cur_ms is None or (cur_eff == orig_eff and type(cur_ms) is int and cur_ms < today_ms):
+                payload["effectTime"] = today_ms
+                extra.append(create_detail("生效时间（默认当日）", today_dt.strftime("%Y-%m-%d")))
+        return extra
+
     def dispatch_aggregate_update(self, spec: CompiledAggregateUpdateSpec, record_id, payload: dict, *, current_record: dict):
+        del current_record
         self._require_crm_write_if_needed(spec.entity, record_id)
         body = dict(payload)
         if spec.readback_strategy == "change_record_id":
-            if body.get("recordType") == 2:
-                if body.get("changeReason") is None:
-                    body["changeReason"] = 8
-                # Guard stale historical salary-set effectTime when user didn't pass an explicit future effectTime
-                today_ms = int(datetime.now(self._zone()).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
-                cur_eff = body.get("effectTime")
-                cur_ms = cur_eff
-                if isinstance(cur_eff, str) and cur_eff.strip():
-                    cur_ms, _ = self._parse_epoch_ms(cur_eff, shown_label="生效时间")
-                orig_eff = current_record.get("effectTime")
-                if cur_ms is None or (cur_eff == orig_eff and type(cur_ms) is int and cur_ms < today_ms):
-                    body["effectTime"] = today_ms
             return self.client.write_once(
                 "PUT", f"{spec.entity}/update", body=body, operation="update_record", expect_result="id",
             )
@@ -1545,24 +1561,9 @@ class YudaoConventionWritePort(YudaoConventionEncodingMixin):
         return ("system/user", "hrm/employee")
 
     def session_anchor_dates(self) -> tuple[str, ...]:
-        scope = current_turn_read_scope()
-        turn_ctx = scope.get("turn_context") if isinstance(scope, dict) else None
-        knowledge = scope.get("knowledge") if isinstance(scope, dict) else None
-        today_str = (
-            str(getattr(turn_ctx, "today", "") or "").strip()
-            or str(getattr(knowledge, "session_today", "") or "").strip()
-            or str(getattr(self.goal_data, "today", "") or "").strip()
-            or datetime.now(self._zone()).strftime("%Y-%m-%d")
-        )
-        out: list[str] = [today_str]
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", today_str):
-            out.append(f"{today_str} 00:00:00")
-            try:
-                dt = datetime.strptime(f"{today_str} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=self._zone())
-                out.append(str(int(dt.timestamp() * 1000)))
-            except ValueError:
-                pass
-        return tuple(dict.fromkeys(out))
+        today_dt = session_today_dt(goal_data=self.goal_data, zone=self._zone())
+        today_str = today_dt.strftime("%Y-%m-%d")
+        return (today_str, f"{today_str} 00:00:00", str(int(today_dt.timestamp() * 1000)))
 
     def enum_provenance_tokens(self, f_spec: ConventionFieldSpec, raw_val) -> tuple[str, ...]:
         dict_type = str(getattr(f_spec, "enum_type", "") or "").strip()

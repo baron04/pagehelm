@@ -1,8 +1,10 @@
 """Application knowledge and bounded page procedures for YudaoTurnExecutor."""
 from __future__ import annotations
 
+import calendar
 from collections.abc import MutableMapping
 from dataclasses import replace
+from datetime import date, timedelta
 import json
 import re
 from types import SimpleNamespace
@@ -32,6 +34,7 @@ from ..reads import bound_data_reads
 from web_operation_agent.execution.turn_tables import fence_untrusted_data as fenced, redact_api_content as redacted
 from web_operation_agent.execution.turn_tables import TurnReadError, date_range
 from ..writes.live_forms import SUBMIT_WORDS, observed_radio_choices, plain
+from ..writes.write_inputs import session_today_dt
 from ..writes.write_intent import WriteIntent
 from .actor_knowledge import ActorKnowledge, QueryParametersError
 from .page_prompts import (
@@ -58,7 +61,7 @@ from .page_prompts import (
     _unavailable_already_matches,
 )
 
-_SCOPE = re.compile(r"(?:form|dialog|dialog_labelledby|dialog_describedby|dialog_instance):")
+_SCOPE = re.compile(r"(?:form|form_instance|dialog|dialog_labelledby|dialog_describedby|dialog_instance):")
 from .procedures_data import (
     YudaoDataProceduresMixin,
     _draft_only_request,
@@ -150,14 +153,117 @@ _DATE_LABEL_RE = re.compile(r"(?:时间|日期|期限|周期|年月|截止|到�
 _START_DATE_LABEL_RE = re.compile(r"(?:开始|起始|生效|计划开始)(?:时间|日期)$")
 _END_DATE_LABEL_RE = re.compile(r"(?:结束|终止|截止|到期|计划结束)(?:时间|日期)$")
 _TIME_RANGE_REQUEST_RE = re.compile(
-    r"(?:(?:时间|日期|周期|期间|期限).{0,6}(?:从.{1,16}[到至~～—]|起止|.{1,12}[~～至到])|"
-    r"起止(?:时间|日期)|从.{1,12}(?:下周|本周|这周|上周|今天|明天|后天|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}[月日号/-]).{0,8}[到至~～])"
+    r"(?:(?:时间|日期|周期|期间|期限)\s*(?:从.{1,16}[到至~～—]|起止|为?.{1,12}[~～—])|"
+    r"起止(?:时间|日期)|"
+    r"从\s*(?:下周|本周|这周|上周|今天|今日|明天|明日|后天|昨天|周[一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天]|\d{4}[-/年]\d{1,2}|\d{1,2}[月日号/-]).{0,14}[到至~～—])"
 )
-_RELATIVE_DATE_RE = re.compile(
-    r"(?:今天|今日|明天|明日|后天|昨天|前天|本周|这周|下周|上周|本月|这个月|下个月|下月|上个月|"
-    r"月底|月初|年初|年底|次日|次周|次月|周[一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天]|"
-    r"\d+\s*(?:天|周|个?月)[后前内])"
+_WEEKDAY_CN = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7, "天": 7}
+_SINGLE_DATE_EXPR_PAT = (
+    r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日号]?"
+    r"|\d{1,2}月\d{1,2}[日号]"
+    r"|[本这上下]个?(?:周|星期|礼拜)[一二三四五六日天]"
+    r"|(?:周|星期|礼拜)[一二三四五六日天]"
+    r"|[本这上下]个?月(?:初|底|末|\d{1,2}[日号])"
+    r"|今天|今日|明天|明日|次日|大后天|后天|昨天|昨日|前天"
+    r"|\d{1,3}天[后前]"
+    r"|\d{1,2}周[后前]"
 )
+_SINGLE_DATE_EXPR_RE = re.compile(_SINGLE_DATE_EXPR_PAT)
+_DATE_RANGE_PAIR_RE = re.compile(
+    rf"(?:从\s*(?P<s1>{_SINGLE_DATE_EXPR_PAT})\s*(?:到|至|~|～|—)\s*(?P<e1>{_SINGLE_DATE_EXPR_PAT})"
+    rf"|(?P<s2>{_SINGLE_DATE_EXPR_PAT})\s*(?:~|～|—|至)\s*(?P<e2>{_SINGLE_DATE_EXPR_PAT}))"
+)
+
+
+def _anchor_date_for_draft(today: str = "") -> date:
+    raw = str(today or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            pass
+    return session_today_dt().date()
+
+
+def _resolve_single_date_expr(expr: str, anchor: date) -> str | None:
+    tok = str(expr or "").strip()
+    if not tok:
+        return None
+    if tok in {"今天", "今日"}:
+        return anchor.isoformat()
+    if tok in {"明天", "明日", "次日"}:
+        return (anchor + timedelta(days=1)).isoformat()
+    if tok == "后天":
+        return (anchor + timedelta(days=2)).isoformat()
+    if tok == "大后天":
+        return (anchor + timedelta(days=3)).isoformat()
+    if tok in {"昨天", "昨日"}:
+        return (anchor - timedelta(days=1)).isoformat()
+    if tok == "前天":
+        return (anchor - timedelta(days=2)).isoformat()
+    if m := re.fullmatch(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?", tok):
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+        except ValueError:
+            return None
+    if m := re.fullmatch(r"(\d{1,2})月(\d{1,2})[日号]", tok):
+        try:
+            return date(anchor.year, int(m.group(1)), int(m.group(2))).isoformat()
+        except ValueError:
+            return None
+    if m := re.fullmatch(r"([本这上下])个?(?:周|星期|礼拜)([一二三四五六日天])", tok):
+        week_off = {"上": -1, "本": 0, "这": 0, "下": 1}[m.group(1)]
+        wd = _WEEKDAY_CN[m.group(2)]
+        this_monday = anchor - timedelta(days=anchor.weekday())
+        return (this_monday + timedelta(weeks=week_off, days=wd - 1)).isoformat()
+    if m := re.fullmatch(r"(?:周|星期|礼拜)([一二三四五六日天])", tok):
+        wd = _WEEKDAY_CN[m.group(1)]
+        delta = (wd - 1 - anchor.weekday()) % 7
+        return (anchor + timedelta(days=delta)).isoformat()
+    if m := re.fullmatch(r"([本这上下])个?月(初|底|末|(\d{1,2})[日号])", tok):
+        mo_off = {"上": -1, "本": 0, "这": 0, "下": 1}[m.group(1)]
+        total_mo = anchor.year * 12 + (anchor.month - 1) + mo_off
+        y, mo = divmod(total_mo, 12)
+        mo += 1
+        last_day = calendar.monthrange(y, mo)[1]
+        tail = m.group(2)
+        day = 1 if tail == "初" else (last_day if tail in {"底", "末"} else int(m.group(3)))
+        if 1 <= day <= last_day:
+            return date(y, mo, day).isoformat()
+        return None
+    if m := re.fullmatch(r"(\d{1,3})天([后前])", tok):
+        days = int(m.group(1))
+        return (anchor + timedelta(days=days if m.group(2) == "后" else -days)).isoformat()
+    if m := re.fullmatch(r"(\d{1,2})周([后前])", tok):
+        weeks = int(m.group(1))
+        return (anchor + timedelta(weeks=weeks if m.group(2) == "后" else -weeks)).isoformat()
+    return None
+
+
+def _extract_resolved_dates(compact_text: str, anchor: date) -> tuple[list[tuple[str, str]], list[str]]:
+    ranges: list[tuple[str, str]] = []
+    used_spans: list[tuple[int, int]] = []
+    for m in _DATE_RANGE_PAIR_RE.finditer(compact_text):
+        s_raw = m.group("s1") or m.group("s2")
+        e_raw = m.group("e1") or m.group("e2")
+        s_iso = _resolve_single_date_expr(s_raw, anchor)
+        e_iso = _resolve_single_date_expr(e_raw, anchor)
+        if s_iso and e_iso and s_iso <= e_iso:
+            ranges.append((s_iso, e_iso))
+            used_spans.append((m.start(), m.end()))
+    singles: list[str] = []
+    for m in _SINGLE_DATE_EXPR_RE.finditer(compact_text):
+        if any(a <= m.start() and m.end() <= b for a, b in used_spans):
+            continue
+        iso = _resolve_single_date_expr(m.group(0), anchor)
+        if iso:
+            singles.append(iso)
+    return ranges, singles
+
+
+def _extract_iso_date_prefix(value: str) -> str:
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})(?:$|T|\s)", (value or "").strip())
+    return m.group(1) if m else ""
 
 
 def _draft_field_named(label: str, text: str, *, labels=()) -> bool:
@@ -174,13 +280,10 @@ def _draft_field_named(label: str, text: str, *, labels=()) -> bool:
     }
     if any(word in text for word in aliases.get(label, (label,))):
         return True
-    if _START_DATE_LABEL_RE.search(label) or _END_DATE_LABEL_RE.search(label):
-        if _TIME_RANGE_REQUEST_RE.search(text):
-            return True
-        if _START_DATE_LABEL_RE.search(label) and re.search(r"(?:开始|起始|生效)(?:时间|日期|于|从)", text):
-            return True
-        if _END_DATE_LABEL_RE.search(label) and re.search(r"(?:结束|终止|截止|到期)(?:时间|日期|于|至|到)?", text):
-            return True
+    if _START_DATE_LABEL_RE.search(label) and re.search(r"(?:开始|起始|生效)(?:时间|日期|于|从)", text):
+        return True
+    if _END_DATE_LABEL_RE.search(label) and re.search(r"(?:结束|终止|截止|到期)(?:时间|日期|于|至|到)", text):
+        return True
     return False
 
 
@@ -207,8 +310,12 @@ def _value_mentioned_in_request(
     *,
     label: str = "",
     named_labels: set[str] | frozenset[str] = frozenset(),
+    today: str = "",
+    resolved_ranges: list[tuple[str, str]] | None = None,
+    resolved_singles: list[str] | None = None,
+    range_slots: list[list[str | None]] | None = None,
 ) -> bool:
-    """Match an entered field value against the user's request, including date notations."""
+    """Match an entered field value against the user's request, including deterministic relative dates."""
     compact_val = re.sub(r"\s+", "", value or "")
     if not compact_val:
         return False
@@ -216,20 +323,49 @@ def _value_mentioned_in_request(
         return True
     raw = (value or "").strip()
     parts = [part.strip() for part in re.split(r"\s*(?:~|～|至|到)\s*", raw)]
-    is_iso_date = bool(re.match(r"^\d{4}-\d{2}-\d{2}(?:$|T|\s)", raw))
-    is_iso_range = len(parts) == 2 and all(re.match(r"^\d{4}-\d{2}-\d{2}(?:$|T|\s)", p) for p in parts)
-    if is_iso_date and _iso_date_matches_request(raw, compact_request):
+    iso_single = _extract_iso_date_prefix(raw)
+    iso_pair = (
+        (_extract_iso_date_prefix(parts[0]), _extract_iso_date_prefix(parts[1]))
+        if len(parts) == 2
+        else ("", "")
+    )
+    is_iso_range = bool(iso_pair[0] and iso_pair[1])
+    if iso_single and _iso_date_matches_request(raw, compact_request):
         return True
     if is_iso_range and all(_iso_date_matches_request(p, compact_request) for p in parts):
         return True
-    if (is_iso_date or is_iso_range) and _RELATIVE_DATE_RE.search(compact_request):
-        if not label or _DATE_LABEL_RE.search(label):
-            other_date_named = any(
-                other != label and _DATE_LABEL_RE.search(other)
-                for other in named_labels
-            )
-            if not other_date_named:
+    if not (iso_single or is_iso_range):
+        return False
+    if label and not _DATE_LABEL_RE.search(label):
+        return False
+    other_date_named = any(
+        other != label and _DATE_LABEL_RE.search(other)
+        for other in named_labels
+    )
+    if resolved_ranges is None or resolved_singles is None:
+        anchor = _anchor_date_for_draft(today)
+        resolved_ranges, resolved_singles = _extract_resolved_dates(compact_request, anchor)
+    if range_slots is None:
+        range_slots = [[s, e] for s, e in resolved_ranges]
+    if is_iso_range:
+        for slot in range_slots:
+            if slot[0] == iso_pair[0] and slot[1] == iso_pair[1]:
+                slot[0], slot[1] = None, None
                 return True
+        return False
+    if _START_DATE_LABEL_RE.search(label or "") and _TIME_RANGE_REQUEST_RE.search(compact_request):
+        for slot in range_slots:
+            if slot[0] == iso_single:
+                slot[0] = None
+                return True
+    if _END_DATE_LABEL_RE.search(label or "") and _TIME_RANGE_REQUEST_RE.search(compact_request):
+        for slot in range_slots:
+            if slot[1] == iso_single:
+                slot[1] = None
+                return True
+    if not other_date_named and iso_single in resolved_singles:
+        resolved_singles.remove(iso_single)
+        return True
     return False
 
 
@@ -239,26 +375,49 @@ def _unrequested_draft_fields(
     earlier: tuple[str, ...] | list[str],
     *,
     other_labels: list[str] | tuple[str, ...] = (),
+    today: str = "",
 ) -> list[str]:
     """Reject extra draft fields before any page action, using only the person's words."""
     current = re.sub(r"\s+", "", current)
     history = re.sub(r"\s+", "", " ".join(earlier))
+    anchor = _anchor_date_for_draft(today)
+    cur_ranges, cur_singles = _extract_resolved_dates(current, anchor)
+    cur_range_slots: list[list[str | None]] = [[s, e] for s, e in cur_ranges]
+    hist_ranges, hist_singles = _extract_resolved_dates(history, anchor) if history else ([], [])
+    hist_range_slots: list[list[str | None]] = [[s, e] for s, e in hist_ranges]
     items = [(str(item.get("label", "")).strip().rstrip(":：").strip(), str(item.get("value", ""))) for item in fields]
     labels = {label for label, _ in items if label and label not in _PAGING} | {label for label in other_labels if label}
     named_now = {label for label in labels if _draft_field_named(label, current, labels=labels)}
     named_history = {label for label in labels if _draft_field_named(label, history, labels=labels)} if history else set()
-    return [
-        label for label, value in items
-        if label in labels and label not in named_now
-        and not _value_mentioned_in_request(value, current, label=label, named_labels=named_now)
-        and (
-            named_now
-            or (
-                label not in named_history
-                and not _value_mentioned_in_request(value, history, label=label, named_labels=named_history)
+    # Consume any single date already accounted for by an explicitly named date field.
+    for label, value in items:
+        if label in named_now and _DATE_LABEL_RE.search(label):
+            iso = _extract_iso_date_prefix(value)
+            if iso and iso in cur_singles:
+                cur_singles.remove(iso)
+        elif label in named_history and _DATE_LABEL_RE.search(label):
+            iso = _extract_iso_date_prefix(value)
+            if iso and iso in hist_singles:
+                hist_singles.remove(iso)
+    rejected: list[str] = []
+    for label, value in items:
+        if label not in labels or label in named_now:
+            continue
+        if _value_mentioned_in_request(
+            value, current, label=label, named_labels=named_now, today=today,
+            resolved_ranges=cur_ranges, resolved_singles=cur_singles, range_slots=cur_range_slots,
+        ):
+            continue
+        if not named_now and (
+            label in named_history
+            or _value_mentioned_in_request(
+                value, history, label=label, named_labels=named_history, today=today,
+                resolved_ranges=hist_ranges, resolved_singles=hist_singles, range_slots=hist_range_slots,
             )
-        )
-    ]
+        ):
+            continue
+        rejected.append(label)
+    return rejected
 
 
 
@@ -1295,11 +1454,16 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             if (isinstance(intent, WriteIntent) and intent.mode == "draft"
                     and _business_scope(scope)
                     and element.attrs.get("page_control") != "query"):
+                turn_today = (
+                    str(getattr(ctx, "today", "") or "").strip()
+                    or (str(ctx.turn_tables[1]).strip() if isinstance(getattr(ctx, "turn_tables", None), tuple) and len(ctx.turn_tables) >= 2 else "")
+                )
                 unrequested = _unrequested_draft_fields(
                     [{"label": label, "value": value}],
                     ctx.current_request, ctx.earlier_requests,
                     other_labels=[str(e.attrs.get("field_label") or "") for e in s.obs.elements
-                                  if e.attrs.get("form_scope") == scope])
+                                  if e.attrs.get("form_scope") == scope],
+                    today=turn_today)
                 if unrequested:
                     return LoopToolResult("这个表单字段没有得到用户请求支持，未填写："
                                           + "、".join(unrequested) + "。请只填用户指定的字段。",
@@ -1402,10 +1566,13 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                     )
                     if result.marked:
                         turn["marked"] = result.marked
+                        turn.pop("handoff_unverified_feedback", None)
                         handoff_facts = build_handoff_facts(policy_turn or turn, s.obs)
                         if handoff_facts is not None:
                             turn["handoff_facts"] = handoff_facts
                             policy_turn["handoff_facts"] = handoff_facts
+                    elif result.state == "unverified":
+                        turn["handoff_unverified_feedback"] = result.feedback
                     return result
             request = ctx.current_request
             earlier_reqs = tuple(getattr(ctx, "earlier_requests", None) or ())
@@ -1525,11 +1692,16 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             and e.attrs.get("field_label") in {item.get("label") for item in fields}
             for e in getattr(s.obs, "elements", ()))
         if isinstance(intent, WriteIntent) and intent.mode == "draft" and not then_click and form_batch:
+            turn_today = (
+                str(getattr(ctx, "today", "") or "").strip()
+                or (str(ctx.turn_tables[1]).strip() if isinstance(getattr(ctx, "turn_tables", None), tuple) and len(ctx.turn_tables) >= 2 else "")
+            )
             unrequested = _unrequested_draft_fields(
                 fields, ctx.current_request, ctx.earlier_requests,
                 other_labels=[str(e.attrs.get("field_label") or "") for e in s.obs.elements
                               if _business_scope(e.attrs.get("form_scope"))
-                              and e.attrs.get("page_control") != "query"])
+                              and e.attrs.get("page_control") != "query"],
+                today=turn_today)
             dropped_allowed: set[str] = set()
             if policy_turn is not None:
                 active_keys = {
@@ -1634,6 +1806,32 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                     if master_only:
                         matches = master_only
             return vis_shown, matches
+
+        def _occluded_query_guard(shown_refs, found_els) -> tuple[bool, list[str]]:
+            """Reject single-hit fallthrough to a background query bar when filling an open dialog form."""
+            if not (form_batch and not query_only and not then_click and found_els):
+                return False, []
+            if not all(
+                e.attrs.get("page_control") == "query"
+                and not str(e.attrs.get("form_scope") or "").startswith("dialog")
+                for e in found_els
+            ):
+                return False, []
+            dialog_controls = [
+                e for e in s.obs.elements
+                if e.ref[1:] in shown_refs
+                and str(e.attrs.get("form_scope") or "").startswith("dialog")
+                and e.attrs.get("page_control") != "query"
+                and e.role not in {"button", "link"}
+            ]
+            if not dialog_controls:
+                return False, []
+            available = list(dict.fromkeys(
+                str(e.attrs.get("field_label") or e.attrs.get("title") or "").rstrip(":：").strip()
+                for e in dialog_controls
+                if str(e.attrs.get("field_label") or e.attrs.get("title") or "").strip()
+            ))
+            return True, available
 
         if (
             form_batch
@@ -1745,6 +1943,13 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 incomplete = True
                 batch_rejected[label] = "missing_control"
                 said.append(f"{label}：屏幕上没有这个字段（先 scroll 让它出现，或核对字段名）")
+                continue
+            blocked_query, dialog_labels = _occluded_query_guard(shown, found)
+            if blocked_query:
+                incomplete = True
+                batch_rejected[label] = "occluded_query_control"
+                hint = ("；当前弹窗内可用字段：" + "、".join(dialog_labels[:12])) if dialog_labels else ""
+                said.append(f"{label}：当前打开的弹窗内没有这个字段（不能穿透弹窗去填背后列表的筛选栏{hint}）")
                 continue
             kind = _control_kind(found[0])
             anchor = found[0]
@@ -2015,10 +2220,13 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                                    blocked=policy_turn.get("unrestorable_forms"))
             if result.marked:
                 turn["marked"] = result.marked
+                turn.pop("handoff_unverified_feedback", None)
                 handoff_facts = build_handoff_facts(policy_turn or turn, s.obs)
                 if handoff_facts is not None:
                     turn["handoff_facts"] = handoff_facts
                     policy_turn["handoff_facts"] = handoff_facts
+            elif result.state == "unverified":
+                turn["handoff_unverified_feedback"] = result.feedback
             return replace(result, feedback=text + result.feedback)
         if (not incomplete and not failure and not then_click and not then_highlight
                 and len(paging_commands) == len(fields) and all(paging_commands)):

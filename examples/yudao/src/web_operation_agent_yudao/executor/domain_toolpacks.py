@@ -79,7 +79,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         ),
         route_prefixes=("/erp", "/wms"),
         write_contract_text=(
-            "先区分 WMS 仓储与 ERP 进销存：含“往来企业/货品/SKU/出库管理/入库管理/待出库/完成出库/库存台账”或未指定前置采购/销售订单号直接建出入库单时，先查 /wms/{warehouse,merchant,item,item-sku,inventory,receipt-order,shipment-order}，并用 propose_operation 的 wms_receipt_order_create（WMS 入库单）/ wms_shipment_order_create（WMS 出库单）/ wms_order_complete（完成入库/完成出库）；"
+            "先区分 WMS 仓储与 ERP 进销存：含“往来企业/货品/SKU/出库管理/入库管理/待出库/完成出库/库存台账”等明确 WMS 线索时，先查 /wms/{warehouse,merchant,item,item-sku,inventory,receipt-order,shipment-order}，并用 propose_operation 的 wms_receipt_order_create（WMS 入库单）/ wms_shipment_order_create（WMS 出库单）/ wms_order_complete（完成入库/完成出库）；"
             "含“采购订单/销售订单/供应商/结算账户”或审批 ERP 单据时用 erp_document_status / erp_purchase_order_create / erp_sale_order_create / erp_purchase_in_create；计量单位与主数据按契约工具办理。"
         ),
         read_contract_text="/erp/{product(含standard/unitName),warehouse(defaultStatus=true默认仓),account,supplier,customer(往来双查),stock*,{purchase,sale,finance}-*}/{page,get},stock-record/page(createTime异于in/outTime),*-statistics/*。/wms/{warehouse,merchant,item,item-sku,inventory/{page(必type),list(必warehouseId)},{receipt,shipment,movement,check}-order}/{page,get}。10/20,0/4/5。",
@@ -139,7 +139,7 @@ YUDAO_DOMAIN_PACKS: tuple[DomainToolpack, ...] = (
         label="MES 生产制造与 IoT 物联",
         aliases=("mes_iot", "mes", "iot", "制造", "生产工单", "工单", "质检", "点检", "检验", "工艺路线", "报工", "物料", "车间", "排产", "物联", "物联网", "物联设备"),
         route_prefixes=("/mes", "/iot"),
-        write_contract_text="MES 生产工单新建优先用 propose_operation(mes_work_order_create，工单编码 code 省略时自动按规则生成)；扁平主数据与维修/点检/检验工单按实体契约用 create_record/update_record（带自动编码规则的实体省略 code 时提交后自动生成）；多行复杂草稿走页面表单预填。",
+        write_contract_text="MES 生产工单新建优先用 propose_operation(mes_work_order_create，省略 code 时由助手生成唯一编码，未使用系统编码规则)；扁平主数据与维修/点检/检验工单按实体契约用 create_record/update_record（省略 code 时由助手生成唯一编码，未使用系统编码规则）；多行复杂草稿走页面表单预填。",
         read_contract_text="IoT未入pom缺api-docs；/iot/device/page筛status返state(0未激活/1在线/2离线)，detail有tab=model|subDevice|log；property/get-latest与message/page|pair-page必传deviceId，history-list加identifier，updateTime为ms；thing-model/get-tsl必传productId。MES:material-stock有virtualFilter(exclude|only)；cal/calendar/list必传startDay+endDay+queryType(TYPE|TEAM|USER)；工单完成=2而任务=4。",
         default_priority=0,
     ),

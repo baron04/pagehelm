@@ -9,10 +9,15 @@ from web_operation_agent.business.effects import EffectProjection, RequestedEffe
 from web_operation_agent.business.errors import (
     BusinessMutationIndeterminate,
     BusinessMutationRefusedError,
+    BusinessToolAuthenticationError as _WoaAuthError,
     BusinessToolPermissionError,
     BusinessToolReferenceError,
     BusinessToolRequestError,
 )
+from web_operation_agent.modeling.spend import BudgetExhausted as _WoaBudgetExhausted
+from web_operation_agent.transport.browser import TurnCancelled as _WoaTurnCancelled
+
+_FATAL_READ_ERRORS = (_WoaTurnCancelled, _WoaBudgetExhausted, _WoaAuthError, BusinessToolPermissionError)
 from web_operation_agent.business.tools.contracts import BusinessMutationSpec, BusinessToolResult, ToolOperation
 from web_operation_agent.business.tools.registry import ToolDefinition
 from web_operation_agent.business.write_pipeline import (
@@ -249,6 +254,52 @@ class _StatusHandler:
                     f"WMS {doc_type}「{inputs['no']}」当前状态为「{cur_label}」，仅待执行（草稿）单据可执行完成操作。",
                     reason="invalid_source_state",
                 )
+            if doc_type == "出库单":
+                full_rec = record
+                if not isinstance(full_rec.get("details"), list):
+                    try:
+                        fetched = self.client.get(entity + "/get", id=record["id"])
+                        if isinstance(fetched, dict):
+                            full_rec = fetched
+                    except _FATAL_READ_ERRORS:
+                        raise
+                    except Exception:
+                        full_rec = record
+                wh_id = full_rec.get("warehouseId") if full_rec.get("warehouseId") is not None else record.get("warehouseId")
+                details = [d for d in (full_rec.get("details") or []) if isinstance(d, dict) and d.get("skuId") is not None]
+                if wh_id is not None and details:
+                    need_by_sku: dict[int, Decimal] = {}
+                    for d in details:
+                        try:
+                            sid = int(d["skuId"])
+                            q = Decimal(str(d.get("quantity", 0)))
+                        except (ValueError, TypeError, InvalidOperation):
+                            continue
+                        if q > 0:
+                            need_by_sku[sid] = need_by_sku.get(sid, Decimal("0")) + q
+                    if need_by_sku:
+                        try:
+                            inv_rows = self.client.get("wms/inventory/list", warehouseId=wh_id)
+                        except _FATAL_READ_ERRORS:
+                            raise
+                        except Exception:
+                            inv_rows = None
+                        if isinstance(inv_rows, list):
+                            avail_by_sku: dict[int, Decimal] = {}
+                            for row in inv_rows:
+                                if isinstance(row, dict) and row.get("skuId") is not None:
+                                    try:
+                                        sid = int(row["skuId"])
+                                        avail_by_sku[sid] = avail_by_sku.get(sid, Decimal("0")) + Decimal(str(row.get("quantity", 0)))
+                                    except (ValueError, TypeError, InvalidOperation):
+                                        continue
+                            for sid, need_qty in need_by_sku.items():
+                                avail = avail_by_sku.get(sid, Decimal("0"))
+                                if avail < need_qty:
+                                    raise BusinessMutationRefusedError(
+                                        f"WMS 出库单「{record.get('no')}」中 SKU #{sid} 累计需出库 {need_qty}，但仓库 #{wh_id} 当前库存仅 {avail}，无法完成出库。",
+                                        reason="insufficient_inventory",
+                                    )
             action_word = "完成入库" if doc_type == "入库单" else "完成出库"
             before_label = _WMS_STATUS_LABELS.get(cur_status, str(cur_status))
             summary = f"{action_word}：WMS {doc_type}「{record.get('no')}」"

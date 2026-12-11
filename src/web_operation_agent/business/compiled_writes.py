@@ -42,7 +42,7 @@ from .errors import (
     BusinessToolIdentityError,
     BusinessToolRequestError,
 )
-from .tools.contracts import BusinessMutationSpec, BusinessToolResult, ToolOperation
+from .tools.contracts import BusinessMutationProposal, BusinessMutationSpec, BusinessToolResult, ToolOperation
 from .tools.registry import ToolDefinition
 from .write_pipeline import (
     ProposalDiff,
@@ -318,6 +318,12 @@ class CompiledAggregateUpdateHandler:
 
         for col in spec.collections:
             payload[col.name] = projected_collections[col.name]
+
+        prep_agg_fn = getattr(self.port, "prepare_aggregate_payload", None)
+        if callable(prep_agg_fn):
+            extra_details = prep_agg_fn(spec, payload, current_record=record)
+            if extra_details:
+                details.extend(extra_details)
 
         rule_errors = evaluate_validation_rules(spec.validation_rules, payload, spec.resolve_field)
         if rule_errors:

@@ -266,7 +266,20 @@ class ModelLoopDeliveryMixin:
             answer += f"\n\n**请核对后，手动点击「{handoff[1]}」提交。**"
         if effective_status == "done":
             answer = self._ensure_unverified_companion_disclosure(s, answer)
+            answer = self._ensure_unverified_handoff_disclosure(turn, form_handed_over, answer)
         return self._with_not_executed(s, turn, answer)
+
+    @staticmethod
+    def _ensure_unverified_handoff_disclosure(turn: dict, form_handed_over: bool, answer: str) -> str:
+        if form_handed_over or not turn.get("handoff_unverified_feedback"):
+            return answer
+        has_phrase = any(tok in answer for tok in ("未通过最终回读", "尚未交接", "未核验", "未能核验", "未标出提交", "unverified"))
+        if has_phrase:
+            return answer
+        return (
+            answer
+            + "\n\n> 核验说明：本次表单交接未通过最终回读核验，提交按钮尚未标出交接，请人工核对表单字段后自行提交。"
+        )
 
     @staticmethod
     def _ensure_unverified_companion_disclosure(s, answer: str) -> str:

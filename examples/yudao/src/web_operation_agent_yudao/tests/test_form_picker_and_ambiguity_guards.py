@@ -116,19 +116,96 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         self.assertEqual(rejected, [])
 
     def test_unrequested_draft_fields_allows_relative_time_range_and_blocks_extra_dates(self):
-        # Relative time range ("时间从下周一到下周五") supports 开始时间 / 结束时间.
+        # Relative time range ("时间从下周一到下周五") on anchor 2026-10-25 (Sun) resolves strictly to 10-26..10-30.
         fields = [
             {"label": "计划名称", "value": "2026Q4研发绩效考核"},
-            {"label": "开始时间", "value": "2026-10-26"},
-            {"label": "结束时间", "value": "2026-10-30"},
+            {"label": "开始时间", "value": "2026-10-26 00:00:00"},
+            {"label": "结束时间", "value": "2026-10-30 23:59:59"},
         ]
         rejected = _unrequested_draft_fields(
             fields,
             "建一个绩效计划，计划名称写2026Q4研发绩效考核，时间从下周一到下周五，千万别点提交",
             (),
             other_labels=["计划名称", "开始时间", "结束时间", "备注"],
+            today="2026-10-25",
         )
         self.assertEqual(rejected, [])
+
+        # Wrong resolved dates for the same relative time range must be rejected.
+        wrong_range = _unrequested_draft_fields(
+            [
+                {"label": "计划名称", "value": "2026Q4研发绩效考核"},
+                {"label": "开始时间", "value": "2026-11-02"},
+                {"label": "结束时间", "value": "2026-11-06"},
+            ],
+            "建一个绩效计划，计划名称写2026Q4研发绩效考核，时间从下周一到下周五，千万别点提交",
+            (),
+            other_labels=["计划名称", "开始时间", "结束时间"],
+            today="2026-10-25",
+        )
+        self.assertEqual(wrong_range, ["开始时间", "结束时间"])
+
+        # Counterexample 1: one relative date cannot be duplicated into two unnamed date fields.
+        dup_dates = _unrequested_draft_fields(
+            [
+                {"label": "下次联系时间", "value": "2026-10-26"},
+                {"label": "到期日期", "value": "2026-10-26"},
+            ],
+            "新增跟进记录，跟进内容写明天上午开会",
+            (),
+            other_labels=["跟进内容", "下次联系时间", "到期日期"],
+            today="2026-10-25",
+        )
+        self.assertEqual(dup_dates, ["到期日期"])
+
+        # Counterexample 2: relative date must match exact resolved ISO date (2027-03-01 != 2026-10-30).
+        wrong_single = _unrequested_draft_fields(
+            [{"label": "下次联系时间", "value": "2027-03-01"}],
+            "新建客户甲，下周五再联系",
+            (),
+            other_labels=["客户名称", "下次联系时间"],
+            today="2026-10-25",
+        )
+        self.assertEqual(wrong_single, ["下次联系时间"])
+
+        # Counterexample 3: "到期日期改到下周五" is NOT a time range; extra 开始时间 must be blocked.
+        false_range = _unrequested_draft_fields(
+            [
+                {"label": "到期日期", "value": "2026-10-30"},
+                {"label": "开始时间", "value": "2026-10-01"},
+            ],
+            "把合同到期日期改到下周五",
+            (),
+            other_labels=["到期日期", "开始时间"],
+            today="2026-10-25",
+        )
+        self.assertEqual(false_range, ["开始时间"])
+
+        # Counterexample 4: bare "结束" inside task name "结束前检查" must NOT unlock 结束时间.
+        name_end = _unrequested_draft_fields(
+            [
+                {"label": "任务名称", "value": "结束前检查"},
+                {"label": "结束时间", "value": "2026-12-31"},
+            ],
+            "新建任务，任务名称叫结束前检查",
+            (),
+            other_labels=["任务名称", "结束时间"],
+            today="2026-10-25",
+        )
+        self.assertEqual(name_end, ["结束时间"])
+
+        # Counterexample 5: bare month word "本月" inside "本月大促" must NOT unlock 预计成交日期.
+        bare_month = _unrequested_draft_fields(
+            [
+                {"label": "商机名称", "value": "本月大促"},
+                {"label": "预计成交日期", "value": "2026-10-31"},
+            ],
+            "新建商机，商机名称叫本月大促",
+            (),
+            other_labels=["商机名称", "预计成交日期"],
+            today="2026-10-25",
+        )
+        self.assertEqual(bare_month, ["预计成交日期"])
 
         # When only 开始时间 is named with a relative date, an unrequested 结束时间 stays blocked.
         extra_end = _unrequested_draft_fields(
@@ -139,6 +216,7 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
             "把开始时间改成下周一，别点提交",
             (),
             other_labels=["开始时间", "结束时间"],
+            today="2026-10-25",
         )
         self.assertEqual(extra_end, ["结束时间"])
 
@@ -151,6 +229,7 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
             "把计划名称改成测试计划，别点提交",
             (),
             other_labels=["计划名称", "开始时间"],
+            today="2026-10-25",
         )
         self.assertEqual(no_date, ["开始时间"])
 
@@ -911,3 +990,84 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         self.assertIsNotNone(person_res)
         self.assertEqual(person_res.error_code, "cross_module_ambiguous")
         self.assertIn("system/user", [ent for ent, _ in find_calls])
+
+    def test_fill_fields_blocks_occluded_background_query_control_when_dialog_form_open(self):
+        from web_operation_agent.execution.model_loop_delivery import ModelLoopDeliveryMixin
+        from web_operation_agent_yudao.writes.write_intent import WriteIntent
+
+        # Dialog has 客户名称 + 客户行业; background list query bar has 所属行业 (page_control=query).
+        obs = PageObservation(
+            1,
+            1,
+            "https://example.test/crm/customer",
+            "客户管理",
+            [],
+            [
+                ElementRef(
+                    "e1", "combobox", "所属行业", "input", 1,
+                    {"field_label": "所属行业", "page_control": "query", "value": ""},
+                ),
+                ElementRef(
+                    "e2", "textbox", "客户名称", "input", 1,
+                    {"field_label": "客户名称", "form_scope": "dialog:add", "form_instance": "d1", "value": ""},
+                ),
+                ElementRef(
+                    "e3", "combobox", "客户行业", "input", 1,
+                    {"field_label": "客户行业", "form_scope": "dialog:add", "form_instance": "d1", "value": ""},
+                ),
+                ElementRef(
+                    "e4", "button", "确 定", "button", 1,
+                    {"form_scope": "dialog:add", "form_instance": "d1"},
+                ),
+            ],
+            content="[1]<input 所属行业 />\n[2]<input 客户名称 />\n[3]<input 客户行业 />\n[4]<button 确 定 />",
+            render_state="ready",
+            page_route="/crm/customer",
+        )
+        proc = object.__new__(YudaoProceduresBase)
+        proc.turn_context = NS(
+            current_request="新增客户清岚精密，所属行业选生产，先填好别提交",
+            earlier_requests=(),
+            write_intent=WriteIntent("draft"),
+            executor_turn={},
+            today="2026-10-25",
+            turn_tables=None,
+        )
+        proc.goal_port = NS(data=None)
+        proc.knowledge = None
+        dispatched: list[tuple[str, dict]] = []
+
+        def _fake_act(_s, action, cmd, **_kw):
+            dispatched.append((action, cmd))
+            return None
+
+        proc._act = _fake_act
+        proc._settled = lambda *_a, **_kw: None
+        s = NS(obs=obs, terminal_reason="", audit=lambda *_a, **_kw: None)
+        res = proc._fill_fields(
+            s,
+            [{"label": "所属行业", "value": "生产"}],
+            "",
+            {},
+            then_highlight="确 定",
+        )
+        # Must NOT touch background query control e1, and must report open dialog fields (客户行业).
+        self.assertEqual(dispatched, [])
+        self.assertEqual(res.state, "unverified")
+        self.assertIn("不能穿透弹窗", res.feedback)
+        self.assertIn("客户行业", res.feedback)
+
+        # Unverified handoff disclosure appends a fixed note when done without verified handoff.
+        disclosed = ModelLoopDeliveryMixin._ensure_unverified_handoff_disclosure(
+            {"handoff_unverified_feedback": "表单最终回读未通过，尚未交接"},
+            False,
+            "已在新增表单填好以下内容。",
+        )
+        self.assertIn("未通过最终回读核验", disclosed)
+        # When handoff succeeded, no disclosure is appended.
+        clean = ModelLoopDeliveryMixin._ensure_unverified_handoff_disclosure(
+            {"handoff_unverified_feedback": "old"},
+            True,
+            "已标出提交按钮。",
+        )
+        self.assertEqual(clean, "已标出提交按钮。")

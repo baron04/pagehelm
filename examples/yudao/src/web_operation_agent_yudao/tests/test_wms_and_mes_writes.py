@@ -39,8 +39,15 @@ class _FakeWmsMesClient:
             11: {"id": 11, "no": "RK202610220001", "status": 0, "warehouseId": 1, "type": 101},
         }
         self.shipments: dict[int, dict] = {
-            5: {"id": 5, "no": "CK202610220005", "status": 0, "warehouseId": 1, "type": 201},
+            5: {
+                "id": 5, "no": "CK202610220005", "status": 0, "warehouseId": 1, "type": 201,
+                "details": [{"skuId": 201, "quantity": 5}],
+            },
             6: {"id": 6, "no": "CK202610220006", "status": 4, "warehouseId": 1, "type": 201},
+            7: {
+                "id": 7, "no": "CK202610220007", "status": 0, "warehouseId": 1, "type": 201,
+                "details": [{"skuId": 201, "quantity": 6}, {"skuId": 201, "quantity": 6}],
+            },
         }
         self.work_orders: dict[int, dict] = {}
         self.repairs: dict[int, dict] = {}
@@ -248,6 +255,19 @@ class WmsAndMesWriteTests(unittest.TestCase):
             })
         self.assertEqual(ctx.exception.reason, "insufficient_inventory")
 
+        # Split-line cumulative quantity exceeding available inventory must refuse pre-approval (6 + 6 > 10).
+        with self.assertRaises(BusinessMutationRefusedError) as split_ctx:
+            handler.prepare({
+                "type": "销售出库",
+                "warehouse": "华东周转仓",
+                "merchant": "北辰益诚电力技术有限责任公司",
+                "details": [
+                    {"item": "清越轴流散热风扇 16×30 mm / 24V", "spec": "标准版 / 10 型", "quantity": 6},
+                    {"item": "清越轴流散热风扇 16×30 mm / 24V", "spec": "标准版 / 10 型", "quantity": 6},
+                ],
+            })
+        self.assertEqual(split_ctx.exception.reason, "insufficient_inventory")
+
         # Increase inventory to 20 -> succeeds cleanly.
         client.inventory[1]["quantity"] = 20
         spec = handler.prepare({
@@ -275,6 +295,11 @@ class WmsAndMesWriteTests(unittest.TestCase):
         with self.assertRaises(BusinessMutationRefusedError) as ctx:
             handler.prepare({"document_type": "出库单", "no": "CK202610220006"})
         self.assertEqual(ctx.exception.reason, "already_in_target_state")
+
+        # P2 #4: shipment completion must pre-check aggregated SKU inventory (6 + 6 = 12 > 10).
+        with self.assertRaises(BusinessMutationRefusedError) as inv_ctx:
+            handler.prepare({"document_type": "出库单", "no": "CK202610220007"})
+        self.assertEqual(inv_ctx.exception.reason, "insufficient_inventory")
 
     def test_wms_receipt_order_create_uses_session_anchor_date(self):
         client = _FakeWmsMesClient()
@@ -310,7 +335,9 @@ class WmsAndMesWriteTests(unittest.TestCase):
         # Pre-approval must have zero write side effects and bind concrete code for approval.
         self.assertEqual(client.writes, [])
         bound_code = spec.args["body"]["code"]
-        self.assertRegex(bound_code, r"^WO20261025\d{4}$")
+        self.assertRegex(bound_code, r"^ORDER20261025[A-Z0-9]{6}$")
+        self.assertTrue(any(ch.isalpha() for ch in bound_code[-6:]), bound_code)
+        self.assertTrue(any("未使用系统编码规则" in str(d) for d in spec.details))
 
         res = handler.dispatch(spec.args)
         self.assertTrue(res.content["verified"])
@@ -342,7 +369,8 @@ class WmsAndMesWriteTests(unittest.TestCase):
         )
         self.assertEqual(len(seen_queries), 2)
         self.assertEqual(code, seen_queries[1])
-        self.assertRegex(code, r"^WO20261025\d{4}$")
+        self.assertRegex(code, r"^ORDER20261025[A-Z0-9]{6}$")
+        self.assertTrue(any(ch.isalpha() for ch in code[-6:]), code)
 
     def test_compiled_vue_auto_code_and_create_record_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -409,7 +437,8 @@ class WmsAndMesWriteTests(unittest.TestCase):
             })
         self.assertEqual(client.writes, [])
         bound_code = prepared.args["payload"]["code"]
-        self.assertRegex(bound_code, r"^REP20261025\d{4}$")
+        self.assertRegex(bound_code, r"^REPAIR20261025[A-Z0-9]{6}$")
+        self.assertTrue(any(ch.isalpha() for ch in bound_code[-6:]), bound_code)
 
         result = handler.dispatch(prepared.args)
         self.assertTrue(result.content["verified"])
@@ -447,6 +476,35 @@ class WmsAndMesWriteTests(unittest.TestCase):
             limit=4,
         )
         self.assertEqual(hits_complete[0]["tool"], "wms_order_complete")
+
+    def test_prepare_aggregate_payload_anchors_effect_time_to_session_date(self):
+        from web_operation_agent.business.compiled_write_specs import (
+            CompiledAggregateUpdateSpec,
+            CompiledChildCollectionSpec,
+        )
+        client = _FakeWmsMesClient()
+        port = YudaoConventionWritePort(client, _StubGoalData())
+        agg_spec = CompiledAggregateUpdateSpec(
+            entity="hrm/salary/employee-salary",
+            label="员工薪资档案",
+            fields=(),
+            collections=(
+                CompiledChildCollectionSpec(
+                    name="salaryOptions",
+                    label="薪资项",
+                    fields=(ConventionFieldSpec("value", "number", "金额"),),
+                ),
+            ),
+            readback_strategy="change_record_id",
+        )
+        stale_ms = int(datetime(2025, 1, 1, 0, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+        payload = {"recordType": 2, "effectTime": stale_ms}
+        with turn_actor_reads(client, turn_context=SimpleNamespace(today="2026-10-25")):
+            extra = port.prepare_aggregate_payload(agg_spec, payload, current_record={"effectTime": stale_ms})
+        expected_ms = int(datetime(2026, 10, 25, 0, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+        self.assertEqual(payload["effectTime"], expected_ms)
+        self.assertEqual(payload["changeReason"], 8)
+        self.assertTrue(any("2026-10-25" in str(d) for d in extra))
 
 
 if __name__ == "__main__":

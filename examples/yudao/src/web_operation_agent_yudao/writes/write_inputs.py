@@ -18,40 +18,8 @@ from ..reads.bound_data_reads import current_turn_read_scope
 
 _FATAL_READ_ERRORS = (_WoaTurnCancelled, _WoaBudgetExhausted, _WoaAuthError, _WoaPermError)
 _DEFAULT_TZ = ZoneInfo("Asia/Shanghai")
-
-_MES_RULE_PREFIXES: dict[str, str] = {
-    "PRO_WORK_ORDER_CODE": "WO",
-    "PRO_TASK_CODE": "TASK",
-    "PRO_FEEDBACK_CODE": "FB",
-    "DV_REPAIR_CODE": "REP",
-    "DV_MACHINERY_CODE": "MAC",
-    "DV_CHECK_PLAN_CODE": "CP",
-    "DV_CHECK_RECORD_CODE": "CR",
-    "DV_MAINTEN_RECORD_CODE": "MR",
-    "MD_ITEM_CODE": "ITEM",
-    "MD_CLIENT_CODE": "CLI",
-    "MD_VENDOR_CODE": "VEN",
-    "MD_WORKSHOP_CODE": "WS",
-    "MD_WORKSTATION_CODE": "WST",
-    "QC_IQC_CODE": "IQC",
-    "QC_IPQC_CODE": "IPQC",
-    "QC_OQC_CODE": "OQC",
-    "QC_RQC_CODE": "RQC",
-    "WM_ITEM_RECEIPT_CODE": "IR",
-    "WM_PRODUCT_RECEIPT_CODE": "PR",
-    "WM_MATERIAL_ISSUE_CODE": "MI",
-    "WM_PRODUCT_SALES_CODE": "PS",
-    "WM_RETURN_ISSUE_CODE": "RI",
-    "WM_RETURN_VENDOR_CODE": "RV",
-    "WM_RETURN_SALES_CODE": "RS",
-    "WM_TRANSFER_CODE": "TR",
-    "WM_STOCK_TAKING_PLAN_CODE": "STP",
-    "WM_STOCK_TAKING_TASK_CODE": "STT",
-    "WM_OUTSOURCE_ISSUE_CODE": "OI",
-    "WM_OUTSOURCE_RECEIPT_CODE": "OR",
-    "WM_MISC_ISSUE_CODE": "MSI",
-    "WM_MISC_RECEIPT_CODE": "MSR",
-}
+_AUTO_CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+_AUTO_CODE_ALNUM = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def session_today_dt(*, goal_data=None, zone: ZoneInfo = _DEFAULT_TZ) -> datetime:
@@ -74,14 +42,22 @@ def session_today_dt(*, goal_data=None, zone: ZoneInfo = _DEFAULT_TZ) -> datetim
 
 def _mes_code_prefix(rule_code: str) -> str:
     clean = str(rule_code or "").strip().upper()
-    if clean in _MES_RULE_PREFIXES:
-        return _MES_RULE_PREFIXES[clean]
     stem = re.sub(r"_CODE$", "", clean)
-    parts = [p for p in stem.split("_") if p]
+    parts = [re.sub(r"[^A-Z0-9]", "", p) for p in stem.split("_")]
+    parts = [p for p in parts if p]
     if not parts:
         return "MES"
     tail = parts[-1]
     return tail[:6] if len(tail) >= 2 else "".join(parts)[:6]
+
+
+def _alnum_suffix(length: int = 6) -> str:
+    """Generate an uppercase alphanumeric token guaranteed to include >=1 letter (disjoint from numeric serials)."""
+    chars = [secrets.choice(_AUTO_CODE_LETTERS)] + [secrets.choice(_AUTO_CODE_ALNUM) for _ in range(max(1, length) - 1)]
+    for i in range(len(chars) - 1, 0, -1):
+        j = secrets.randbelow(i + 1)
+        chars[i], chars[j] = chars[j], chars[i]
+    return "".join(chars)
 
 
 def generate_mes_auto_code(
@@ -91,11 +67,11 @@ def generate_mes_auto_code(
     rule_code: str,
     today_dt: datetime,
 ) -> str:
-    """Generate a unique MES record code during prepare without any pre-approval POST."""
+    """Generate a unique assistant-synthesized MES record code during prepare (disjoint from numeric serial rules)."""
     prefix = _mes_code_prefix(rule_code)
     date_tag = f"{today_dt:%Y%m%d}"
     clean_entity = str(entity or "").strip().strip("/")
-    candidate = f"{prefix}{date_tag}{secrets.randbelow(10000):04d}"
+    candidate = f"{prefix}{date_tag}{_alnum_suffix(6)}"
     if not clean_entity or client is None:
         return candidate
     for _ in range(4):
@@ -108,7 +84,7 @@ def generate_mes_auto_code(
         rows = res.get("list") if isinstance(res, dict) else (res if isinstance(res, list) else [])
         if not any(isinstance(r, dict) and str(r.get("code") or "").strip() == candidate for r in (rows or [])):
             return candidate
-        candidate = f"{prefix}{date_tag}{secrets.randbelow(10000):04d}"
+        candidate = f"{prefix}{date_tag}{_alnum_suffix(6)}"
     return candidate
 
 CUSTOMER_DICTIONARIES = {"industryId": "crm_customer_industry",

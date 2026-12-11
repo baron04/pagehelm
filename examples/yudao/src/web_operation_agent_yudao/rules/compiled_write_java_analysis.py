@@ -1008,7 +1008,7 @@ def _compile_vue_create_defaults(
                     field=f_name,
                     kind="literal",
                     value=f"__MES_AUTO_CODE__:{rule_code}",
-                    display=f"自动生成（编码规则 {rule_code}）",
+                    display="助手生成的唯一编码（未使用系统编码规则）",
                 )
 
         if field_defaults:

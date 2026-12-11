@@ -1539,7 +1539,11 @@ class _DomainOpsHandler:
             sn = _norm(spec_clean)
             exact = [s for s in skus if _norm(s.get("name")) == sn or _norm(s.get("code")) == sn]
             if not exact:
-                exact = [s for s in skus if sn in _norm(s.get("name")) or _norm(s.get("name")) in sn]
+                exact = [
+                    s for s in skus
+                    if _norm(s.get("name"))
+                    and (sn in _norm(s.get("name")) or _norm(s.get("name")) in sn)
+                ]
             if len(exact) == 1:
                 chosen = exact[0]
                 return int(chosen["id"]), f"{item_name}（{chosen.get('name') or chosen['id']}）"
@@ -1621,6 +1625,7 @@ class _DomainOpsHandler:
 
         details_body: list[dict[str, Any]] = []
         detail_previews: list[str] = []
+        qty_by_sku: dict[int, tuple[Decimal, str]] = {}
         for idx, it in enumerate(raw_details, 1):
             sku_ref = it.get("sku") if it.get("sku") not in (None, "") else it.get("item")
             if sku_ref in (None, ""):
@@ -1629,13 +1634,8 @@ class _DomainOpsHandler:
             qty = _dec(it["quantity"], field_label=f"第{idx}行数量")
             if qty <= 0:
                 raise BusinessToolRequestError(f"第{idx}行数量必须大于 0")
-            if is_shipment and inv_by_sku is not None:
-                avail = inv_by_sku.get(sku_id, Decimal("0"))
-                if avail < qty:
-                    raise BusinessMutationRefusedError(
-                        f"仓库「{wh_name}」中「{sku_disp}」当前库存为 {avail}，不足出库数量 {qty}。",
-                        reason="insufficient_inventory",
-                    )
+            prev_qty, _prev_disp = qty_by_sku.get(sku_id, (Decimal("0"), sku_disp))
+            qty_by_sku[sku_id] = (prev_qty + qty, sku_disp)
             row: dict[str, Any] = {"skuId": sku_id, "quantity": float(qty)}
             if it.get("price") is not None:
                 price_dec = _dec(it["price"], field_label=f"第{idx}行单价")
@@ -1647,6 +1647,14 @@ class _DomainOpsHandler:
             else:
                 detail_previews.append(f"{sku_disp} × {qty}")
             details_body.append(row)
+        if is_shipment and inv_by_sku is not None:
+            for sku_id, (total_qty, sku_disp) in qty_by_sku.items():
+                avail = inv_by_sku.get(sku_id, Decimal("0"))
+                if avail < total_qty:
+                    raise BusinessMutationRefusedError(
+                        f"仓库「{wh_name}」中「{sku_disp}」当前库存为 {avail}，不足累计出库数量 {total_qty}。",
+                        reason="insufficient_inventory",
+                    )
 
         body: dict[str, Any] = {
             "no": order_no,
@@ -1674,14 +1682,23 @@ class _DomainOpsHandler:
             diff_details.append(create_detail("备注", str(body["remark"])))
         diff_details.append(create_detail("明细", "；".join(detail_previews)))
 
+        expected_details: list[dict[str, Any]] = []
+        for r in details_body:
+            exp_row: dict[str, Any] = {"skuId": r["skuId"], "quantity": r["quantity"]}
+            if "price" in r:
+                exp_row["price"] = r["price"]
+            expected_details.append(exp_row)
         expected: dict[str, Any] = {
             "no": order_no,
             "type": order_type,
             "warehouseId": wh_id,
-            "_details_expected": [{"skuId": r["skuId"], "quantity": r["quantity"]} for r in details_body],
+            "orderTime": order_ms,
+            "_details_expected": expected_details,
         }
         if merchant_id is not None:
             expected["merchantId"] = merchant_id
+        if "remark" in body:
+            expected["remark"] = body["remark"]
         return {
             "entity": entity,
             "method": "POST",
@@ -1758,8 +1775,9 @@ class _DomainOpsHandler:
         if inputs.get("remark") not in (None, ""):
             body["remark"] = str(inputs["remark"])
 
+        code_disp = explicit_code or f"{work_order_code}（助手生成的唯一编码，未使用系统编码规则）"
         diff_details = [
-            create_detail("工单编码", work_order_code),
+            create_detail("工单编码", code_disp),
             create_detail("工单名称", name),
             create_detail("工单类型", _MES_WORK_ORDER_TYPE_LABELS[wo_type]),
             create_detail("来源类型", _MES_WORK_ORDER_SOURCE_LABELS[src_type]),
@@ -1777,7 +1795,11 @@ class _DomainOpsHandler:
             "orderSourceType": src_type,
             "productId": product_id,
             "quantity": float(qty),
+            "requestDate": req_ms,
         }
+        for opt_k in ("clientId", "vendorId", "batchCode", "orderSourceCode", "remark"):
+            if opt_k in body:
+                expected[opt_k] = body[opt_k]
         return {
             "entity": "mes/pro/work-order",
             "method": "POST",
@@ -2070,9 +2092,9 @@ _OP_DESCRIPTIONS = {
     "erp_purchase_order_create": "新建 ERP 采购订单（含多行产品明细）",
     "erp_sale_order_create": "新建 ERP 销售订单（含多行产品明细）",
     "erp_purchase_in_create": "按采购订单新建 ERP 采购入库单（绑定订单行与仓库）",
-    "wms_receipt_order_create": "新建 WMS 入库单（支持采购入库/生产入库/退货入库/归还入库，绑定 WMS 仓库、往来企业与货品规格 SKU 明细）",
-    "wms_shipment_order_create": "新建 WMS 出库单（支持销售出库/退货出库/生产出库，校验仓库库存并绑定往来企业与货品规格 SKU 明细）",
-    "mes_work_order_create": "新建 MES 生产工单（工单编码 code 省略时按编码规则自动生成，并由后端自动生成工单 BOM 与条码）",
+    "wms_receipt_order_create": "新建 WMS 入库单（支持采购入库/生产入库/退货入库/归还入库；warehouse/merchant 往来企业/item 直接传名称由 prepare 自动解析，含货品规格 SKU 明细）",
+    "wms_shipment_order_create": "新建 WMS 出库单（支持销售出库/退货出库/生产出库；warehouse/merchant 往来企业(客户)/item 直接传名称由 prepare 自动解析，含库存预检与货品规格 SKU 明细）",
+    "mes_work_order_create": "新建 MES 生产工单（省略 code 时由助手生成唯一编码，未使用系统编码规则；后端自动生成工单 BOM 与条码）",
 }
 
 
@@ -2254,9 +2276,9 @@ def domain_op_tools(client, goal_data, handler_factory, *, dictionary_rows=None)
         ("wms_shipment_order_create", object_schema({
             "type": str_or_int,
             "warehouse": text(200, description="WMS 仓库确切名称或编码。"),
-            "merchant": text(300, description="WMS 往来企业（客户）确切名称或编码，选填。"),
-            "orderTime": text(30, description="单据日期 YYYY-MM-DD（省略时默认当天）。"),
-            "no": text(64, description="出库单号（省略时自动生成 CK 单号）。"),
+            "merchant": text(300, description="WMS 往来企业（客户）名称或编码，选填；直接传客户名称即可由 prepare 自动解析。"),
+            "orderTime": text(30, description="单据日期 YYYY-MM-DD（省略时默认当前会话日期）。"),
+            "no": text(64, description="出库单号（省略时由助手自动生成 CK 单号）。"),
             "bizOrderNo": text(64),
             "remark": text(500),
             "details": {
@@ -2277,7 +2299,7 @@ def domain_op_tools(client, goal_data, handler_factory, *, dictionary_rows=None)
             "product": text(300, description="MES 产品/物料确切名称、编码或 ID 引用。"),
             "quantity": {"type": "number", "minimum": 0, "description": "生产数量，须大于 0。"},
             "requestDate": text(30, description="需求日期 YYYY-MM-DD。"),
-            "code": text(64, description="工单编码（省略时提交后按编码规则 PRO_WORK_ORDER_CODE 自动生成）。"),
+            "code": text(64, description="工单编码（省略时由助手生成唯一编码，未使用系统编码规则）。"),
             "orderSourceCode": text(64),
             "client": text(300),
             "vendor": text(300),

@@ -115,6 +115,14 @@ describe('observable form labels and scopes', () => {
       const scope = formControlScope(input)
       expect(scope).toMatch(/^dialog_instance:[0-9a-f-]{36}$/)
       expect(formControlScope(button)).toBe(scope)
+      // An unlabeled dialog with no id, aria-labelledby, aria-describedby, or aria-label still returns null.
+      const unlabeled = document.createElement('div')
+      unlabeled.setAttribute('role', 'dialog')
+      unlabeled.innerHTML = '<input type="text">'
+      document.body.append(unlabeled)
+      try {
+        expect(formControlScope(unlabeled.querySelector('input'))).toBeNull()
+      } finally { unlabeled.remove() }
       const elements = elementsFrom('[0]<input type=text />\n[1]<button>确 定 />', 1, redactor)
       hydrateFormFacts(elements, {}, (_map, index) => [input, button][index], redactor)
       expect(elements[0]?.attrs).toMatchObject({field_label: '请输入停止原因', form_scope: scope})

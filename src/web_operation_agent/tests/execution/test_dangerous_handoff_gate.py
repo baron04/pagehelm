@@ -137,17 +137,57 @@ class DangerousHandoffGateTests(unittest.TestCase):
         self.assertEqual([], ex.tool_calls)
 
     def test_turn2_confirmed_allows_highlight_while_refusal_stays_blocked(self):
-        ex_yes = _HarnessExecutor(earlier_words="把角色合同经办员删掉")
-        s_yes = _state("确认，删掉吧", (_FakeElement("e72", "删除"),))
-        res_yes = ex_yes._invoke_tool(s_yes, "highlight", {"index": 72}, {})
-        self.assertEqual("executed:highlight", res_yes.feedback)
+        from web_operation_agent.execution.native_submit import _confirm_words
+
+        # P1 #1: confirmation phrases containing 不可逆/不可恢复/取消订单 must NOT be rejected by _NEGATIVE.
+        self.assertTrue(_confirm_words("确认执行上述操作"))
+        self.assertTrue(_confirm_words("确认执行该不可逆操作"))
+        self.assertTrue(_confirm_words("确认删除，我知道不可恢复"))
+        self.assertTrue(_confirm_words("确认取消订单"))
+        self.assertFalse(_confirm_words("暂不执行，取消"))
+        self.assertFalse(_confirm_words("取消操作"))
+        self.assertFalse(_confirm_words("不可以删除"))
+
+        # Turn 1 blocks and emits the exact option prompt; Turn 2 replays that option prompt -> allowed once.
+        ex_yes = _HarnessExecutor(earlier_words="")
+        s1 = _state("把角色合同经办员删掉", (_FakeElement("e72", "删除", attrs={"row_id": "12"}),))
+        res1 = ex_yes._invoke_tool(s1, "highlight", {"index": 72}, {})
+        self.assertEqual((res1.state, res1.error_code), ("needs_input", "dangerous_unconfirmed"))
+        self.assertIn("'prompt': '确认执行上述操作'", res1.feedback)
+        self.assertEqual([], ex_yes.tool_calls)
+
+        ex_yes._earlier_words = ["把角色合同经办员删掉"]
+        s2 = _state("确认执行上述操作", (_FakeElement("e72", "删除", attrs={"row_id": "12"}),))
+        res2 = ex_yes._invoke_tool(s2, "highlight", {"index": 72}, {})
+        self.assertEqual("executed:highlight", res2.feedback)
         self.assertEqual([("highlight", {"index": 72})], ex_yes.tool_calls)
 
-        ex_no = _HarnessExecutor(earlier_words="把角色合同经办员删掉")
+        # One-shot consumption: a second highlight on a different dangerous control stays blocked.
+        s2_other = _state("确认执行上述操作", (_FakeElement("e99", "批量删除"),))
+        res_other = ex_yes._invoke_tool(s2_other, "highlight", {"index": 99}, {})
+        self.assertEqual((res_other.state, res_other.error_code), ("needs_input", "dangerous_unconfirmed"))
+
+        # P2 #6: prior read turn without a prior dangerous block must NOT unlock Turn 2 "好的，全删了".
+        ex_no_prior_gate = _HarnessExecutor(earlier_words="查一下禁用角色")
+        s_turn2_first_del = _state("好的，把禁用角色全删了", (_FakeElement("e72", "删除"),))
+        res_unprimed = ex_no_prior_gate._invoke_tool(s_turn2_first_del, "highlight", {"index": 72}, {})
+        self.assertEqual((res_unprimed.state, res_unprimed.error_code), ("needs_input", "dangerous_unconfirmed"))
+        self.assertEqual([], ex_no_prior_gate.tool_calls)
+
+        # Explicit refusal on Turn 2 stays blocked even after Turn 1 gate fired.
+        ex_no = _HarnessExecutor(earlier_words="")
+        ex_no._invoke_tool(_state("把角色合同经办员删掉", (_FakeElement("e72", "删除"),)), "highlight", {"index": 72}, {})
+        ex_no._earlier_words = ["把角色合同经办员删掉"]
         s_no = _state("算了，别删了", (_FakeElement("e72", "删除"),))
         res_no = ex_no._invoke_tool(s_no, "highlight", {"index": 72}, {})
         self.assertEqual((res_no.state, res_no.error_code), ("needs_input", "dangerous_unconfirmed"))
         self.assertEqual([], ex_no.tool_calls)
+
+    def test_dialog_close_button_is_not_falsely_flagged_as_dangerous(self):
+        ex = _HarnessExecutor(earlier_words="")
+        s = _state("关闭弹窗", (_FakeElement("e10", "关闭"),))
+        res = ex._invoke_tool(s, "highlight", {"index": 10}, {})
+        self.assertEqual("executed:highlight", res.feedback)
 
     def test_unconfirmed_check_does_not_mutate_turn_marked_or_call_underlying_tool(self):
         ex = _HarnessExecutor(earlier_words="")
