@@ -85,6 +85,10 @@ def _safe_identity_error_reason(exc: BaseException) -> str:
 class ModelLoopDispatchMixin:
     """Mixin supplying tool dispatch, concurrent read batching, and tool result application."""
 
+    def _max_tool_calls(self) -> int:
+        configured = getattr(self, "max_tool_calls", None)
+        return int(configured) if configured is not None else int(self.model_steps)
+
     def _tool(self, s, name, args, turn):
         if name == "request_submit" and self._submit_offered(turn):
             self._note(s, stage="tool", tool="request_submit", mutation=True)
@@ -898,7 +902,7 @@ class ModelLoopDispatchMixin:
         candidates = []
         used_budget = turn.get("tool_calls", 0)
         for offset, call in enumerate(calls[position:]):
-            if used_budget + len(candidates) >= self.model_steps:
+            if used_budget + len(candidates) >= self._max_tool_calls():
                 break
             name = (call.get("function") or {}).get("name") or ""
             try:
@@ -977,7 +981,7 @@ class ModelLoopDispatchMixin:
             if (turn.get("forced_summary_at") and turn.get("forced_summary_kind") in {"read", "tools"}
                     and taken >= turn["forced_summary_at"]):
                 break
-            if turn.get("tool_calls", 0) >= self.model_steps:
+            if turn.get("tool_calls", 0) >= self._max_tool_calls():
                 break
             failed_before = turn.setdefault("failed_reads", {}).get(call_key)
             if failed_before is not None:
@@ -991,7 +995,7 @@ class ModelLoopDispatchMixin:
                 before_epoch = s.obs.epoch if s.obs is not None else None
             t_commit = time.monotonic()
             turn["tool_calls"] = turn.get("tool_calls", 0) + 1
-            if turn["tool_calls"] >= self.model_steps and "forced_summary_at" not in turn:
+            if turn["tool_calls"] >= self._max_tool_calls() and "forced_summary_at" not in turn:
                 turn["forced_summary_at"] = taken
                 turn["forced_summary_kind"] = "tools"
             turn["runtime_used"] = True

@@ -88,8 +88,10 @@ from ..writes.write_intent import WriteIntent, classify_write_intent, preceding_
 from .actor_knowledge import ActorKnowledge, QueryParametersError
 from .domain_toolpacks import YUDAO_DEFERRED_DOM_TOOLS, is_yudao_hub_route
 from .page_prompts import (
+    MAX_TOOL_CALLS,
     MODEL_STEPS,
     PAGE_DELIVERY_RULES,
+    STEP_BUDGET,
     TABLE_READ_RULES,
     TOOLS,
     SlimTurnContext,
@@ -1765,6 +1767,7 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
         self._date_override, self._time_zone = today, time_zone
         self.conventions = tuple(conventions or ())
         kwargs.setdefault("model_steps", MODEL_STEPS)
+        kwargs.setdefault("max_tool_calls", MAX_TOOL_CALLS)
         kwargs.setdefault("verify", False)
         application, goal_port = kwargs["application"], kwargs["goal_port"]
         self.knowledge = knowledge

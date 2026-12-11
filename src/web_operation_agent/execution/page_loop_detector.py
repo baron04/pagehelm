@@ -30,8 +30,8 @@ _TAG_OPEN_RE = re.compile(r"<[A-Za-z][^>]*>")
 _EPHEMERAL_INLINE_ATTR_RE = re.compile(
     r'\s+(?:id|aria-controls|aria-owns|aria-labelledby|aria-describedby|for)=(?:"[^"]*"|\'[^\']*\'|[^\s/>]+)'
 )
-_SCROLL_CONTAINER_PX_RE = re.compile(r"\b(scroll_up_px|scroll_down_px)=(\d+)\b")
-_DATA_SCROLLABLE_PX_RE = re.compile(r"\b(top|bottom|left|right)=(\d+)\b")
+_SCROLL_CONTAINER_PX_RE = re.compile(r"\b(scroll_up_px|scroll_down_px)=(\d{1,9})\b")
+_DATA_SCROLLABLE_PX_RE = re.compile(r"\b(top|bottom|left|right)=(\d{1,9})\b")
 _DATA_SCROLLABLE_ATTR_RE = re.compile(r'data-scrollable="([^"]*)"')
 _TRANSIENT_LOOP_ERRORS = _TRANSIENT_FAILURES | frozenset({"stale_ref"})
 _SEMANTIC_ELEMENT_ATTRS = (
@@ -116,8 +116,9 @@ def _observation_scroll_buckets(
         attrs = getattr(elem, "attrs", None) or {}
         for key in ("scroll_up_px", "scroll_down_px"):
             raw = attrs.get(key)
-            if raw is not None and str(raw).isdigit():
-                buckets.append((key, int(raw) // _SCROLL_BUCKET_PX))
+            raw_text = str(raw).strip() if raw is not None else ""
+            if raw_text.isascii() and raw_text.isdigit() and len(raw_text) <= 9:
+                buckets.append((key, int(raw_text) // _SCROLL_BUCKET_PX))
     return tuple(buckets)
 
 
@@ -418,6 +419,11 @@ class PageLoopDetector:
     """
 
     seen_edges: set[tuple[str, tuple]] = field(default_factory=set)
+    edge_dest: dict[tuple[str, tuple], str] = field(default_factory=dict)
+    edge_revisits: dict[tuple[str, tuple], int] = field(default_factory=dict)
+    state_last_obs_seq: dict[str, int] = field(default_factory=dict)
+    obs_seq: int = 0
+    consecutive_noop_observes: int = 0
     visited_states: set[str] = field(default_factory=set)
     visited_structs: set[str] = field(default_factory=set)
     revisit_streak: int = 0
@@ -433,6 +439,11 @@ class PageLoopDetector:
 
     def _reset_trajectory(self, obs=None) -> None:
         self.seen_edges.clear()
+        self.edge_dest.clear()
+        self.edge_revisits.clear()
+        self.state_last_obs_seq.clear()
+        self.obs_seq = 0
+        self.consecutive_noop_observes = 0
         self.visited_states.clear()
         self.visited_structs.clear()
         self.revisit_streak = 0
@@ -440,7 +451,9 @@ class PageLoopDetector:
         self.goto_route_counts.clear()
         self.seen_routes.clear()
         if obs is not None:
-            self.visited_states.add(semantic_state_digest(obs))
+            sem = semantic_state_digest(obs)
+            self.visited_states.add(sem)
+            self.state_last_obs_seq[sem] = 0
             self.visited_structs.add(structural_state_digest(obs))
             route = _observation_route_key(obs)
             if route:
@@ -484,16 +497,24 @@ class PageLoopDetector:
                 if sig not in self.seen_progress_reads:
                     self.seen_progress_reads.add(sig)
                     read_progress = True
-        if major_progress or read_progress:
+        if major_progress:
             self._reset_trajectory(obs)
             self.consecutive_stalls = 0
-            if major_progress and turn.get("stalled_summary_at") is None:
+            if turn.get("stalled_summary_at") is None:
                 self.total_stalls = 0
                 turn["stalled"] = 0
             return True
+        if read_progress:
+            # Unseen non-empty reads forgive consecutive stalls and wandering streak,
+            # but preserve seen_edges/action_history/goto_route_counts so interleaved
+            # reads cannot bypass page loop detection.
+            self.consecutive_stalls = 0
+            self.revisit_streak = 0
+            self.consecutive_noop_observes = 0
+            return True
         return False
 
-    def check_before(self, *, name: str, args: dict, target, obs, turn, taken: int) -> LoopVerdict:
+    def check_before(self, *, name: str, args: dict, target, obs, turn, taken: int, channel=None) -> LoopVerdict:
         """Pre-dispatch guard against exact edge revisits, noisy periodic cycles, and goto loops."""
         # Mirror externally pre-seeded turn["stalled"] into total_stalls only; never overwrite consecutive_stalls.
         self.total_stalls = max(self.total_stalls, int(turn.get("stalled", 0)))
@@ -502,10 +523,41 @@ class PageLoopDetector:
         pre_sem = semantic_state_digest(obs)
         if not self.visited_states and obs is not None:
             self.visited_states.add(pre_sem)
+            self.state_last_obs_seq[pre_sem] = self.obs_seq
             self.visited_structs.add(structural_state_digest(obs))
             route = _observation_route_key(obs)
             if route:
                 self.seen_routes.add(route)
+        if name == "observe":
+            latest_env = getattr(channel, "latest_observation_envelope", None) if channel is not None else None
+            latest_obs = getattr(latest_env, "observation", None) if latest_env is not None else None
+            if latest_obs is not None and semantic_state_digest(latest_obs) != pre_sem:
+                self.consecutive_noop_observes = 0
+                return LoopVerdict("allow")
+            if self.consecutive_noop_observes < 2:
+                return LoopVerdict("allow")
+            self.consecutive_stalls += 1
+            self.total_stalls += 1
+            turn["stalled"] = self.total_stalls
+            if self.consecutive_stalls > _CONSECUTIVE_STALL_LIMIT or self.total_stalls > _TOTAL_STALL_LIMIT:
+                return LoopVerdict("block", "same_edge")
+            if self.consecutive_stalls >= _CONSECUTIVE_STALL_LIMIT or self.total_stalls >= _TOTAL_STALL_LIMIT:
+                if turn.get("stalled_summary_at") is None:
+                    turn["stalled_summary_at"] = taken
+                return LoopVerdict(
+                    "force_finish",
+                    "same_edge",
+                    "未执行：已连续多次重复检查当前页面但页面状态未发生变化。"
+                    "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。",
+                )
+            trace_block = _format_untrusted_trace([], repeated="检查当前页面")
+            return LoopVerdict(
+                "nudge",
+                "same_edge",
+                "未执行：已连续多次重复检查当前页面，页面状态未发生变化。\n"
+                f"{trace_block}\n"
+                "请直接基于当前观察执行下一步页面操作、改用只读查询工具，或调用 finish 如实说明。",
+            )
         action_key = semantic_action_key(name, args, target, obs)
         desc = _step_descriptor(name, args, target)
 
@@ -534,7 +586,20 @@ class PageLoopDetector:
                 )
 
         # Layer 1 exact (semantic_state, semantic_action) edge revisit.
-        if (pre_sem, action_key) in self.seen_edges:
+        edge = (pre_sem, action_key)
+        if edge in self.seen_edges:
+            # Allow one re-check when the edge genuinely transitioned to another view
+            # whose full observation has since been elided from the 2-observation context
+            # window (e.g. A->B->C->A->B tab review or closing and reopening a dialog).
+            dest_sem = self.edge_dest.get(edge)
+            dest_evicted = (
+                dest_sem is not None
+                and dest_sem != pre_sem
+                and (self.obs_seq - self.state_last_obs_seq.get(dest_sem, 0)) >= 2
+            )
+            if dest_evicted and self.edge_revisits.get(edge, 0) == 0 and self.revisit_streak < 3:
+                self.edge_revisits[edge] = 1
+                return LoopVerdict("allow")
             self.consecutive_stalls += 1
             self.total_stalls += 1
             turn["stalled"] = self.total_stalls
@@ -554,12 +619,11 @@ class PageLoopDetector:
                     reason_lead + "下一步只允许调用 finish：把已核实的数据照实写出，未完成的页面部分用 cannot 如实说明。",
                 )
             last_idx = None
-            if name != "observe":
-                for i in range(len(self.action_history) - 1, -1, -1):
-                    h_pre, h_action, _, _ = self.action_history[i]
-                    if h_pre == pre_sem and h_action == action_key:
-                        last_idx = i
-                        break
+            for i in range(len(self.action_history) - 1, -1, -1):
+                h_pre, h_action, _, _ = self.action_history[i]
+                if h_pre == pre_sem and h_action == action_key:
+                    last_idx = i
+                    break
             if last_idx is not None and last_idx < len(self.action_history) - 1:
                 cycle_descs = [d for _, _, _, d in self.action_history[last_idx:]]
                 trace_block = _format_untrusted_trace(cycle_descs, repeated=desc)
@@ -620,15 +684,40 @@ class PageLoopDetector:
         """Post-dispatch trajectory recording, recovery forgiveness, revisit streak, and soft nudges."""
         if getattr(result, "error_code", "") in _TRANSIENT_LOOP_ERRORS:
             return LoopVerdict("allow")
+        if (
+            getattr(result, "dispatch", "") == "not_dispatched"
+            and getattr(result, "state", "") == "refused"
+            and getattr(result, "error_code", "") == "invalid_target"
+        ):
+            # Pre-dispatch target validation refusals (e.g. row_binding_unreadable)
+            # never touched the browser and may carry explicit recovery guidance
+            # (re-observe / ground target, then retry).
+            return LoopVerdict("allow")
         pre_sem = semantic_state_digest(pre_obs)
         if not self.visited_states and pre_obs is not None:
             self.visited_states.add(pre_sem)
+            self.state_last_obs_seq[pre_sem] = self.obs_seq
             self.visited_structs.add(structural_state_digest(pre_obs))
             pre_route = _observation_route_key(pre_obs)
             if pre_route:
                 self.seen_routes.add(pre_route)
         post_sem = semantic_state_digest(post_obs)
         post_struct = structural_state_digest(post_obs)
+        if name == "observe":
+            if post_obs is not None:
+                self.obs_seq += 1
+                self.state_last_obs_seq[post_sem] = self.obs_seq
+                self.visited_states.add(post_sem)
+                self.visited_structs.add(post_struct)
+            if pre_obs is not None and getattr(pre_obs, "render_state", "") == "pending":
+                self.consecutive_noop_observes = 0
+            elif post_sem != pre_sem:
+                self.consecutive_noop_observes = 0
+                self.consecutive_stalls = 0
+            else:
+                self.consecutive_noop_observes += 1
+            return LoopVerdict("allow")
+        self.consecutive_noop_observes = 0
         action_key = semantic_action_key(name, args, target, pre_obs)
         desc = _step_descriptor(name, args, target)
 
@@ -640,18 +729,21 @@ class PageLoopDetector:
             self.goto_route_counts.clear()
         novel_struct = post_obs is not None and post_struct not in self.visited_structs
         if post_obs is not None:
+            self.obs_seq += 1
+            self.state_last_obs_seq[post_sem] = self.obs_seq
             self.visited_structs.add(post_struct)
         goto_route = goto_cycle_route(name, args)
         if goto_route and not turn.get("handoff"):
             self.goto_route_counts[goto_route] = self.goto_route_counts.get(goto_route, 0) + 1
 
-        if not (name == "observe" and pre_obs is not None and getattr(pre_obs, "render_state", "") == "pending"):
-            self.seen_edges.add((pre_sem, action_key))
+        edge = (pre_sem, action_key)
+        self.seen_edges.add(edge)
+        if post_obs is not None:
+            self.edge_dest[edge] = post_sem
 
-        if name != "observe":
-            self.action_history.append((pre_sem, action_key, post_struct, desc))
-            if len(self.action_history) > 32:
-                del self.action_history[:-32]
+        self.action_history.append((pre_sem, action_key, post_struct, desc))
+        if len(self.action_history) > 32:
+            del self.action_history[:-32]
 
         # Layer 1 aperiodic wandering detector + post-recovery consecutive_stalls forgiveness.
         if getattr(result, "state", "") == "completed" and name not in {"scroll", "observe"}:

@@ -10,7 +10,9 @@ from .model_page_policy import (
     NativePageReview,
 )
 from .page_prompts import (
+    MAX_TOOL_CALLS,
     MODEL_STEPS,
+    STEP_BUDGET,
     SlimTurnContext,
     conventions_text,
     page_text,
@@ -33,7 +35,9 @@ from .slim_loop import (
 
 __all__ = [
     "ActorKnowledge",
+    "MAX_TOOL_CALLS",
     "MODEL_STEPS",
+    "STEP_BUDGET",
     "MethodFencedPageActions",
     "MethodFencedPageReview",
     "ModelPageGoalPort",

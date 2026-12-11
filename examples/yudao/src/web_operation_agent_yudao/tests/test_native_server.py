@@ -233,7 +233,8 @@ class NativeHostTests(unittest.TestCase):
             host.bootstrap("synthetic-a", "1", "normal-host-defaults")
         executor = host._sessions[("1", "1", "normal-host-defaults")].session.runner.executor
         self.assertEqual(executor.model_steps, 24)
-        self.assertEqual(executor.config.step_budget, 24)
+        self.assertEqual(executor.max_tool_calls, 36)
+        self.assertEqual(executor.config.step_budget, 36)
         self.assertEqual(executor.config.wall_budget_s, 120)
         self.assertEqual(self.chat.call_args.args[0].run_input_token_abort, 16_000_000)
         self.assertTrue(host.config.native_submit)

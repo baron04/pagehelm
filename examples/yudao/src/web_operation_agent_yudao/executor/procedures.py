@@ -559,7 +559,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
     # -- the page, through the executor's own dispatch ------------------------------------
     def _settled(self, s, *, path: str = "", waits: int = 4) -> str:
         """Let the page finish what the last step started before it is read again."""
-        looks, last = 0, None
+        looks, last, unproved_ready = 0, None, 0
         history = s.page.action_observations()
         if history and history[-1].to_json() == s.obs.to_json():
             for obs in history[:-1]:
@@ -571,11 +571,15 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                     looks, last = 0, None
         for _ in range(waits + _STILL_LOOKS):
             obs = s.obs
-            arrived = not path or (urlsplit(obs.url).path == path and obs.page_route == path)
-            if arrived and obs.render_state == "blocked":
+            on_path = not path or urlsplit(obs.url).path == path
+            # Blocked pages deliberately withhold `page_route` (fail-closed in page-facts.js);
+            # detect arrival by URL path so blocked errors surface immediately instead of waiting.
+            if on_path and obs.render_state == "blocked":
                 return "blocked"
+            arrived = on_path and (not path or obs.page_route == path)
             ready = arrived and obs.render_state != "pending" and (not path or obs.render_state == "ready")
             if ready:
+                unproved_ready = 0
                 shown = _shown(obs)
                 if shown == last:
                     return "still"
@@ -584,6 +588,15 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                 looks, last = looks + 1, shown
             else:
                 looks, last = 0, None
+                # When the URL matches and the page is stably ready (not pending/loading)
+                # yet the app reports no route at all (e.g. 403/404 error component or
+                # custom viewKey), cap at 2 waits (3s) instead of burning the full budget.
+                if path and on_path and obs.render_state == "ready" and not obs.page_route:
+                    unproved_ready += 1
+                    if unproved_ready >= 3:
+                        return "waiting"
+                else:
+                    unproved_ready = 0
             if s.page.execute("wait_for", {"ms": _LOOK_MS if ready else _PENDING_MS, "until": "ready"}).state != "completed":
                 return "gone"
         return "waiting"
@@ -1343,27 +1356,17 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             needs_target = _record_handoff_control(element)
             on_detail_route = bool(s.obs.record_route and s.obs.record_route == urlsplit(s.obs.url).path)
             if needs_target and on_detail_route:
-                try:
-                    detail_target = self._detail_handoff_target(s, request, earlier_requests=earlier_reqs)
-                except TypeError:
-                    detail_target = self._detail_handoff_target(s, request)
+                detail_target = self._detail_handoff_target(s, request, earlier_requests=earlier_reqs)
             else:
                 detail_target = False
             status_target = element.role == "switch" and self._user_status_target(s, element, request)
             list_reason = ""
             if needs_target and not on_detail_route and not detail_target and not status_target:
-                check_list = (
-                    getattr(self, "_check_list_handoff_target", None)
-                    if "_list_handoff_target" not in getattr(self, "__dict__", {})
-                    else None
-                )
+                check_list = getattr(self, "_check_list_handoff_target", None)
                 if callable(check_list):
                     list_target, list_reason = check_list(s, element, request, earlier_requests=earlier_reqs)
                 else:
-                    try:
-                        list_target = self._list_handoff_target(s, element, request, earlier_requests=earlier_reqs)
-                    except TypeError:
-                        list_target = self._list_handoff_target(s, element, request)
+                    list_target = self._list_handoff_target(s, element, request, earlier_requests=earlier_reqs)
             else:
                 list_target = False
             if not _business_handoff_ready(s.obs, element, request, detail_target=detail_target,

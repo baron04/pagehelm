@@ -806,7 +806,7 @@ class YudaoHost:
             # native writes it may also propose a loaded Skill's typed operations.
             from web_operation_agent.goal.conventions import load_conventions
             from web_operation_agent.transport.panel_view import panel_limits
-            from ..executor.slim_loop import MODEL_STEPS, ActorKnowledge, YudaoTurnExecutor
+            from ..executor.slim_loop import STEP_BUDGET, ActorKnowledge, YudaoTurnExecutor
             from ..executor.model_page_policy import NativeModelReadActions, NativeDraftSteps, ModelPageGoalPort
             page_review, page_actions = self.page_review, NativeModelReadActions
             action_options = {}
@@ -838,7 +838,7 @@ class YudaoHost:
             turn_config = replace(turn_config, action_policy=action_policy, click_policy=None,
                 max_user_answer_chars=panel_limits()["result_max_chars"])
             executor = YudaoTurnExecutor(
-                **common, config=replace(turn_config, step_budget=MODEL_STEPS),
+                **common, config=replace(turn_config, step_budget=STEP_BUDGET),
                 goal_port=model_goal, draft_steps=draft_steps,
                 mutation_prefill=mutation_prefill,
                 native_submit=native_submit, page_reads=submit_port.recent_reads,

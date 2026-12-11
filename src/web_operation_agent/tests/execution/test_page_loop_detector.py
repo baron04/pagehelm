@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
+from types import SimpleNamespace
 import unittest
 
 from web_operation_agent.execution.model_loop_contracts import LoopToolResult
@@ -315,7 +316,10 @@ class LoopDetectorBehaviorTests(unittest.TestCase):
             b, _ = _step(det, turn, name, args, pre, post, target=pre.elements[slot], taken=idx)
             self.assertEqual(b.action, "allow")
 
-        v = det.check_before(name="click", args={"index": 3}, target=s_a2.elements[2], obs=s_a2, turn=turn, taken=7)
+        # Resetting back to the evicted empty state is allowed once, then re-typing the same query
+        # returns to the still-in-context state and immediately triggers the cycle diagnostic nudge.
+        self.assertEqual(_step(det, turn, "click", {"index": 3}, s_a2, s_reset, target=s_a2.elements[2], taken=7)[0].action, "allow")
+        v = det.check_before(name="input", args={"index": 1, "text": "Acme"}, target=s_reset.elements[0], obs=s_reset, turn=turn, taken=8)
         self.assertEqual((v.action, v.reason), ("nudge", "same_edge"))
         self.assertIn("检测到页面操作循环", v.message)
 
@@ -350,12 +354,58 @@ class LoopDetectorBehaviorTests(unittest.TestCase):
         det, turn = PageLoopDetector(), {"stalled": 0}
         pending = _obs(1, render_state="pending")
         ready = _obs(2, elements=[ElementRef("e1", "button", "Save", "button", 2)])
+        changed = _obs(3, content="async updated", elements=[ElementRef("e1", "button", "Save", "button", 3)])
         for i in range(1, 5):
             self.assertEqual(_step(det, turn, "observe", {}, pending, pending, taken=i)[0].action, "allow")
+        # P1-2: 1st & 2nd ready observes reach the browser so async/user DOM changes are never hidden.
         self.assertEqual(_step(det, turn, "observe", {}, ready, ready, taken=5)[0].action, "allow")
-        self.assertEqual(det.check_before(name="observe", args={}, target=None, obs=ready, turn=turn, taken=6).action, "nudge")
-        self.assertEqual(_step(det, turn, "highlight", {"index": 1, "answer": "a"}, ready, ready, target=ready.elements[0], taken=7)[0].action, "allow")
-        self.assertEqual(det.check_before(name="highlight", args={"index": 1, "answer": "other"}, target=ready.elements[0], obs=ready, turn=turn, taken=8).action, "nudge")
+        self.assertEqual(_step(det, turn, "observe", {}, ready, changed, taken=6)[0].action, "allow")
+        # Channel holding a fresher observation than stale server `s.obs` resets noop observe count.
+        self.assertEqual(_step(det, turn, "observe", {}, changed, changed, taken=7)[0].action, "allow")
+        self.assertEqual(_step(det, turn, "observe", {}, changed, changed, taken=8)[0].action, "allow")
+        stale_ch = SimpleNamespace(latest_observation_envelope=SimpleNamespace(observation=ready))
+        self.assertEqual(det.check_before(name="observe", args={}, target=None, obs=changed, turn=turn, taken=9, channel=stale_ch).action, "allow")
+        # 3rd consecutive truly unchanged ready observe is nudged.
+        self.assertEqual(_step(det, turn, "observe", {}, changed, changed, taken=10)[0].action, "allow")
+        self.assertEqual(_step(det, turn, "observe", {}, changed, changed, taken=11)[0].action, "allow")
+        self.assertEqual(det.check_before(name="observe", args={}, target=None, obs=changed, turn=turn, taken=12).action, "nudge")
+        # P2-1: pre-dispatch invalid_target refusal does not poison seen_edges for retry after observe.
+        refused = LoopToolResult("re-observe", kind="page", state="refused", dispatch="not_dispatched", error_code="invalid_target")
+        self.assertEqual(_step(det, turn, "highlight", {"index": 1}, ready, ready, target=ready.elements[0], result=refused, taken=13)[0].action, "allow")
+        self.assertEqual(_step(det, turn, "highlight", {"index": 1, "answer": "a"}, ready, ready, target=ready.elements[0], taken=14)[0].action, "allow")
+        self.assertEqual(det.check_before(name="highlight", args={"index": 1, "answer": "other"}, target=ready.elements[0], obs=ready, turn=turn, taken=15).action, "nudge")
+
+    def test_huge_digits_in_page_content_never_crash_scroll_quantizer(self):
+        # P0-1: >4300 digit strings in untrusted page text or element attrs must never raise ValueError.
+        huge = "9" * 5000
+        hostile = _obs(
+            1,
+            content=f'备注 scroll_up_px={huge} <div data-scrollable="top={huge}">x</div>',
+            elements=[ElementRef("e1", "button", "Go", "button", 1, attrs={"scroll_down_px": huge, "scroll_up_px": "²"})],
+        )
+        det, turn = PageLoopDetector(), {"stalled": 0}
+        self.assertEqual(det.check_before(name="goto", args={"path": "/crm/customer"}, target=None, obs=hostile, turn=turn, taken=1).action, "allow")
+
+    def test_evicted_tab_revisit_and_reopened_dialog_refill_allowed_once_without_breaking_loop_cap(self):
+        # P1-3: A -> B -> C -> A -> B (B evicted from 2-obs window) allowed once; continuing to loop still caught.
+        det, turn = PageLoopDetector(), {"stalled": 0}
+        s_a, s_b, s_c = _tab_obs(1, "Tab A", revision=1), _tab_obs(2, "Tab B", revision=2), _tab_obs(3, "Tab C", revision=3)
+        self.assertEqual(_step(det, turn, "click", {"index": 5}, s_a, s_b, target=s_a.elements[4], taken=1)[0].action, "allow")
+        self.assertEqual(_step(det, turn, "click", {"index": 6}, s_b, s_c, target=s_b.elements[5], taken=2)[0].action, "allow")
+        self.assertEqual(_step(det, turn, "click", {"index": 4}, s_c, s_a, target=s_c.elements[3], taken=3)[0].action, "allow")
+        self.assertEqual(_step(det, turn, "click", {"index": 5}, s_a, s_b, target=s_a.elements[4], taken=4)[0].action, "allow")
+        self.assertEqual(turn["stalled"], 0)
+        # Reopening a closed dialog and filling the same field is allowed once.
+        det2, turn2 = PageLoopDetector(), {"stalled": 0}
+        list_obs = _obs(1, content="list", elements=[ElementRef("e1", "button", "新增", "button", 1)])
+        d_open = _obs(2, content="dialog", elements=[ElementRef("e2", "textbox", "名称", "input", 2, attrs={"value": "", "form_scope": "dialog:新建"}), ElementRef("e3", "button", "关闭", "button", 2)])
+        d_fill = _obs(3, content="dialog", elements=[ElementRef("e2", "textbox", "名称", "input", 3, attrs={"value": "甲", "form_scope": "dialog:新建"}), ElementRef("e3", "button", "关闭", "button", 3)])
+        _step(det2, turn2, "click", {"index": 1}, list_obs, d_open, target=list_obs.elements[0], taken=1)
+        _step(det2, turn2, "input", {"index": 2, "text": "甲"}, d_open, d_fill, target=d_open.elements[0], taken=2)
+        _step(det2, turn2, "click", {"index": 3}, d_fill, list_obs, target=d_fill.elements[1], taken=3)
+        self.assertEqual(_step(det2, turn2, "click", {"index": 1}, list_obs, d_open, target=list_obs.elements[0], taken=4)[0].action, "allow")
+        self.assertEqual(_step(det2, turn2, "input", {"index": 2, "text": "甲"}, d_open, d_fill, target=d_open.elements[0], taken=5)[0].action, "allow")
+        self.assertEqual(turn2["stalled"], 0)
 
     def test_single_step_noop_feedback_and_untrusted_fencing_sanitization(self):
         # Single-step no-op vs multi-step cycle classification + standalone fence lines.
@@ -538,11 +588,12 @@ class NonFalsePositiveWorkflowTests(unittest.TestCase):
         _step(det, turn, "click", {"index": 4}, s_b, s_a, target=s_b.elements[3], taken=5)
         self.assertEqual(det.check_before(name="click", args={"index": 5}, target=s_a.elements[4], obs=s_a, turn=turn, taken=6).action, "nudge")
 
-        # Unseen non-empty read resets trajectory & consecutive_stalls while preserving total_stalls.
+        # P2-8: Unseen non-empty read resets consecutive_stalls while preserving total_stalls
+        # and seen_edges so interleaved reads cannot evade page loop detection.
         read_res = LoopToolResult("2 rows", kind="read", state="completed", read_key="r:/items", read_count=2)
         self.assertTrue(det.note_progress(turn, tool_name="call_api", args={"path": "/items"}, result=read_res, obs=s_a))
         self.assertEqual((det.consecutive_stalls, turn["stalled"]), (0, 1))
-        self.assertEqual(_step(det, turn, "click", {"index": 5}, s_a, s_b, target=s_a.elements[4], taken=7)[0].action, "allow")
+        self.assertEqual(det.check_before(name="click", args={"index": 5}, target=s_a.elements[4], obs=s_a, turn=turn, taken=7).action, "nudge")
 
         # New semantic handoff resets both; subsequent noisy tick or revision-only re-handoff does NOT re-trigger.
         turn["handoff"] = ("fp-handoff-rev1", "form ready")
@@ -563,19 +614,22 @@ class ModelLoopIntegrationTests(unittest.TestCase):
             fx.state.obs = _tab_obs(rev[0], tab, revision=rev[0], ref_offset=rev[0] * 10)
             return LoopToolResult(f"switched to {tab}", kind="page", dispatch="acknowledged")
 
-        # Cycle 1 shifts refs (0 -> 20 -> 30 -> 40); Cycle 2 repeats Tab B at shifted index 45 != 5.
+        # Cycle 1 explores A->B->C->A; evicted re-check allows A->B->C once, then C->A
+        # and repeats trigger same_edge nudge -> nudge -> force_finish with shifted refs.
         replies = [
             _reply(_call("click", "c1", index=5)),
             _reply(_call("click", "c2", index=26)),
             _reply(_call("click", "c3", index=34)),
             _reply(_call("click", "c4", index=45)),
-            _reply(_call("click", "c5", index=45)),
-            _reply(_call("click", "c6", index=45)),
+            _reply(_call("click", "c5", index=56)),
+            _reply(_call("click", "c6", index=64)),
+            _reply(_call("click", "c7", index=64)),
+            _reply(_call("click", "c8", index=64)),
             _reply(_call("finish", "f1", status="cannot", answer="未找到目标记录")),
         ]
         fx = _LoopExecutor(replies, handler, initial_obs=_tab_obs(1, "Tab A", revision=1))
         self.assertEqual(fx.run("查找目标记录"), "未找到目标记录")
-        self.assertEqual((fx.state.terminal_reason, len(fx.invoked), fx.state.chat.offered_tools[-1]), ("agent_refused", 3, ["finish"]))
+        self.assertEqual((fx.state.terminal_reason, len(fx.invoked), fx.state.chat.offered_tools[-1]), ("agent_refused", 5, ["finish"]))
         loop_events = [facts for event, facts in fx.events if event == "page_loop_detected"]
         self.assertEqual([f["action"] for f in loop_events], ["nudge", "nudge", "force_finish"])
         for facts in loop_events:
@@ -595,18 +649,20 @@ class ModelLoopIntegrationTests(unittest.TestCase):
             _reply(_call("click", "c1", index=5)),
             _reply(_call("click", "c2", index=6)),
             _reply(_call("click", "c3", index=4)),
-            _reply(_call("click", "c4", index=5)),  # hits fenced diagnostic nudge
+            _reply(_call("click", "c4", index=5)),
+            _reply(_call("click", "c5", index=6)),
+            _reply(_call("click", "c6", index=4)),  # hits fenced diagnostic nudge
             _reply(_call("call_api", "r1", path="/alt")),
             _reply(_call("finish", "f1", status="done", answer="已通过查询接口找到目标记录 #99")),
         ]
         fx = _LoopExecutor(replies, handler, initial_obs=_tab_obs(1, "Tab A", revision=1))
         self.assertEqual(fx.run("查找目标记录"), "已通过查询接口找到目标记录 #99")
-        self.assertEqual((fx.state.terminal_reason, [n for n, _ in fx.invoked]), ("", ["click", "click", "click", "call_api"]))
+        self.assertEqual((fx.state.terminal_reason, [n for n, _ in fx.invoked]), ("", ["click", "click", "click", "click", "click", "call_api"]))
         nudge_msgs = [m["content"] for m in fx._messages if m.get("role") == "tool" and "检测到页面操作循环" in m.get("content", "")]
         self.assertEqual(len(nudge_msgs), 1)
         self.assertIn("BEGIN_UNTRUSTED_APPLICATION_DATA", nudge_msgs[0].splitlines())
         self.assertIn("END_UNTRUSTED_APPLICATION_DATA", nudge_msgs[0].splitlines())
-        self.assertIn("点击「Tab B」 → 点击「Tab C」 → 点击「Tab A」", nudge_msgs[0])
+        self.assertIn("点击「Tab A」 → 点击「Tab B」 → 点击「Tab C」", nudge_msgs[0])
 
     def test_noisy_dom_periodic_cycle_escalates_to_finish_only_in_model_loop(self):
         rev, tabs = [1], {4: "Tab A", 5: "Tab B", 6: "Tab C"}

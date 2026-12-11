@@ -375,8 +375,8 @@ class FormPickerAndAmbiguityGuardTests(unittest.TestCase):
         procs._ctx = lambda: NS(current_request="录入一张收字凭证", executor_turn={}, turn_tables=None, explicit_sort=False)
         procs._element = lambda st, idx: next((e for e in st.obs.elements if e.ref == f"e{idx}"), None)
         procs._pre_handoff_refusal = lambda st, pt, el, request_text="": None
-        procs._list_handoff_target = lambda st, el, req: False
-        procs._detail_handoff_target = lambda st, req: False
+        procs._list_handoff_target = lambda st, el, req, **_k: False
+        procs._detail_handoff_target = lambda st, req, **_k: False
         procs._act = lambda st, action, args: None
         s = NS(obs=obs, audit=lambda *a, **k: None)
         turn = {}

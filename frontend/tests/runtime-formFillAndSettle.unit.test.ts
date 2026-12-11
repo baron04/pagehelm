@@ -334,6 +334,15 @@ describe('ACC-04(b,c,d): scroll room hints, async option probe, and resilient pa
       window.clearTimeout(timer)
     }
 
+    // Default wait_for(until=ready) preserves a 150ms quiet floor when quietMs is omitted.
+    const floorStart = Date.now()
+    await expect(executeCommand(
+      {command_id: 'wfloor', action: 'wait_for', args: {ms: 600, until: 'ready'}, expect_navigation: false},
+      () => ({} as unknown as Page),
+      {},
+    )).resolves.toEqual({success: true, message: 'wait settled'})
+    expect(Date.now() - floorStart).toBeGreaterThanOrEqual(135)
+
     // ms: 0 returns immediately without defaulting to 1000ms.
     const zeroStart = Date.now()
     await expect(executeCommand(
@@ -377,7 +386,7 @@ describe('ACC-04(b,c,d): scroll room hints, async option probe, and resilient pa
     let routeReady = false
     let cacheRuns = 0
     let routeChecks = 0
-    const readyTimer = window.setTimeout(() => { routeReady = true }, 120)
+    const readyTimer = window.setTimeout(() => { routeReady = true }, 220)
     try {
       const loadedCtx = {
         config: {},

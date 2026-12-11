@@ -20,8 +20,12 @@ from ..writes.live_forms import SUBMIT_WORDS, plain
 from ..writes.write_intent import WriteIntent
 from .domain_toolpacks import SWITCH_DOMAIN_SCHEMA
 
-#: Requests a turn may make of the model for its steps; the check at the end is extra.
+#: Model decision rounds a turn may take; completion verification and tool calls are budgeted separately.
 MODEL_STEPS = 24
+#: Per-turn tool execution ceiling (decoupled from MODEL_STEPS so parallel reads and multi-line forms fit cleanly).
+MAX_TOOL_CALLS = 36
+#: Shared runtime step budget (includes verification and correction requests alongside MODEL_STEPS).
+STEP_BUDGET = 36
 #: Bound the native batch to the existing form handoff's twenty entered fields.
 _FORM_BATCH_FIELDS = 20
 #: How long a page is left alone before it is looked at again: while something it reads is

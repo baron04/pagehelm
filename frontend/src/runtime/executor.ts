@@ -19,6 +19,8 @@ import type {ActionCommand, RuntimeConfig} from './types'
 import browserContract from '@contract/browser_contract.json'
 
 const MAX_WAIT_MS = 10_000
+/** Floor quiet window for `wait_for({until: 'ready'})` so pre-existing async work has time to land. */
+const WAIT_FOR_READY_QUIET_MS = 150
 const MAX_SCROLL_PAGES = browserContract.scroll.max_pages
 /** Time kept back from an action's deadline so its result can still reach the server. */
 const RESULT_POST_RESERVE_MS = 500
@@ -190,11 +192,11 @@ export async function executeCommand(command: ActionCommand, access: PageAccess,
         return {success: true, message: 'wait completed'}
       }
       if (until === 'ready') {
-        const baseQuiet = settleOptions?.quietMs ?? DEFAULT_SETTLE_QUIET_MS
+        const baseQuiet = settleOptions?.quietMs ?? Math.max(DEFAULT_SETTLE_QUIET_MS, WAIT_FOR_READY_QUIET_MS)
         const watch = beginPageSettleWatch({
           ...settleOptions,
+          quietMs: waitMs < baseQuiet ? Math.max(10, waitMs) : baseQuiet,
           maxWaitMs: waitMs,
-          ...(waitMs < baseQuiet ? {quietMs: Math.max(10, waitMs)} : {}),
         })
         try {
           const result = await watch.settle()

@@ -563,7 +563,7 @@ class ActionFeedbackTests(unittest.TestCase):
         procedures._act = lambda *_a, **_k: None
         procedures._settled = lambda *_a, **_k: None
         for target_bound in (False, True):
-            procedures._detail_handoff_target = lambda *_a: target_bound
+            procedures._detail_handoff_target = lambda *_a, **_k: target_bound
             result = procedures._tool(context, "click", {"index":12,"answer":"已切换"}, {})
             self.assertEqual(not target_bound, result.review_completion)
 
@@ -678,8 +678,14 @@ class SettledTests(unittest.TestCase):
 
     def test_an_opened_page_that_reports_an_error_is_not_waited_out(self):
         there = "https://synthetic.test/crm/customer"
-        self.settle(("a", "blocked", there), ("a", "ready", there), path="/crm/customer")
+        # Real frontend withholds page_route ("") when render_state is blocked.
+        self.settle(("a", "blocked", there, ""), ("a", "ready", there), path="/crm/customer")
         self.assertEqual((self.waited, self.outcome), ([], "blocked"))
+
+    def test_stably_ready_unprovable_route_caps_waits_instead_of_burning_budget(self):
+        there = "https://synthetic.test/crm/missing"
+        self.settle(*[("a", "ready", there, "")] * 8, path="/crm/missing", waits=4)
+        self.assertEqual((self.waited, self.outcome), ([("wait_for", 1500)] * 2, "waiting"))
 
     def test_a_page_whose_rendering_is_not_reported_is_not_taken_as_opened(self):
         there = "https://synthetic.test/crm/customer"

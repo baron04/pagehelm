@@ -351,6 +351,7 @@ class ModelDrivenTurnExecutor(
         run_id_factory,
         profile: ModelLoopProfile,
         model_steps=24,
+        max_tool_calls: int | None = None,
         verify=True,
         skill_knowledge=True,
         turn_traces=False,
@@ -365,6 +366,8 @@ class ModelDrivenTurnExecutor(
             raise TypeError("model-driven turns require an application profile")
         if type(model_steps) is not int or not 2 <= model_steps <= 64:
             raise ValueError("model_steps must be between 2 and 64")
+        if max_tool_calls is not None and (type(max_tool_calls) is not int or not 2 <= max_tool_calls <= 128):
+            raise ValueError("max_tool_calls must be between 2 and 128")
         self.channel = channel
         self.config = config
         self.chat = require_chat_port(chat, role="executor chat")
@@ -390,6 +393,7 @@ class ModelDrivenTurnExecutor(
             turn_events=turn_events,
         )
         self.profile, self.model_steps, self.verify = profile, model_steps, bool(verify)
+        self.max_tool_calls = max_tool_calls
         self.skill_knowledge, self.turn_traces = bool(skill_knowledge), bool(turn_traces)
         raw_scenario = str(_compat_kwargs.get("reasoning_scenario") or "routine").strip().lower()
         self.reasoning_scenario = (
@@ -1291,7 +1295,7 @@ class ModelDrivenTurnExecutor(
                 self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": "已收到。"})
                 position += 1
                 continue
-            if turn.get("tool_calls", 0) >= self.model_steps:
+            if turn.get("tool_calls", 0) >= self._max_tool_calls():
                 unseen = unseen or name
                 self._messages.append({"role": "tool", "tool_call_id": call.get("id"), "content":
                                        "未执行：本轮工具执行次数已达上限，只能汇总已核实结果。"})
@@ -1362,6 +1366,7 @@ class ModelDrivenTurnExecutor(
             if is_page_step:
                 verdict = detector.check_before(
                     name=name, args=args, target=target, obs=pre_obs, turn=turn, taken=taken,
+                    channel=getattr(self, "channel", None),
                 )
                 if verdict.action == "block":
                     record_check_fired(
@@ -1395,7 +1400,7 @@ class ModelDrivenTurnExecutor(
             before_epoch = s.obs.epoch if s.obs is not None else None
             tool_started = time.monotonic()
             turn["tool_calls"] = turn.get("tool_calls", 0) + 1
-            if turn["tool_calls"] >= self.model_steps and "forced_summary_at" not in turn:
+            if turn["tool_calls"] >= self._max_tool_calls() and "forced_summary_at" not in turn:
                 turn["forced_summary_at"] = taken
                 turn["forced_summary_kind"] = "tools"
             observe_suppressed = False
