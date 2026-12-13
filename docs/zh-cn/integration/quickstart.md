@@ -77,7 +77,7 @@ AGENT_MODEL_SELF_HOSTED=true
 
 ## 三、启动本地参考环境（`./local`）
 
-`./local` 默认启动单个隔离的 Docker Compose 槽位（槽位 1，地址 `http://localhost:40001`）；如需并行测评或 A/B 对照，可按机器算力通过 `--env N`（任意正整数）动态扩展更多槽位：
+`./local` 默认启动单个隔离的 Docker Compose 槽位（槽位 1，地址 `http://localhost:40001`）；如需并行评估或 A/B 对照，可按机器算力通过 `--env N`（任意正整数）动态扩展更多槽位：
 
 | 用法 | 启动命令 | 默认浏览器地址 | Compose 项目名 |
 | --- | --- | --- | --- |

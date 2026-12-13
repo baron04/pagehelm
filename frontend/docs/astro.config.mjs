@@ -116,9 +116,9 @@ export default defineConfig({
         },
         {
           label: 'Evaluation',
-          translations: { 'zh-cn': '测评与验证' },
+          translations: { 'zh-cn': '评估与验证' },
           items: [
-            { label: 'Evaluation & Verification', translations: { 'zh-cn': '测评方法与工具指南' }, slug: 'evaluation/methodology-and-harness' },
+            { label: 'Evaluation & Verification', translations: { 'zh-cn': '评估方法与工具指南' }, slug: 'evaluation/methodology-and-harness' },
           ],
         },
         {
