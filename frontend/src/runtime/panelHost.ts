@@ -332,7 +332,11 @@ export class PanelHost implements PanelHostContract {
 
   /** Merge one projected page. Identity is the server's event id, so this is idempotent. */
   applyTimeline(page: Partial<TimelinePage> | null | undefined,
-                {prepend = false, version}: {prepend?: boolean; version?: number} = {}): boolean {
+                {prepend = false, version, settleIdleDraft = true}: {
+                  prepend?: boolean
+                  version?: number
+                  settleIdleDraft?: boolean
+                } = {}): boolean {
     if (version !== undefined && version !== this.revision) return false
     const incoming = Array.isArray(page?.entries) ? page.entries : []
     // The agent restarted, or the session ended and the next message made another: the new
@@ -395,7 +399,7 @@ export class PanelHost implements PanelHostContract {
     const draft = this.state.activeDraft
     const draftSettled = Boolean(draft && (
       entries.some(entry => entry.kind === 'result' && entry.turn_id === draft.turnId)
-      || (!prepend && !this.state.connection.busy)
+      || (settleIdleDraft && !prepend && !page?.has_newer && !this.state.connection.busy)
     ))
     this.commit({
       entries,

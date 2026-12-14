@@ -108,9 +108,10 @@ export async function refreshTimelineLoop(
     let more = true
     while (more && (allowStopped || !ctx.stopped) && ctx.panelHost === host) {
       const version = host.timelineVersion
+      const idleWhenStarted = typeof host.snapshot === 'function' ? !host.snapshot().connection.busy : true
       const page = await ctx.timeline({after: ctx.panelCursor})
       if ((!allowStopped && ctx.stopped) || ctx.panelHost !== host) return
-      if (!host.applyTimeline(page, {version})) {
+      if (!host.applyTimeline(page, {version, settleIdleDraft: idleWhenStarted})) {
         // A concurrent conversation reset (`clearTimeline()`) bumped `timelineVersion`
         // while this request was in flight; retry against the new version so callers
         // that joined this refresh still populate the reset timeline.
@@ -200,7 +201,10 @@ function scheduleTimelineRefresh(ctx: TransportClientContext, latestEventId: str
     const pending = followUpTimelineState.get(host)
     followUpTimelineState.delete(host)
     if (!pending?.dirty) return undefined
-    if (!pending.cursor || ctx.panelCursor !== pending.cursor) {
+    const idleWithDraft = typeof host.snapshot === 'function'
+      && !host.snapshot().connection.busy
+      && Boolean(host.snapshot().activeDraft)
+    if (!pending.cursor || ctx.panelCursor !== pending.cursor || idleWithDraft) {
       return ctx.refreshTimeline().catch(() => {})
     }
     return undefined

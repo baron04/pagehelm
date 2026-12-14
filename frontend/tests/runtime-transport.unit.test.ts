@@ -1,7 +1,8 @@
 import {describe, expect, it, vi} from 'vitest'
 import {sseBatches} from '../src/runtime/transport'
 import {consumeEventStream, refreshTimelineLoop, type TransportClientContext} from '../src/runtime/transportClient'
-import type {PanelHost} from '../src/runtime/panelHost'
+import {DEFAULT_CONFIGURATION} from '../src/contract/panel'
+import {PanelHost} from '../src/runtime/panelHost'
 
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder()
@@ -224,5 +225,67 @@ describe('consumeEventStream schedules non-blocking timeline refreshes', () => {
     releaseFirst()
     await new Promise(resolve => setTimeout(resolve, 10))
     expect(refreshCount).toBe(2)
+  })
+
+  it('keeps activeDraft when a pre-terminal in-flight /timeline resolves after busy flips false', async () => {
+    const noop = () => undefined
+    const host = new PanelHost({
+      configuration: DEFAULT_CONFIGURATION,
+      actions: {submit: noop, cancel: noop, decide: noop, newConversation: noop, loadOlder: noop},
+    })
+    host.setConnection({state: 'acting', busy: true, stopping: false, online: true})
+    host.applyDraftFrame({turn_id: 't1', revision: 1, mode: 'replace', offset: 0, text: '联系人共有 12 位'})
+
+    let releaseStale!: () => void
+    let releaseFinal!: () => void
+    const staleFetch = new Promise<void>(resolve => { releaseStale = resolve })
+    const finalFetch = new Promise<void>(resolve => { releaseFinal = resolve })
+    let fetchCount = 0
+
+    const ctx = {
+      stored: {lastEventId: '', cachedResult: null, inFlight: null},
+      panelHost: host,
+      panelCursor: '',
+      timelineRefresh: null as Promise<void> | null,
+      stopped: false,
+      save: vi.fn(),
+      timeline: vi.fn(async () => {
+        fetchCount += 1
+        if (fetchCount === 1) {
+          await staleFetch
+          return {
+            entries: [{id: 'e1', sequence: 1, turn_id: 't1', at: 1, kind: 'goal', tone: 'neutral', text: 'Q'}],
+            cursor: 'e1',
+            has_newer: false,
+          }
+        }
+        await finalFetch
+        return {
+          entries: [{id: 'e2', sequence: 2, turn_id: 't1', at: 2, kind: 'result', tone: 'neutral', text: '联系人共有 12 位。'}],
+          cursor: 'e2',
+          has_newer: false,
+        }
+      }),
+      handleEvent: vi.fn(async (event: {kind: string; payload?: {state?: string}}) => {
+        if (event.kind === 'progress' && event.payload?.state === 'done') {
+          host.setConnection({busy: false, stopping: false})
+        }
+      }),
+      refreshTimeline: (options?: {allowStopped?: boolean}) => refreshTimelineLoop(ctx, options),
+    } as unknown as TransportClientContext
+
+    await consumeEventStream(ctx, streamOf([
+      'id: e1\ndata: {"kind":"progress","payload":{"state":"drafting"}}\n\n',
+      'id: e2\ndata: {"kind":"progress","payload":{"state":"done"}}\n\n',
+    ]))
+    releaseStale()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(host.snapshot().activeDraft?.text).toBe('联系人共有 12 位')
+
+    releaseFinal()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(fetchCount).toBe(2)
+    expect(host.snapshot().activeDraft).toBeNull()
+    expect(host.snapshot().entries.some(entry => entry.kind === 'result' && entry.turn_id === 't1')).toBe(true)
   })
 })
