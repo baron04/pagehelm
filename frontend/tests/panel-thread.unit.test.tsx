@@ -792,4 +792,74 @@ describe('terminal states distinguish declined categories, needs_input focus, an
     expect(md?.textContent).toBe('共 3 笔订单，合计 1200 元。')
     expect(host.querySelector('.woa-md__caret')).toBeNull()
   })
+
+  it('measures true client E2E duration from optimistic submit and preserves post-approval execution time', () => {
+    let now = 10_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    // 1. Cold-boot optimistic submit at t=10s; server accepts at t=12s; outcome lands at t=16s.
+    //    Client E2E is 6s (not 3s server-only outcome.at - goal.at).
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: makeSnapshot({
+          connection: {state: 'connecting', busy: true, stopping: false, online: true},
+          optimistic: {turnId: '', text: '查订单', failed: false},
+        }),
+        labels, limits, allowedOrigins: [],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+    now = 12_000
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: makeSnapshot({
+          connection: {state: 'observing', busy: true, stopping: false, online: true},
+          optimistic: {turnId: 't-e2e', text: '查订单', failed: false},
+        }),
+        labels, limits, allowedOrigins: [],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+    now = 16_000
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: makeSnapshot({
+          connection: {state: 'ready', busy: false, stopping: false, online: true},
+          optimistic: null,
+          entries: [
+            makeEntry('g1', 'goal', '查订单', {turn_id: 't-e2e', at: 12_000}),
+            makeEntry('s1', 'progress', '已读取 3 条', {
+              turn_id: 't-e2e', at: 13_000, step: {stage: 'read_done', tool: 'query_orders'},
+            }),
+            makeEntry('r1', 'result', '完成。', {turn_id: 't-e2e', at: 15_000, panel_state: 'success'}),
+          ],
+        }),
+        labels, limits, allowedOrigins: [],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+    expect(host.querySelector('.woa-work__summary')?.textContent).toContain('6s')
+
+    // 2. Approval turn with only a transient `thinking` step after approval:
+    //    goal=1000, approval=2000, thinking(transient)=5000 (3s user wait), outcome=9000 (4s post-approval work).
+    //    Total agent time must be 8s - 3s = 5s (not 1s from mistakenly subtracting approval->outcome).
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: makeSnapshot({
+          connection: {state: 'ready', busy: false, stopping: false, online: true},
+          entries: [
+            makeEntry('g2', 'goal', '审批更新', {turn_id: 't-app', at: 1_000}),
+            makeEntry('a2', 'approval', '需要确认后才能继续', {turn_id: 't-app', at: 2_000}),
+            makeEntry('s2', 'progress', '正在整理结果', {
+              turn_id: 't-app', at: 5_000, step: {stage: 'thinking'}, transient: true,
+            }),
+            makeEntry('r2', 'result', '已更新。', {turn_id: 't-app', at: 9_000, panel_state: 'success'}),
+          ],
+        }),
+        labels, limits, allowedOrigins: [],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+    expect(host.querySelector('.woa-took')?.textContent).toContain('5s')
+  })
 })

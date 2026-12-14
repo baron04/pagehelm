@@ -55,25 +55,39 @@ function took(fromAt: number, toAt: number): string {
  * confirmation still waiting runs to `to`, so the turn's clock stands still while it does.
  */
 function waited(turn: Turn, to: number): number {
-  const after = turn.outcome ? [...turn.steps, turn.outcome] : turn.steps
+  const steps = turn.allSteps ?? turn.steps
+  const after = turn.outcome ? [...steps, turn.outcome] : steps
   return after.reduce((total, entry, index) => entry.kind !== 'approval' ? total
     : total + Math.max(0, (after[index + 1]?.at ?? to) - entry.at), 0)
 }
 
-/** How long the turn took, from the goal the server accepted to the outcome it recorded,
- * less the time it waited for the person -- the assistant's time, not the person's. */
-function elapsed(turn: Turn, now: number): string {
-  const from = turn.goal?.at ?? turn.steps[0]?.at ?? 0
+interface TurnTiming {
+  startedAt: number
+  endedAt?: number
+}
+
+/** How long the turn took: for live turns submitted in this tab, measure true client
+ * end-to-end duration from submit click to settled outcome (including cold-start and
+ * pre-message observation), minus server-recorded approval wait; replayed history falls
+ * back to server event timestamps. */
+function elapsed(turn: Turn, now: number, timing?: TurnTiming): string {
+  const useClient = Boolean(timing && (turn.running || timing.endedAt !== undefined))
+  const from = useClient ? timing!.startedAt : (turn.goal?.at ?? turn.steps[0]?.at ?? 0)
   // While the turn is still running the clock is the wall clock. Reading it off the last
   // entry instead is how a turn that spent twelve seconds inside one tool call reported
   // `0.0s` for all twelve of them: nothing had happened yet, so nothing moved.
-  const to = turn.running ? now : (turn.outcome?.at ?? turn.steps.at(-1)?.at ?? 0)
+  const to = turn.running
+    ? now
+    : useClient
+      ? timing!.endedAt!
+      : (turn.outcome?.at ?? turn.steps.at(-1)?.at ?? 0)
   if (!from || !to || to < from) return ''
   // Whole seconds. A tenth of a second is below the resolution of anything a person
   // decides from here, and a digit that flickers ten times a second reads as noise.
   // Round once, then split that same integer into minutes and seconds. Splitting the raw
   // duration first lets 119.6 seconds become the impossible-looking `1m 60s`.
-  const seconds = Math.round((to - from - waited(turn, to)) / 1000)
+  const waitRef = turn.running ? now : (turn.outcome?.at ?? turn.steps.at(-1)?.at ?? to)
+  const seconds = Math.round((to - from - waited(turn, waitRef)) / 1000)
   if (seconds < 0 || seconds > IMPLAUSIBLE_S) return ''
   if (turn.running && seconds < LIVE_CLOCK_DELAY_S) return ''
   return spell(seconds)
@@ -96,6 +110,7 @@ interface Turn {
   id: string
   goal: TimelineEntry | null
   steps: TimelineEntry[]
+  allSteps?: TimelineEntry[]
   outcome: TimelineEntry | null
   running: boolean
 }
@@ -149,6 +164,7 @@ function group(entries: TimelineEntry[], busy: boolean): Turn[] {
   if (last && busy && last.outcome === null) last.running = true
   // A line that only says the assistant is working is true while nothing newer has happened.
   for (const turn of turns) {
+    turn.allSteps = turn.steps
     const visible = turn.steps.filter((step, index) => {
       const isTransient = step.transient ?? TRANSIENT_STEP_STAGES.has(step.step?.stage ?? '')
       return !isTransient || (turn.running && index === turn.steps.length - 1)
@@ -231,14 +247,15 @@ function StepNode({step, status, duration, labels}: {
   )
 }
 
-const WorkProcess = memo(function WorkProcess({turn, labels, stopping}: {
+const WorkProcess = memo(function WorkProcess({turn, labels, stopping, timing}: {
   turn: Turn
   labels: Labels
   /** The person pressed stop and the turn has not ended yet. */
   stopping: boolean
+  timing?: TurnTiming | undefined
 }): React.JSX.Element {
   const now = useClock(turn.running)
-  const total = elapsed(turn, now)
+  const total = elapsed(turn, now, timing)
   const [open, setOpen] = useState(false)
   const failed = !turn.running && FAILED_STATES.has(turn.outcome?.panel_state ?? '')
   // Ended by the person: a grey slashed circle -- cancelled, as a CI run marks it -- not the
@@ -689,22 +706,25 @@ export function Thread(props: ThreadProps): React.JSX.Element {
   // optimistic echo (`turnId: uuid`), and the accepted server turn (`id: uuid`) so the
   // user bubble and live step row never unmount and replay `woa-arrive`.
   const pendingSlotSeq = useRef(0)
-  const pendingSlot = useRef<{key: string; text: string} | null>(null)
+  const pendingSlot = useRef<{key: string; text: string; startedAt: number} | null>(null)
   const turnKeyById = useRef(new Map<string, string>())
+  const turnTimingById = useRef(new Map<string, TurnTiming>())
   const programmaticScroll = useRef(false)
   const programmaticResetFrame = useRef(0)
   if (snapshot.activeDraft?.turnId && snapshot.activeDraft.text) {
     streamedTurns.current.add(snapshot.activeDraft.turnId)
   }
   let optimisticRenderKey = ''
+  let optimisticTiming: TurnTiming | undefined
   if (snapshot.optimistic) {
     const {turnId, text} = snapshot.optimistic
     if (!turnId) {
       if (!pendingSlot.current || pendingSlot.current.text !== text) {
         pendingSlotSeq.current += 1
-        pendingSlot.current = {key: `pending-${pendingSlotSeq.current}`, text}
+        pendingSlot.current = {key: `pending-${pendingSlotSeq.current}`, text, startedAt: Date.now()}
       }
       optimisticRenderKey = pendingSlot.current.key
+      optimisticTiming = {startedAt: pendingSlot.current.startedAt}
     } else {
       const existing = turnKeyById.current.get(turnId)
       if (existing) {
@@ -712,19 +732,38 @@ export function Thread(props: ThreadProps): React.JSX.Element {
       } else if (pendingSlot.current && pendingSlot.current.text === text) {
         optimisticRenderKey = pendingSlot.current.key
         turnKeyById.current.set(turnId, optimisticRenderKey)
+        if (!turnTimingById.current.has(turnId)) {
+          turnTimingById.current.set(turnId, {startedAt: pendingSlot.current.startedAt})
+        }
         pendingSlot.current = null
       } else {
         optimisticRenderKey = turnId
       }
+      if (!turnTimingById.current.has(turnId)) {
+        turnTimingById.current.set(turnId, {startedAt: Date.now()})
+      }
+      optimisticTiming = turnTimingById.current.get(turnId)
     }
   } else if (pendingSlot.current) {
     // If a queued cold-boot message went straight to an accepted turn before a second
     // optimistic frame rendered, bind that turn's id to the same pending slot key.
     const latestGoal = turns.at(-1)
-    if (latestGoal?.id && latestGoal.goal?.text === pendingSlot.current.text && !turnKeyById.current.has(latestGoal.id)) {
-      turnKeyById.current.set(latestGoal.id, pendingSlot.current.key)
+    if (latestGoal?.id && latestGoal.goal?.text === pendingSlot.current.text) {
+      if (!turnKeyById.current.has(latestGoal.id)) {
+        turnKeyById.current.set(latestGoal.id, pendingSlot.current.key)
+      }
+      if (!turnTimingById.current.has(latestGoal.id)) {
+        turnTimingById.current.set(latestGoal.id, {startedAt: pendingSlot.current.startedAt})
+      }
     }
     pendingSlot.current = null
+  }
+  for (const turn of turns) {
+    if (!turn.id || !turn.outcome) continue
+    const timing = turnTimingById.current.get(turn.id)
+    if (timing && timing.endedAt === undefined) {
+      timing.endedAt = Date.now()
+    }
   }
 
   const pin = useCallback(() => {
@@ -964,6 +1003,7 @@ export function Thread(props: ThreadProps): React.JSX.Element {
                           turn={{id: optimistic.turnId, goal: null, steps: [], outcome: null, running: true}}
                           labels={labels}
                           stopping={snapshot.connection.stopping}
+                          timing={optimisticTiming}
                         />
                         {optimisticDraft && (
                           <div className="woa-result" data-streaming="true" aria-busy="true">
@@ -1023,7 +1063,8 @@ export function Thread(props: ThreadProps): React.JSX.Element {
                     saying that a confirmation is needed said it twice. */}
                 {showWork && (
                   <WorkProcess turn={turn} labels={labels}
-                               stopping={turn.running && snapshot.connection.stopping} />
+                               stopping={turn.running && snapshot.connection.stopping}
+                               timing={turn.id ? turnTimingById.current.get(turn.id) : undefined} />
                 )}
                 {liveDraft && (
                   <div className="woa-result" data-streaming="true" aria-busy="true">
