@@ -14,7 +14,7 @@ class EvidenceRef:
     """A citation into the deployed version's source tree.
 
     The release identity is carried on the reference itself rather than looked up later:
-    a SourceMap compiled against one tree and replayed against another must fail loudly,
+    a citation compiled against one tree and replayed against another must fail loudly,
     not silently cite different bytes at the same line numbers.
     """
     repository_id: str
@@ -51,92 +51,6 @@ class EvidenceRef:
         extra = set(d) - allowed
         _require(not extra, f"EvidenceRef has unknown fields {sorted(extra)}")
         return EvidenceRef(**{k: d[k] for k in allowed if k in d})
-
-
-#: The relation vocabulary the compiler may emit. A compiler that wants to say something
-#: outside this list must record it as `unsupported`, never invent a kind.
-RELATION_KINDS = frozenset({
-    "menu_link",              # a labelled navigation item points at a request
-    "request_handler",       # a controller request is handled by a service / java event / view
-    "request_response",      # a controller request's named response resolves to a view
-    "view_screen",           # a controller view renders a named widget screen
-    "form_target",           # a form declares which request it submits to
-    "form_field",            # a form declares a submitted field
-    "screen_includes_form",  # a screen renders a form
-    "service_parameter",     # a service declares an IN/OUT parameter
-    "service_entity",        # a service is declared against an entity
-    "service_guard",         # a service refuses under this declared condition and message
-})
-
-
-@dataclass(frozen=True)
-class SourceRelation:
-    kind: str
-    subject: str
-    object: str
-    attrs: dict = field(default_factory=dict)
-    evidence: tuple[EvidenceRef, ...] = ()
-
-    def __post_init__(self) -> None:
-        _require(self.kind in RELATION_KINDS,
-                 f"unknown relation kind {self.kind!r}; supported: {sorted(RELATION_KINDS)}")
-        _str(self.subject, "subject")
-        _str(self.object, "object", allow_empty=True)
-        _require(isinstance(self.attrs, dict), "attrs must be an object")
-        _require(len(self.evidence) >= 1, f"relation {self.kind}/{self.subject} has no evidence")
-
-    def to_json(self) -> dict:
-        return {"kind": self.kind, "subject": self.subject, "object": self.object,
-                "attrs": self.attrs, "evidence": [e.to_json() for e in self.evidence]}
-
-    @staticmethod
-    def from_json(d: dict) -> "SourceRelation":
-        return SourceRelation(kind=d["kind"], subject=d["subject"], object=d["object"],
-                              attrs=d.get("attrs", {}),
-                              evidence=tuple(EvidenceRef.from_json(e) for e in d.get("evidence", [])))
-
-
-@dataclass
-class SourceMap:
-    """Everything the planner is allowed to know about the deployment's source."""
-    schema_version: int
-    attestation_id: str
-    repository_id: str
-    release: str
-    relations: list[SourceRelation]
-    unsupported: list[dict] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        _require(self.schema_version == SCHEMA_VERSIONS["SourceMap"],
-                 f"SourceMap schema_version must be {SCHEMA_VERSIONS['SourceMap']}")
-        _str(self.attestation_id, "attestation_id")
-
-    def by_kind(self, kind: str) -> list[SourceRelation]:
-        return [r for r in self.relations if r.kind == kind]
-
-    def evidence_index(self) -> dict[str, EvidenceRef]:
-        out: dict[str, EvidenceRef] = {}
-        for r in self.relations:
-            for e in r.evidence:
-                out[e.key] = e
-        return out
-
-    def to_json(self) -> dict:
-        return {"schema_version": self.schema_version, "attestation_id": self.attestation_id,
-                "repository_id": self.repository_id, "release": self.release,
-                "relations": [r.to_json() for r in self.relations],
-                "unsupported": self.unsupported}
-
-    @staticmethod
-    def from_json(d: dict) -> "SourceMap":
-        return SourceMap(schema_version=d["schema_version"], attestation_id=d["attestation_id"],
-                         repository_id=d["repository_id"], release=d["release"],
-                         relations=[SourceRelation.from_json(r) for r in d["relations"]],
-                         unsupported=d.get("unsupported", []))
-
-    @property
-    def content_digest(self) -> str:
-        return digest(self.to_json())
 
 
 # --------------------------------------------------------------------------------------

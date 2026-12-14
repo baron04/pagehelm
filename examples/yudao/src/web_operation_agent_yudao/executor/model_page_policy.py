@@ -223,7 +223,6 @@ class ModelPageGoalPort:
 
     def capabilities(self):
         # Page procedures expose only their reviewed delivery capabilities.
-        # Deployment source tools are supplied independently by the common loop.
         return (self._goal_port.capabilities() - {"source", "facets", "paging", "sections", "fill", "lines"}) \
             | self.review.capabilities
 

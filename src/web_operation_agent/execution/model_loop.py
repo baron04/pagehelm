@@ -839,7 +839,7 @@ class ModelDrivenTurnExecutor(
 
     def _page(self, s, turn):
         if s.obs is None:
-            return "浏览器尚未提供观察。页面和业务状态未知；源码工具可独立使用。"
+            return "浏览器尚未提供观察；页面和业务状态未知。"
         return self.profile.render_page(PageObservation.from_json(s.obs.to_json()), turn["marked"])[:12000]
 
     @staticmethod

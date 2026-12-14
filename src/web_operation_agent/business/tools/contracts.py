@@ -163,8 +163,8 @@ class Citation:
 
         <kind>:<application>@<release>:<locator>[#<anchor>]
 
-    ``src`` is a path inside the application's own source at that release -- the compiled
-    ``SourceMap`` can resolve it, which is what makes citation rot detectable. ``api`` is an
+    ``src`` is a path inside the application's own source at that release -- the allowlisted
+    ``SourceTree`` can resolve it, which is what makes citation rot detectable. ``api`` is an
     interface the adapter calls, checkable against the application's published contract.
     Those are the only two kinds because they are the only two things a Skill is ever
     written from.

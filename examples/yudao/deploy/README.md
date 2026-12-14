@@ -236,13 +236,9 @@ the draft. Reviewed project creation admits only the source-declared `tabs=parti
 `tabs=owner` and `tabs=all` collection queries, bound unchanged through handoff. This does
 not enable automatic navigation: the project-group GET can initialize persisted defaults
 and cannot be admitted as read-only merely because it is a GET.
-The native host uses one model-driven loop for application and optional source tools.
-Allowlisted search, bounded original-line reads and optional Git history feed the same
-Agent; source conclusions reference current-turn evidence and literal support. These
-checks establish attribution, not semantic correctness. Source-only turns need neither
-browser observations nor business metadata. An application tool first needs a fresh
-binding to the submitting page. Login verification and guard ingress remain required.
-The adapter's separately composable prototype ports above do not select another host executor.
+Application tools require a fresh binding to the submitting page, login verification,
+and guard ingress. The adapter's separately composable prototype ports above do not
+select another host executor.
 
 The native host uses only `slim`. Its application profile (`slim_loop.py`) uses the
 core `ModelDrivenTurnExecutor` and the goal executor's identity, session, approval,

@@ -11,8 +11,6 @@ from ..origins import OriginError, normalize_origin
 
 SCHEMA_VERSIONS = {
     "EvidenceRef": 1,
-    "SourceRelation": 1,
-    "SourceMap": 1,
     "OperationContract": 1,
     "PageObservation": 1,
     "ActionCommand": 1,

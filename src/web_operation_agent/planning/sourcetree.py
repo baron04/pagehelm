@@ -8,7 +8,7 @@ Three rules, in this order, for every path:
   3. default deny -- anything not explicitly allowed is refused.
 
 Every successful read returns bytes *and* the citation that proves where they came from, so
-a relation in a SourceMap can always be replayed against the tree it was compiled from.
+a compiled citation can always be verified against the tree it was read from.
 """
 from __future__ import annotations
 

@@ -318,15 +318,6 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(S.SchemaError):
             S.EvidenceRef.from_json(d)
 
-    def test_a_relation_without_evidence_is_refused(self):
-        with self.assertRaises(S.SchemaError):
-            S.SourceRelation(kind="menu_link", subject="a", object="b")
-
-    def test_an_invented_relation_kind_is_refused(self):
-        ref = S.EvidenceRef("r", "v", "a.xml", 1, 2, "0" * 64)
-        with self.assertRaises(S.SchemaError):
-            S.SourceRelation(kind="calls_into", subject="a", object="b", evidence=(ref,))
-
 
 class Contract(unittest.TestCase):
     def test_unknown_fields_are_refused(self):
