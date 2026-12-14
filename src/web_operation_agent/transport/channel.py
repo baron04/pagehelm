@@ -172,6 +172,10 @@ class RemoteSessionChannel(ChannelIngress, ChannelPanel, ChannelServer, ChannelS
         self._panel_sequences: list[int] = []
         self._panel_projected = 0
         self._panel_observed_turns: set[str] = set()
+        self._draft_turn_id = ""
+        self._draft_revision = 0
+        self._draft_text = ""
+        self._draft_waiters: list[tuple[object, object]] = []
         self._new_conversation_pending = False
         self._durable_store = durable_store
         if durable_store is not None and principal is None:

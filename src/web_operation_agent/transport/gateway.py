@@ -31,7 +31,7 @@ MAX_BODY_BYTES = 1024 * 1024
 SESSION_PATH = re.compile(
     r"^/v1/sessions/([A-Za-z0-9_-]{1,128})/"
     r"(hello|observations|claims|results|messages|approvals|approval_refusals|"
-    r"cancellations|reconciliations|events|timeline|conversation)$"
+    r"cancellations|reconciliations|events|timeline|draft|conversation)$"
 )
 WEB_RUNTIME = Path(__file__).resolve().parent.parent / "web_runtime"
 #: The one script a host page includes to have the assistant: the boot supervisor, the

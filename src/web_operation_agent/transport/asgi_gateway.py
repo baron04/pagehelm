@@ -362,12 +362,177 @@ def create_asgi_app(
                     await _handle_static(send, RUNTIME_MODULES[path], headers)
                     return
                 match = SESSION_PATH.fullmatch(path)
-                if not match or match.group(2) not in {"events", "timeline"}:
+                if not match or match.group(2) not in {"events", "timeline", "draft"}:
                     await _send_json(send, 404, {"error": "unknown endpoint", "code": "not_found"})
                     return
                 session_id, endpoint = match.groups()
                 try:
                     channel, lease_id = _authenticate(session_id, headers)
+                    if endpoint == "draft":
+                        raw_qs = (scope.get("query_string") or b"").decode("latin-1")
+                        query = parse_qs(raw_qs)
+                        turn_id = query.get("turn_id", [""])[0][:128]
+                        # Validate lease & initial snapshot before starting the SSE stream
+                        # so auth/lease errors return their proper JSON HTTP status codes.
+                        initial = channel.draft_snapshot(turn_id, lease_id=lease_id)
+                        extra = [
+                            (b"content-type", b"text/event-stream; charset=utf-8"),
+                            (b"cache-control", b"no-cache, no-store"),
+                            (b"x-accel-buffering", b"no"),
+                        ] + _cors_headers(registry, session_id, origin)
+                        active_tp = current_traceparent()
+                        if active_tp:
+                            extra.append((b"traceparent", active_tp.encode("ascii")))
+                        await send({"type": "http.response.start", "status": 200, "headers": extra})
+
+                        loop = asyncio.get_running_loop()
+                        waiter = channel.register_draft_waiter(loop)
+                        deadline = loop.time() + max(0.5, float(sse_wait_s or 15.0))
+                        sent_rev = -1
+                        sent_offset = 0
+                        disconnected = False
+
+                        async def _watch_disconnect() -> None:
+                            nonlocal disconnected
+                            try:
+                                while True:
+                                    msg = await receive()
+                                    if msg.get("type") == "http.disconnect":
+                                        disconnected = True
+                                        waiter.set()
+                                        return
+                            except Exception:
+                                disconnected = True
+                                waiter.set()
+
+                        disconnect_task = asyncio.create_task(_watch_disconnect())
+                        try:
+                            snap = initial
+                            while not disconnected:
+                                frames_out: list[str] = []
+                                rev = int(snap["revision"])
+                                text = str(snap["text"])
+                                effective_turn = str(snap["turn_id"] or turn_id)
+                                if sent_rev < 0:
+                                    if rev > 0:
+                                        mode = "replace" if text else "clear"
+                                        payload_obj = {
+                                            "turn_id": effective_turn,
+                                            "revision": rev,
+                                            "mode": mode,
+                                            "offset": 0,
+                                            "text": text,
+                                        }
+                                        frames_out.append(
+                                            f"event: draft\ndata: {canonical_json(payload_obj)}\n\n"
+                                        )
+                                        sent_rev = rev
+                                        sent_offset = len(text)
+                                else:
+                                    if rev > sent_rev:
+                                        mode = "replace" if text else "clear"
+                                        payload_obj = {
+                                            "turn_id": effective_turn,
+                                            "revision": rev,
+                                            "mode": mode,
+                                            "offset": 0,
+                                            "text": text,
+                                        }
+                                        frames_out.append(
+                                            f"event: draft\ndata: {canonical_json(payload_obj)}\n\n"
+                                        )
+                                        sent_rev = rev
+                                        sent_offset = len(text)
+                                    elif rev == sent_rev and len(text) > sent_offset:
+                                        delta = text[sent_offset:]
+                                        payload_obj = {
+                                            "turn_id": effective_turn,
+                                            "revision": rev,
+                                            "mode": "append",
+                                            "offset": sent_offset,
+                                            "text": delta,
+                                        }
+                                        frames_out.append(
+                                            f"event: draft\ndata: {canonical_json(payload_obj)}\n\n"
+                                        )
+                                        sent_offset = len(text)
+
+                                if snap["ended"]:
+                                    end_obj = {"turn_id": effective_turn}
+                                    frames_out.append(
+                                        f"event: draft_end\ndata: {canonical_json(end_obj)}\n\n"
+                                    )
+                                    await send({
+                                        "type": "http.response.body",
+                                        "body": "".join(frames_out).encode("utf-8"),
+                                        "more_body": False,
+                                    })
+                                    return
+
+                                if frames_out:
+                                    await send({
+                                        "type": "http.response.body",
+                                        "body": "".join(frames_out).encode("utf-8"),
+                                        "more_body": True,
+                                    })
+
+                                remaining = deadline - loop.time()
+                                if remaining <= 0:
+                                    await send({
+                                        "type": "http.response.body",
+                                        "body": b": keepalive\n\n",
+                                        "more_body": False,
+                                    })
+                                    return
+
+                                waiter.clear()
+                                # Re-check state immediately after clear() to close lost-wakeup window.
+                                try:
+                                    recheck = channel.draft_snapshot(turn_id, lease_id=lease_id)
+                                except RemoteProtocolError:
+                                    await send({
+                                        "type": "http.response.body",
+                                        "body": b"",
+                                        "more_body": False,
+                                    })
+                                    return
+                                if (
+                                    recheck["ended"]
+                                    or recheck["turn_id"] != snap["turn_id"]
+                                    or recheck["revision"] != snap["revision"]
+                                    or len(recheck["text"]) != len(snap["text"])
+                                ):
+                                    snap = recheck
+                                    continue
+
+                                try:
+                                    await asyncio.wait_for(waiter.wait(), timeout=remaining)
+                                except TimeoutError:
+                                    await send({
+                                        "type": "http.response.body",
+                                        "body": b": keepalive\n\n",
+                                        "more_body": False,
+                                    })
+                                    return
+                                if disconnected:
+                                    return
+                                try:
+                                    snap = channel.draft_snapshot(turn_id, lease_id=lease_id)
+                                except RemoteProtocolError:
+                                    await send({
+                                        "type": "http.response.body",
+                                        "body": b"",
+                                        "more_body": False,
+                                    })
+                                    return
+                        finally:
+                            channel.unregister_draft_waiter(loop, waiter)
+                            disconnect_task.cancel()
+                            try:
+                                await disconnect_task
+                            except BaseException:
+                                pass
+                        return
                     if endpoint == "timeline":
                         raw_qs = (scope.get("query_string") or b"").decode("latin-1")
                         query = parse_qs(raw_qs)
@@ -441,7 +606,7 @@ def create_asgi_app(
 
             if method == "POST":
                 match = SESSION_PATH.fullmatch(path)
-                if not match or match.group(2) in {"events", "timeline"}:
+                if not match or match.group(2) in {"events", "timeline", "draft"}:
                     await _send_json(send, 404, {"error": "unknown endpoint", "code": "not_found"})
                     return
                 session_id, endpoint = match.groups()

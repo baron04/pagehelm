@@ -508,6 +508,42 @@ class PanelStepAndHandoffProjectionTests(unittest.TestCase):
         # The latest transient settle step still remains available while the turn is running.
         self.assertTrue(collapsed[-1].get("transient"))
 
+    def test_thinking_step_copy_and_history_replay_preserve_transient_stage(self):
+        self.assertEqual(describe_step({"stage": "thinking"}), "正在思考下一步")
+        self.assertEqual(describe_step({"stage": "thinking", "after": "read"}), "正在分析读取结果")
+        self.assertEqual(describe_step({"stage": "thinking", "after": "page"}), "正在确认页面结果")
+        self.assertEqual(describe_step({"stage": "thinking", "after": "check"}), "正在核对结果")
+        self.assertEqual(describe_step({"stage": "tool", "tool": "sql"}), "正在筛选汇总数据")
+        self.assertEqual(describe_step({"stage": "tool", "tool": "tables"}), "正在查看已读数据表")
+        self.assertEqual(describe_step({"stage": "read_done", "tool": "sql", "count": 5}), "已汇总 5 条结果")
+        for stage in ("thinking", "settle", "awaiting_approval"):
+            replayed = project_history_record({
+                "kind": "progress",
+                "turn_id": "turn-1",
+                "at": 100,
+                "payload": {
+                    "state": "step",
+                    "message": describe_step({"stage": stage}),
+                    "step": {"stage": stage},
+                },
+            }, index=3)
+            assert replayed is not None
+            self.assertEqual(replayed.get("step"), {"stage": stage})
+            self.assertTrue(replayed.get("transient"))
+        permanent = project_history_record({
+            "kind": "progress",
+            "turn_id": "turn-1",
+            "at": 101,
+            "payload": {
+                "state": "step",
+                "message": "已读取 5 条：订单",
+                "step": {"stage": "read_done", "tool": "query_orders"},
+            },
+        }, index=4)
+        assert permanent is not None
+        self.assertEqual(permanent.get("step"), {"stage": "read_done", "tool": "query_orders"})
+        self.assertNotIn("transient", permanent)
+
 
 if __name__ == "__main__":
     unittest.main()

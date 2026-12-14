@@ -201,7 +201,8 @@ class LoopTests(unittest.TestCase):
                                            reply(call("finish", status="done", answer="共 3 条")))
         self.assertEqual((text, state.terminal_reason), ("共 3 条", ""))
         # Nothing was typed or chosen on the page: the model's own word ends the turn.
-        self.assertEqual((self.ran, self.checked, self.channel.steps()), (["search_menu"], [], []))
+        self.assertEqual((self.ran, self.checked, self.channel.steps()),
+                         (["search_menu"], [], ["正在思考下一步", "正在分析读取结果"]))
 
     def test_a_turn_that_entered_only_what_the_person_said_ends_without_a_second_reading(self):
         _executor, state, text = self.loop(
@@ -214,7 +215,8 @@ class LoopTests(unittest.TestCase):
             reply(call("finish", status="done", answer="已填好 10 月 20 日")),
             asked="交货日期填 10 月 20 日", touched=[("交货日期", "2026-10-20")])
         self.assertEqual((text, state.terminal_reason), ("已填好 10 月 20 日", ""))
-        self.assertEqual((self.checked, self.channel.steps()), (["已填好 10 月 20 日"], ["正在核对结果"]))
+        self.assertEqual((self.checked, self.channel.steps()),
+                         (["已填好 10 月 20 日"], ["正在思考下一步", "正在核对结果"]))
 
     def test_what_the_person_said_in_an_earlier_turn_counts_as_said(self):
         executor = ModelDrivenTurnExecutor.__new__(ModelDrivenTurnExecutor)
@@ -945,6 +947,44 @@ class LoopTests(unittest.TestCase):
                         call("click", index=10), call("call_api", path="/x")),
                   reply(call("finish", status="cannot", answer="做不到")), tool=tool)
         self.assertEqual(self.ran, ["goto", "fill_fields", "call_api"])
+
+    def test_yudao_allow_answer_stream_reads_turn_context(self):
+        import tempfile
+        from types import SimpleNamespace
+        from web_operation_agent.business.control import ReadOnlyControl
+        from web_operation_agent.composition.binding import bind_application
+        from web_operation_agent.execution.product import AgentTurnConfig
+        from web_operation_agent_yudao.host.application import YudaoApplication
+        from web_operation_agent_yudao.writes.write_intent import classify_write_intent
+
+        client = Client()
+        bound_app = bind_application(YudaoApplication("https://synthetic.test", None, DOCS, client=client))
+        with tempfile.TemporaryDirectory() as td:
+            executor = YudaoTurnExecutor(
+                application=bound_app,
+                knowledge=ActorKnowledge(client, DOCS),
+                goal_port=SimpleNamespace(capabilities=lambda: frozenset(), review=None),
+                channel=Channel(),
+                chat=SimpleNamespace(
+                    model="test-model",
+                    provider="test",
+                    complete=lambda *a, **kw: {},
+                    complete_cancellable=lambda *a, **kw: {},
+                ),
+                control=ReadOnlyControl(),
+                config=AgentTurnConfig(supported_scope="Yudao", ledger_path=Path(td) / "audit.jsonl"),
+                run_id_factory=lambda: "r1",
+            )
+            allow = executor.profile.allow_answer_stream
+            self.assertTrue(callable(allow))
+            executor.turn_context.current_request = "帮我查下客户手机号"
+            executor.turn_context.write_intent = None
+            self.assertTrue(allow({}))
+            executor.turn_context.write_intent = classify_write_intent("帮我新建一个客户并保存")
+            self.assertFalse(allow({}))
+            executor.turn_context.write_intent = None
+            executor.turn_context.current_request = "只帮我填好表单，先别点保存"
+            self.assertFalse(allow({}))
 
 
 class PagingTests(unittest.TestCase):

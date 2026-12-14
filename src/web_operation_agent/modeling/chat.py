@@ -1,12 +1,68 @@
 """The model-independent chat port and admission decorators."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import inspect
 import threading
 import time
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from .provider import ProviderError
+
+
+@dataclass(frozen=True, slots=True)
+class ChatStreamDelta:
+    """One incremental provider stream fragment for answer extraction."""
+
+    content: str = ""
+    reasoning: str = ""
+    tool_call_index: int | None = None
+    tool_call_id: str = ""
+    tool_name: str = ""
+    arguments_delta: str = ""
+
+
+def chat_supports_streaming(chat) -> bool:
+    """Return True only when the chat port explicitly declares streaming support."""
+    return bool(
+        getattr(chat, "supports_streaming", False)
+        and callable(getattr(chat, "complete_stream_cancellable", None))
+    )
+
+
+def complete_chat_cancellable(
+    chat,
+    messages: list[dict],
+    tools: list[dict] | None,
+    run_id: str,
+    *,
+    cancelled,
+    max_tokens: int | None = None,
+    options: dict | None = None,
+    timeout_s: float | None = None,
+    on_delta: Callable[[ChatStreamDelta], None] | None = None,
+) -> dict:
+    """Dispatch a cancellable completion, streaming only when declared and requested."""
+    if on_delta is not None and chat_supports_streaming(chat):
+        return chat.complete_stream_cancellable(
+            messages,
+            tools,
+            run_id,
+            cancelled=cancelled,
+            on_delta=on_delta,
+            max_tokens=max_tokens,
+            options=options,
+            timeout_s=timeout_s,
+        )
+    return chat.complete_cancellable(
+        messages,
+        tools,
+        run_id,
+        cancelled=cancelled,
+        max_tokens=max_tokens,
+        options=options,
+        timeout_s=timeout_s,
+    )
 
 
 class _ConcreteChatProvider:
@@ -175,6 +231,7 @@ class KeyedLimitedChat:
         self.meter = getattr(delegate, "meter", None)
         self.options = getattr(delegate, "options", None)
         self.egress_policy = getattr(delegate, "egress_policy", None)
+        self.supports_streaming = chat_supports_streaming(delegate)
 
     def complete(self, messages, tools, run_id, max_tokens=None, options=None,
                  timeout_s=None):
@@ -205,6 +262,24 @@ class KeyedLimitedChat:
             return self._delegate.complete_cancellable(
                 messages, tools, run_id, cancelled=cancelled,
                 max_tokens=max_tokens, options=options, timeout_s=timeout_s)
+        finally:
+            self._admission.release(self._key)
+
+    def complete_stream_cancellable(self, messages, tools, run_id, *, cancelled,
+                                    on_delta=None, max_tokens=None, options=None,
+                                    timeout_s=None):
+        timeout = float(timeout_s if timeout_s is not None else 180)
+        waited = self._admission.acquire(self._key, timeout, cancelled=cancelled)
+        if self._wait_observer is not None:
+            try:
+                self._wait_observer(run_id, waited)
+            except Exception:
+                pass
+        try:
+            return complete_chat_cancellable(
+                self._delegate, messages, tools, run_id, cancelled=cancelled,
+                on_delta=on_delta, max_tokens=max_tokens, options=options,
+                timeout_s=timeout_s)
         finally:
             self._admission.release(self._key)
 
@@ -242,6 +317,7 @@ class FallbackChat:
         self.meter = getattr(primary, "meter", None)
         self.options = getattr(primary, "options", None)
         self.egress_policy = getattr(primary, "egress_policy", None)
+        self.supports_streaming = any(chat_supports_streaming(p) for p in self._providers)
 
     @staticmethod
     def _should_failover(exc: ProviderError) -> bool:
@@ -253,14 +329,23 @@ class FallbackChat:
         return False
 
     def _call(self, *, cancellable: bool, messages, tools, run_id,
-              cancelled=None, max_tokens=None, options=None, timeout_s=None):
+              cancelled=None, on_delta=None, max_tokens=None, options=None, timeout_s=None):
         last_exc: ProviderError | None = None
         for idx, provider in enumerate(self._providers):
+            delta_emitted = False
+            attempt_delta = None
+            if on_delta is not None:
+                def _tracked_delta(delta, _cb=on_delta) -> None:
+                    nonlocal delta_emitted
+                    delta_emitted = True
+                    _cb(delta)
+                attempt_delta = _tracked_delta
             try:
                 if cancellable:
-                    return provider.complete_cancellable(
-                        messages, tools, run_id, cancelled=cancelled,
-                        max_tokens=max_tokens, options=options, timeout_s=timeout_s,
+                    return complete_chat_cancellable(
+                        provider, messages, tools, run_id, cancelled=cancelled,
+                        on_delta=attempt_delta, max_tokens=max_tokens, options=options,
+                        timeout_s=timeout_s,
                     )
                 return provider.complete(
                     messages, tools, run_id,
@@ -269,7 +354,7 @@ class FallbackChat:
             except ProviderError as exc:
                 last_exc = exc
                 is_last = idx + 1 >= len(self._providers)
-                if is_last or not self._should_failover(exc):
+                if delta_emitted or is_last or not self._should_failover(exc):
                     raise
                 if cancelled is not None and cancelled():
                     raise
@@ -300,4 +385,13 @@ class FallbackChat:
             cancellable=True, messages=messages, tools=tools, run_id=run_id,
             cancelled=cancelled, max_tokens=max_tokens, options=options,
             timeout_s=timeout_s,
+        )
+
+    def complete_stream_cancellable(self, messages, tools, run_id, *, cancelled,
+                                    on_delta=None, max_tokens=None, options=None,
+                                    timeout_s=None):
+        return self._call(
+            cancellable=True, messages=messages, tools=tools, run_id=run_id,
+            cancelled=cancelled, on_delta=on_delta, max_tokens=max_tokens,
+            options=options, timeout_s=timeout_s,
         )

@@ -732,6 +732,8 @@ class ObservedChat:
         self.meter = getattr(delegate, "meter", None)
         self.options = getattr(delegate, "options", None)
         self.egress_policy = getattr(delegate, "egress_policy", None)
+        from .chat import chat_supports_streaming
+        self.supports_streaming = chat_supports_streaming(delegate)
 
     def _finish(self, run_id: str, started: float, outcome: str) -> None:
         try:
@@ -765,6 +767,22 @@ class ObservedChat:
             result = self._delegate.complete_cancellable(
                 messages, tools, run_id, cancelled=cancelled, max_tokens=max_tokens,
                 options=options, timeout_s=timeout_s)
+        except BaseException as exc:
+            self._finish(run_id, started, getattr(exc, "code", type(exc).__name__))
+            raise
+        self._finish(run_id, started, "success")
+        return result
+
+    def complete_stream_cancellable(self, messages, tools, run_id, *, cancelled,
+                                    on_delta=None, max_tokens=None, options=None,
+                                    timeout_s=None):
+        from .chat import complete_chat_cancellable
+        started = time.monotonic()
+        try:
+            result = complete_chat_cancellable(
+                self._delegate, messages, tools, run_id, cancelled=cancelled,
+                on_delta=on_delta, max_tokens=max_tokens, options=options,
+                timeout_s=timeout_s)
         except BaseException as exc:
             self._finish(run_id, started, getattr(exc, "code", type(exc).__name__))
             raise

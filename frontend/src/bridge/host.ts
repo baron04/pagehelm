@@ -40,9 +40,17 @@ export interface PanelExample {
   text: string
 }
 
+export interface ActiveDraft {
+  turnId: string
+  revision: number
+  text: string
+}
+
 export interface PanelSnapshot {
   /** Browser-only viewport point of a dispatched page action; never sent to the server. */
   activityPoint?: {x: number; y: number; at: number} | null
+  /** Live in-memory answer draft streamed for the currently running turn; never durable. */
+  activeDraft?: ActiveDraft | null
   connection: ConnectionState
   entries: TimelineEntry[]
   pendingApproval: ApprovalRequest | null

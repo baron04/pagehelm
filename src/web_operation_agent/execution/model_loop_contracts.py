@@ -151,6 +151,12 @@ class ModelLoopProfile:
     #: sends the list back once and audits it. Unresolved item values mark those items
     #: and the turn incomplete; narrative-only values receive an explicit footer.
     untraced_numbers: Callable[[str, tuple[str, ...]], tuple[str, ...]] | None = None
+    #: Optional adapter answer formatter (cleanup + app-level redaction) shared by live
+    #: streaming drafts and finalization so streamed prefixes match the final text.
+    format_answer: Callable[[str], str] | None = None
+    #: Optional adapter predicate returning False when the current turn must not stream
+    #: (e.g. draft/save write intent that may attach a form handoff on finish).
+    allow_answer_stream: Callable[[dict], bool] | None = None
 
     def __post_init__(self):
         names = [p.schema["function"]["name"] for p in self.procedures]
@@ -161,6 +167,10 @@ class ModelLoopProfile:
             raise ValueError("invalid model loop profile")
         if self.untraced_numbers is not None and not callable(self.untraced_numbers):
             raise ValueError("model loop untraced numbers needs a callable reading")
+        if self.format_answer is not None and not callable(self.format_answer):
+            raise ValueError("model loop format_answer needs a callable formatter")
+        if self.allow_answer_stream is not None and not callable(self.allow_answer_stream):
+            raise ValueError("model loop allow_answer_stream needs a callable predicate")
         if self.draft_steps is not None and not isinstance(self.draft_steps, ApplicationDraftStepPort):
             raise ValueError("model loop draft steps need an application form port")
         if (self.mutation_prefill is not None

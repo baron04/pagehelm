@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import certifi
 import httpx
 import ipaddress
 import json
 import math
 import os
+import queue
 import re
 import ssl
 import threading
@@ -19,7 +21,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from .chat import (ChatPort, KeyedLimitedChat, KeyedProviderAdmission,
+from .chat import (ChatPort, ChatStreamDelta, KeyedLimitedChat, KeyedProviderAdmission,
                    _ConcreteChatProvider, require_chat_port)
 from ..state.quota import SQLiteProviderQuota
 from .egress import DEFAULT_PROVIDER_EGRESS_POLICY, ProviderEgressPolicy
@@ -701,6 +703,7 @@ class ProviderConnectionPool:
         timeout_s: float,
         cancelled: Callable[[], bool] | None = None,
         on_retry: Callable[[], None] | None = None,
+        on_chunk: Callable[[bytes], None] | None = None,
     ) -> bytes:
         """Dispatch one POST via ``httpx``, retrying at most once before any bytes are sent."""
         if cancelled is not None and cancelled():
@@ -743,6 +746,10 @@ class ProviderConnectionPool:
                     if getattr(req_obj, "method", None) != b"CONNECT":
                         attempt_dispatched = True
 
+            chunk_queue: queue.SimpleQueue[bytes | None] | None = (
+                queue.SimpleQueue() if on_chunk is not None else None
+            )
+
             async def _run_attempt(budget_s: float) -> bytes:
                 req = client.build_request(
                     "POST",
@@ -763,8 +770,24 @@ class ProviderConnectionPool:
                         if not 200 <= response.status_code <= 299:
                             retry_after_s = _parse_retry_after(response.headers.get("Retry-After"))
                             raise _ProviderHTTPStatus(response.status_code, retry_after_s=retry_after_s)
+                        if chunk_queue is not None:
+                            total_bytes = 0
+                            async for chunk in response.aiter_bytes():
+                                if not chunk:
+                                    continue
+                                total_bytes += len(chunk)
+                                if total_bytes > MAX_PROVIDER_RESPONSE_BYTES:
+                                    raise ProviderError(
+                                        "provider response exceeds the 4 MiB limit",
+                                        code="provider_response",
+                                        retryable=False,
+                                        dispatched=True,
+                                    )
+                                chunk_queue.put(chunk)
+                            keep_open = not was_cancelled.is_set()
+                            return b""
                         chunks = bytearray()
-                        async for chunk in response.aiter_raw():
+                        async for chunk in response.aiter_bytes():
                             chunks.extend(chunk)
                             if len(chunks) > MAX_PROVIDER_RESPONSE_BYTES:
                                 break
@@ -790,6 +813,8 @@ class ProviderConnectionPool:
                 return await asyncio.wait_for(_send_and_read(), timeout=max(0.001, budget_s))
 
             future = asyncio.run_coroutine_threadsafe(_run_attempt(remaining), loop)
+            if chunk_queue is not None:
+                future.add_done_callback(lambda _f, q=chunk_queue: q.put(None))
             watcher: threading.Thread | None = None
             if cancelled is not None:
                 def _watch(fut=future, flag=was_cancelled, done=finished) -> None:
@@ -803,6 +828,12 @@ class ProviderConnectionPool:
                 watcher.start()
 
             try:
+                if chunk_queue is not None and on_chunk is not None:
+                    while True:
+                        item = chunk_queue.get()
+                        if item is None:
+                            break
+                        on_chunk(item)
                 body = future.result()
             except _ProviderHTTPStatus:
                 raise
@@ -860,6 +891,18 @@ class ProviderConnectionPool:
                 ) from exc
             finally:
                 finished.set()
+                if not future.done():
+                    was_cancelled.set()
+                    try:
+                        loop.call_soon_threadsafe(future.cancel)
+                    except RuntimeError:
+                        pass
+                    try:
+                        future.result(timeout=0.5)
+                    except BaseException:
+                        pass
+                    if not future.done() and last_stream:
+                        self._evict_stream(client, loop, last_stream[-1])
                 if watcher is not None:
                     watcher.join(timeout=0.05)
                     if watcher.is_alive() and last_stream:
@@ -900,6 +943,217 @@ class ProviderConnectionPool:
 _ConnectionCache = ProviderConnectionPool
 
 
+class _SseCompletionAccumulator:
+    """Incrementally parse OpenAI-compatible SSE chunks into a standard completion dict."""
+
+    def __init__(self, on_delta: Callable[[ChatStreamDelta], None] | None = None):
+        self._on_delta = on_delta
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._buf = ""
+        self._frames = 0
+        self.done = False
+        self._id = ""
+        self._model: object = None
+        self._role = ""
+        self._content: list[str] = []
+        self._reasoning: list[str] = []
+        self._has_reasoning_content = False
+        self._tool_calls: dict[int, dict[str, object]] = {}
+        self._finish_reason = ""
+        self._usage: dict | None = None
+
+    def _emit(self, delta: ChatStreamDelta) -> None:
+        if self._on_delta is None:
+            return
+        try:
+            self._on_delta(delta)
+        except Exception:
+            pass
+
+    def feed_bytes(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        self._buf += self._decoder.decode(chunk, final=False)
+        self._drain_lines()
+
+    def finish(self) -> dict:
+        tail = self._decoder.decode(b"", final=True)
+        if tail:
+            self._buf += tail
+        self._drain_lines(final=True)
+        if self._frames == 0:
+            raise ProviderError(
+                "provider stream ended without completion data",
+                code="provider_response",
+                retryable=False,
+                dispatched=True,
+            )
+        if not self.done and not self._finish_reason:
+            raise ProviderError(
+                "provider stream ended before completion",
+                code="provider_response",
+                retryable=False,
+                dispatched=True,
+            )
+        message: dict[str, object] = {
+            "role": self._role or "assistant",
+            "content": "".join(self._content) if self._content else "",
+        }
+        if self._has_reasoning_content:
+            message["reasoning_content"] = "".join(self._reasoning)
+        if self._tool_calls:
+            ordered = []
+            for idx in sorted(self._tool_calls):
+                tc = self._tool_calls[idx]
+                fn = tc["function"]
+                ordered.append({
+                    "id": tc["id"],
+                    "type": tc["type"],
+                    "function": {
+                        "name": "".join(fn["name"]),
+                        "arguments": "".join(fn["arguments"]),
+                    },
+                })
+            message["tool_calls"] = ordered
+        out: dict[str, object] = {
+            "id": self._id,
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": message,
+                    "finish_reason": self._finish_reason,
+                }
+            ],
+        }
+        if self._model is not None:
+            out["model"] = self._model
+        if self._usage is not None:
+            out["usage"] = self._usage
+        return out
+
+    def _drain_lines(self, *, final: bool = False) -> None:
+        while "\n" in self._buf:
+            raw_line, self._buf = self._buf.split("\n", 1)
+            self._process_line(raw_line.rstrip("\r"))
+        if final and self._buf.strip():
+            self._process_line(self._buf.rstrip("\r"))
+            self._buf = ""
+
+    def _process_line(self, line: str) -> None:
+        if not line or line.startswith(":"):
+            return
+        if not line.startswith("data:"):
+            return
+        payload = line[5:].strip()
+        if not payload:
+            return
+        if payload == "[DONE]":
+            self.done = True
+            return
+        try:
+            obj = json.loads(payload)
+        except ValueError as exc:
+            raise ProviderError(
+                "provider stream returned invalid JSON",
+                code="provider_response",
+                retryable=False,
+                dispatched=True,
+            ) from exc
+        if not isinstance(obj, dict):
+            raise ProviderError(
+                "provider stream chunk must be a JSON object",
+                code="provider_response",
+                retryable=False,
+                dispatched=True,
+            )
+        if "error" in obj and obj["error"] is not None:
+            raise ProviderError(
+                "provider stream returned an error",
+                code="provider_response",
+                retryable=False,
+                dispatched=True,
+            )
+        self._frames += 1
+        if isinstance(obj.get("id"), str) and obj["id"] and not self._id:
+            self._id = obj["id"]
+        if "model" in obj and obj["model"] is not None and self._model is None:
+            self._model = obj["model"]
+        usage = obj.get("usage")
+        if isinstance(usage, dict) and usage:
+            self._usage = usage
+        choices = obj.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            return
+        if choice.get("finish_reason"):
+            self._finish_reason = str(choice["finish_reason"])
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            return
+        if isinstance(delta.get("role"), str) and delta["role"] and not self._role:
+            self._role = delta["role"]
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            self._content.append(content)
+            self._emit(ChatStreamDelta(content=content))
+        reasoning = delta.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning:
+            self._has_reasoning_content = True
+            self._reasoning.append(reasoning)
+            self._emit(ChatStreamDelta(reasoning=reasoning))
+        elif isinstance(delta.get("reasoning"), str) and delta["reasoning"]:
+            r_text = delta["reasoning"]
+            self._has_reasoning_content = True
+            self._reasoning.append(r_text)
+            self._emit(ChatStreamDelta(reasoning=r_text))
+        raw_tcs = delta.get("tool_calls")
+        if isinstance(raw_tcs, list):
+            for raw_tc in raw_tcs:
+                if not isinstance(raw_tc, dict):
+                    continue
+                idx = raw_tc.get("index", 0)
+                if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
+                    idx = 0
+                slot = self._tool_calls.setdefault(
+                    idx,
+                    {
+                        "id": "",
+                        "type": "function",
+                        "function": {"name": [], "arguments": []},
+                    },
+                )
+                tc_id = ""
+                if isinstance(raw_tc.get("id"), str) and raw_tc["id"] and not slot["id"]:
+                    slot["id"] = raw_tc["id"]
+                    tc_id = raw_tc["id"]
+                if isinstance(raw_tc.get("type"), str) and raw_tc["type"]:
+                    slot["type"] = raw_tc["type"]
+                fn_delta = raw_tc.get("function")
+                name_delta = ""
+                args_delta = ""
+                if isinstance(fn_delta, dict):
+                    if isinstance(fn_delta.get("name"), str) and fn_delta["name"]:
+                        cur_name = "".join(slot["function"]["name"])
+                        if fn_delta["name"] != cur_name:
+                            slot["function"]["name"].append(fn_delta["name"])
+                            name_delta = fn_delta["name"]
+                    if isinstance(fn_delta.get("arguments"), str) and fn_delta["arguments"]:
+                        slot["function"]["arguments"].append(fn_delta["arguments"])
+                        args_delta = fn_delta["arguments"]
+                if tc_id or name_delta or args_delta:
+                    self._emit(
+                        ChatStreamDelta(
+                            tool_call_index=idx,
+                            tool_call_id=tc_id,
+                            tool_name=name_delta,
+                            arguments_delta=args_delta,
+                        )
+                    )
+
+
 class ChatModel(_ConcreteChatProvider):
     """A single OpenAI-compatible chat endpoint with native tool calling."""
 
@@ -930,6 +1184,7 @@ class ChatModel(_ConcreteChatProvider):
             raise TypeError("self_hosted must be a boolean or None")
         else:
             self.self_hosted = self_hosted
+        self.supports_streaming = True
         allow_no_key = self.self_hosted or provider_key in {"ollama", "openai-compatible"}
         # A label for the ledger, nothing more. It has no behavioural meaning -- the code path
         # is the same for every OpenAI-compatible endpoint -- and defaults to the host in the
@@ -1010,9 +1265,27 @@ class ChatModel(_ConcreteChatProvider):
             messages, tools, run_id, max_tokens=max_tokens, options=options,
             timeout_s=timeout_s, cancelled=cancelled)
 
+    def complete_stream_cancellable(
+            self, messages: list[dict], tools: list[dict] | None, run_id: str,
+            *, cancelled, on_delta: Callable[[ChatStreamDelta], None] | None = None,
+            max_tokens: int | None = None, options: dict | None = None,
+            timeout_s: float | None = None) -> dict:
+        """Complete one call using SSE streaming when ``on_delta`` is provided."""
+        if not callable(cancelled):
+            raise TypeError("cancelled must be callable")
+        if on_delta is not None and not callable(on_delta):
+            raise TypeError("on_delta must be callable or None")
+        use_stream = on_delta is not None
+        return self._complete(
+            messages, tools, run_id, max_tokens=max_tokens, options=options,
+            timeout_s=timeout_s, cancelled=cancelled,
+            stream=use_stream, on_delta=on_delta)
+
     def _complete(self, messages: list[dict], tools: list[dict] | None, run_id: str,
                   *, max_tokens: int | None, options: dict | None,
-                  timeout_s: float | None, cancelled) -> dict:
+                  timeout_s: float | None, cancelled,
+                  stream: bool = False,
+                  on_delta: Callable[[ChatStreamDelta], None] | None = None) -> dict:
         """`max_tokens` overrides the per-call ceiling for this one request.
 
         The action loop's 2,048 is frozen: one structured tool call never needs more, and a
@@ -1060,8 +1333,12 @@ class ChatModel(_ConcreteChatProvider):
             if (tool_choice == "required" and self.model == "deepseek-v4.1-flash"
                     and urllib.parse.urlsplit(self.base).hostname == "token-plan.cn-beijing.maas.aliyuncs.com"):
                 body["tool_choice"] = "auto"
+        if stream:
+            body["stream"] = True
+            body["stream_options"] = {"include_usage": True}
         data, request_id = self._request_completion_with_receipt(
-            body, run_id, timeout_s=timeout_s, cancelled=cancelled)
+            body, run_id, timeout_s=timeout_s, cancelled=cancelled,
+            allow_stream=stream, on_delta=on_delta)
         choices = data.get("choices") or []
         if not isinstance(choices, list) or not choices:
             raise ProviderError("provider returned no choices", request_id=request_id)
@@ -1096,7 +1373,9 @@ class ChatModel(_ConcreteChatProvider):
 
     def _request_completion_with_receipt(
             self, body: dict, run_id: str,
-            *, timeout_s: float | None = None, cancelled=None) -> tuple[dict, str]:
+            *, timeout_s: float | None = None, cancelled=None,
+            allow_stream: bool = False,
+            on_delta: Callable[[ChatStreamDelta], None] | None = None) -> tuple[dict, str]:
         if timeout_s is not None and (
                 isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
                 or not math.isfinite(timeout_s) or timeout_s <= 0):
@@ -1105,7 +1384,8 @@ class ChatModel(_ConcreteChatProvider):
             raise ProviderError("provider request body must be an object")
         if body.get("model") != self.model:
             raise ProviderError("provider request model must match the configured model")
-        if body.get("stream") not in (None, False):
+        want_stream = body.get("stream") is True
+        if body.get("stream") not in (None, False) and not (allow_stream and want_stream):
             raise ProviderError("streaming provider responses are unsupported")
         getattr(
             self, "egress_policy", DEFAULT_PROVIDER_EGRESS_POLICY
@@ -1153,22 +1433,32 @@ class ChatModel(_ConcreteChatProvider):
             headers = {"content-type": "application/json",
                        "user-agent": "web-operation-agent/0.3",
                        "x-woa-request-id": request_id}
+            if want_stream:
+                headers["accept"] = "text/event-stream"
             active_tp = current_traceparent()
             if active_tp:
                 headers["traceparent"] = active_tp
             if self._key:
                 headers["authorization"] = f"Bearer {self._key}"
             try:
-                raw_response = self._post_completion(
-                    url, payload, headers, socket_timeout, cancelled=cancelled)
-                request_dispatched = True
-                if len(raw_response) > MAX_PROVIDER_RESPONSE_BYTES:
-                    raise ProviderError(
-                        "provider response exceeds the 4 MiB limit",
-                        code="provider_response",
-                        request_id=request_id,
-                    )
-                data = json.loads(raw_response)
+                if want_stream:
+                    accumulator = _SseCompletionAccumulator(on_delta=on_delta)
+                    self._post_completion(
+                        url, payload, headers, socket_timeout,
+                        cancelled=cancelled, on_chunk=accumulator.feed_bytes)
+                    request_dispatched = True
+                    data = accumulator.finish()
+                else:
+                    raw_response = self._post_completion(
+                        url, payload, headers, socket_timeout, cancelled=cancelled)
+                    request_dispatched = True
+                    if len(raw_response) > MAX_PROVIDER_RESPONSE_BYTES:
+                        raise ProviderError(
+                            "provider response exceeds the 4 MiB limit",
+                            code="provider_response",
+                            request_id=request_id,
+                        )
+                    data = json.loads(raw_response)
             except _ProviderHTTPStatus as e:
                 transient = e.status in {408, 425, 429} or 500 <= e.status <= 599
                 error_code = _provider_http_error_code(e.status)
@@ -1281,6 +1571,7 @@ class ChatModel(_ConcreteChatProvider):
         timeout_s: float,
         *,
         cancelled=None,
+        on_chunk: Callable[[bytes], None] | None = None,
     ) -> bytes:
         """POST through the pooled ``httpx`` provider transport with optional cancellation."""
         cache = self._connection_cache()
@@ -1295,6 +1586,7 @@ class ChatModel(_ConcreteChatProvider):
             timeout_s=timeout_s,
             cancelled=cancelled,
             on_retry=_count_retry,
+            on_chunk=on_chunk,
         )
 
     def close_connections(self) -> None:

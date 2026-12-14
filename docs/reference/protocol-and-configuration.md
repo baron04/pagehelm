@@ -67,6 +67,7 @@ After exchanging a host session at `/bootstrap`, browser traffic goes through th
 | `/v1/sessions/<id>/reconciliations` | `POST` | Bearer, `Origin`, `X-WOA-Lease` | Runs same-actor read-only reconciliation for `INDETERMINATE` writes |
 | `/v1/sessions/<id>/conversation` | `POST` | Bearer, `Origin`, `X-WOA-Lease` | Accepts `{"action": "new"}` to clear conversation memory without deleting ledgers |
 | `/v1/sessions/<id>/events`, `timeline` | `GET` | Bearer, `Origin`, `X-WOA-Lease` | Unidirectional SSE stream (`Last-Event-ID`) and v2 timeline projection |
+| `/v1/sessions/<id>/draft` | `GET` | Bearer, `Origin`, `X-WOA-Lease` | Read-only in-memory answer draft SSE stream (`?turn_id=...`); carries no event IDs and never writes to SQLite or advances `/events` cursors |
 
 All `POST` requests require `Content-Type: application/json`, a valid `Content-Length` (`<= 1 MiB`), and typed validation (`SCHEMA_VERSIONS = 1`). Payloads containing unredacted handoff parameters or credentials fail with HTTP `400` (`code: "privacy_boundary"`). Every endpoint (served by either the default `EmbeddedGateway` or the pure ASGI 3.0 `create_asgi_app`) accepts and echoes standard W3C `traceparent` headers for cross-service trace correlation.
 

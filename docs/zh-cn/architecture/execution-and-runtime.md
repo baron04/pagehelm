@@ -84,7 +84,7 @@ ModelDrivenTurnExecutor 主循环
 - `DEFAULT_SETTLE_QUIET_MS = 80` ms：连续无实质 DOM 变更即视为稳定。
 - `DEFAULT_SETTLE_MAX_WAIT_MS = 2000` ms：单步动作最长等待时间。
 - `DEFAULT_LONG_TAIL_REQUEST_MS = 1500` ms：超过 1.5 秒的长尾请求不再阻塞观测。
-- **自动忽略项**：新旧值相同的空属性变更、助手面板 Shadow DOM 内部变更、`#playwright-highlight-container` 高亮容器、`/woa/` 内部端点与 `/events` SSE 连接。
+- **自动忽略项**：新旧值相同的空属性变更、助手面板 Shadow DOM 内部变更、`#playwright-highlight-container` 高亮容器、`/woa/` 内部端点与 `/events`、`/draft` SSE 连接。
 
 当点击、选择或路由跳转刚稳定完成时，`src/web_operation_agent/execution/loop_guard.py` 会按 `obs.epoch` 和 `page_fingerprint(obs)` 缓存 `settled_action_observation`。通道未陈旧时直接复用，减少一次多余的 `observe` 往返。
 

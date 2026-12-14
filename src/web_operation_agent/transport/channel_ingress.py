@@ -459,6 +459,9 @@ class ChannelIngress:
                         "state": "cancelling",
                         "message_id": request.message_id,
                     }, turn_id=request.message_id)
+                if self._draft_turn_id == request.message_id:
+                    self._draft_text = ""
+                self._notify_draft_waiters()
                 self._condition.notify_all()
             return {"accepted": True, "duplicate": duplicate}
 
@@ -512,6 +515,9 @@ class ChannelIngress:
             pending = self._approvals.get(self._pending_approval_id)
             if pending is not None and message_id and pending.turn_id == message_id:
                 self._pending_approval_id = ""
+            if message_id and self._draft_turn_id == message_id:
+                self._draft_text = ""
+            self._notify_draft_waiters()
             self._condition.notify_all()
 
     def accept_approval(self, decision: ApprovalDecision, *, lease_id: str) -> dict:

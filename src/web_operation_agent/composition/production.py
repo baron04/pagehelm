@@ -144,6 +144,8 @@ class ProductionGuardedChat:
         self.meter = meter if meter is not None else getattr(delegate, "meter", None)
         self.model = delegate.model
         self.options = getattr(delegate, "options", None)
+        from ..modeling.chat import chat_supports_streaming
+        self.supports_streaming = chat_supports_streaming(delegate)
 
     def _preflight(self, messages: list[dict], tools: list[dict] | None) -> None:
         self.egress_policy.inspect(messages, tools)
@@ -192,6 +194,32 @@ class ProductionGuardedChat:
             tools,
             run_id,
             cancelled=cancelled,
+            max_tokens=max_tokens,
+            options=options,
+            timeout_s=timeout_s,
+        )
+
+    def complete_stream_cancellable(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        run_id: str,
+        *,
+        cancelled,
+        on_delta=None,
+        max_tokens: int | None = None,
+        options: dict | None = None,
+        timeout_s: float | None = None,
+    ) -> dict:
+        from ..modeling.chat import complete_chat_cancellable
+        self._preflight(messages, tools)
+        return complete_chat_cancellable(
+            self._delegate,
+            messages,
+            tools,
+            run_id,
+            cancelled=cancelled,
+            on_delta=on_delta,
             max_tokens=max_tokens,
             options=options,
             timeout_s=timeout_s,

@@ -985,7 +985,9 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
 
     @staticmethod
     def _note(s, **facts):
-        s.progress(facts)
+        progress = getattr(s, "progress", None)
+        if callable(progress):
+            progress(facts)
 
     def _tool(self, s, name: str, args: dict, turn: dict) -> LoopToolResult:
         know = self.knowledge
@@ -996,6 +998,7 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
             store, today, zone = table_context
             try:
                 if name == "tables":
+                    self._note(s, stage="tool", tool="tables")
                     data = store.describe()
                 elif name == "sql":
                     sql_text = str(args.get("query") or "")
@@ -1020,7 +1023,10 @@ class YudaoProceduresBase(YudaoDataProceduresMixin):
                                 state="refused",
                                 error_code="duplicate_sql_query",
                             )
+                    self._note(s, stage="tool", tool="sql")
                     data = store.query(args["query"], preserve_default_order=not ctx.explicit_sort)
+                    if isinstance(data, dict):
+                        self._note(s, stage="read_done", tool="sql", count=int(data.get("returned_rows") or 0))
                     if isinstance(sql_dup_map, dict):
                         prev_count, prev_ref = sql_dup_map.get(sql_key, (0, ""))
                         new_ref = str(data.get("table_ref") or prev_ref) if isinstance(data, dict) else prev_ref

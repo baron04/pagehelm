@@ -295,16 +295,24 @@ class DeclarativeProcedure:
     def _execute_sql(self, arguments: dict, *, context) -> LoopToolResult:
         if context.turn_tables is None:
             return LoopToolResult("SQL table workspace is unavailable.", kind="read", state="unavailable")
+        progress = getattr(context, "progress", None)
+        if callable(progress):
+            progress({"stage": "tool", "tool": "sql"})
         try:
             res = context.turn_tables.query(arguments.get("query", ""))
         except TurnReadError as exc:
             return LoopToolResult(f"SQL refused ({exc.code}): {exc.message}", kind="read", state="refused" if "timeout" not in exc.code else "unverified", error_code=exc.code)
+        if callable(progress):
+            progress({"stage": "read_done", "tool": "sql", "count": int(res.get("returned_rows") or 0)})
         body = json.dumps({k: res[k] for k in ("table_ref", "receipt", "columns", "rows", "returned_rows", "truncated", "sources_complete")} | ({"tie_note": res["tie_note"]} if res.get("tie_note") else {}), ensure_ascii=False)
         return LoopToolResult(f"SQL result {res['table_ref']} (receipt {res['receipt']}):\n{BEGIN_UNTRUSTED}\n{body}\n{END_UNTRUSTED}", kind="read", read_key=res["table_ref"], read_count=res["returned_rows"], trace=(res["receipt"],))
 
     def _execute_tables(self, *, context) -> LoopToolResult:
         if context.turn_tables is None:
             return LoopToolResult("SQL table workspace is unavailable.", kind="metadata", state="unavailable")
+        progress = getattr(context, "progress", None)
+        if callable(progress):
+            progress({"stage": "tool", "tool": "tables"})
         return LoopToolResult(f"{BEGIN_UNTRUSTED}\n{json.dumps(context.turn_tables.describe(), ensure_ascii=False)}\n{END_UNTRUSTED}", kind="metadata")
 
     def _execute_date_range(self, arguments: dict) -> LoopToolResult:

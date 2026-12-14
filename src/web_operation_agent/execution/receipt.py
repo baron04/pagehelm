@@ -53,6 +53,17 @@ class TurnReceipt:
         self._inputs = Counter()
         self._outcomes = Counter()
         self._inflight = 0
+        self._first_draft_at: float | None = None
+        self._first_draft_from_call: float | None = None
+
+    def record_first_draft(self, *, since_call_s: float | None = None) -> None:
+        """Record the monotonic instant the first streamed draft text became visible."""
+        now = self.clock()
+        with self._lock:
+            if self._first_draft_at is None:
+                self._first_draft_at = now
+            if since_call_s is not None and since_call_s >= 0:
+                self._first_draft_from_call = float(since_call_s)
 
     @contextmanager
     def stage(self, name):
@@ -131,7 +142,11 @@ class TurnReceipt:
                     "input_bytes": self._inputs[name]}
                     for name in sorted(names)},
                 "model_outcomes": dict(self._outcomes), "contains_raw_payload": False,
-                "stage_intervals_may_overlap": True}
+                "stage_intervals_may_overlap": True,
+                **({"first_draft_seconds": round(max(0.0, self._first_draft_at - self.started), 6)}
+                   if self._first_draft_at is not None else {}),
+                **({"last_model_to_first_draft_seconds": round(self._first_draft_from_call, 6)}
+                   if self._first_draft_from_call is not None else {})}
 
 
 class MeasuredChat:
@@ -146,8 +161,11 @@ class MeasuredChat:
         self.meter = getattr(delegate, "meter", None)
         self.options = getattr(delegate, "options", None)
         self.egress_policy = getattr(delegate, "egress_policy", None)
+        from ..modeling.chat import chat_supports_streaming
+        self.supports_streaming = chat_supports_streaming(delegate)
 
-    def _call(self, messages, tools, run_id, *, cancelled=None, **kwargs):
+    def _call(self, messages, tools, run_id, *, cancelled=None, on_delta=None, **kwargs):
+        from ..modeling.chat import complete_chat_cancellable
         upstream = cancelled
         if upstream is not None or self._budget is not None:
             cancelled = lambda: bool((upstream is not None and upstream()) or self._stopped()
@@ -169,8 +187,9 @@ class MeasuredChat:
             if cancelled is None:
                 reply = self._delegate.complete(messages, tools, run_id, **kwargs)
             else:
-                reply = self._delegate.complete_cancellable(messages, tools, run_id,
-                                                            cancelled=cancelled, **kwargs)
+                reply = complete_chat_cancellable(
+                    self._delegate, messages, tools, run_id,
+                    cancelled=cancelled, on_delta=on_delta, **kwargs)
             if self._budget is not None:
                 self._budget.check()
             succeeded = True
@@ -190,3 +209,10 @@ class MeasuredChat:
                              max_tokens=None, options=None, timeout_s=None):
         return self._call(messages, tools, run_id, cancelled=cancelled,
                           max_tokens=max_tokens, options=options, timeout_s=timeout_s)
+
+    def complete_stream_cancellable(self, messages, tools, run_id, *, cancelled,
+                                    on_delta=None, max_tokens=None, options=None,
+                                    timeout_s=None):
+        return self._call(messages, tools, run_id, cancelled=cancelled,
+                          on_delta=on_delta, max_tokens=max_tokens, options=options,
+                          timeout_s=timeout_s)

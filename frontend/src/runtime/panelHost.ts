@@ -18,8 +18,16 @@
  *     compiled into this script, checked against the hello reply's protocol.
  */
 import type {
-  ConnectionState, HostNotice, PanelExample, PanelHost as PanelHostContract, PanelSnapshot,
+  ActiveDraft, ConnectionState, HostNotice, PanelExample, PanelHost as PanelHostContract, PanelSnapshot,
 } from '../bridge/host'
+
+export interface DraftFrame {
+  turn_id: string
+  revision: number
+  mode: 'replace' | 'append' | 'clear'
+  offset?: number
+  text?: string
+}
 import type {
   AnswerTarget, ApprovalRequest, HandoffRestrictedControl, PanelConfiguration, PanelState,
   ReconciliationStatus, TimelineEntry, TimelinePage,
@@ -160,6 +168,7 @@ export class PanelHost implements PanelHostContract {
   private readonly listeners = new Set<(snapshot: PanelSnapshot) => void>()
   private state: PanelSnapshot = {
     connection: {state: 'connecting', busy: false, stopping: false, online: true},
+    activeDraft: null,
     entries: [],
     pendingApproval: null,
     notice: null,
@@ -169,6 +178,8 @@ export class PanelHost implements PanelHostContract {
     closed: false,
     optimistic: null,
   }
+  /** Highest draft revision seen per turnId so stale frames never overwrite newer clears/revisions. */
+  private readonly draftRevisions = new Map<string, number>()
   private readonly byId = new Map<string, TimelineEntry>()
   /** Sequence below which projected entries belong to a conversation the user ended. */
   private floor = 0
@@ -267,8 +278,52 @@ export class PanelHost implements PanelHostContract {
 
   // -- fed by the Runtime ----------------------------------------------------------
   setConnection(patch: Partial<ConnectionState>): void {
+    // Keep `activeDraft` visible across the brief `/timeline` round-trip when a turn ends
+    // so settled answers never flash blank; `applyTimeline` clears `activeDraft` atomically.
     this.commit({connection: {...this.state.connection, ...patch},
       ...(patch.busy === false ? {activityPoint: null} : {})})
+  }
+
+  applyDraftFrame(frame: DraftFrame): void {
+    const turnId = String(frame.turn_id || '')
+    const revision = Number(frame.revision || 0)
+    if (!turnId || !Number.isFinite(revision) || revision < 1) return
+    // Never resurrect a draft once the server's settled outcome is already in the timeline.
+    if (this.state.entries.some(entry => entry.kind === 'result' && entry.turn_id === turnId)) {
+      return
+    }
+    const highest = this.draftRevisions.get(turnId) ?? 0
+    if (revision < highest) return
+    this.draftRevisions.set(turnId, revision)
+    const current = this.state.activeDraft
+    if (frame.mode === 'clear') {
+      if (current && current.turnId === turnId) {
+        this.commit({activeDraft: null})
+      }
+      return
+    }
+    const text = String(frame.text ?? '')
+    if (frame.mode === 'replace') {
+      const next: ActiveDraft | null = text ? {turnId, revision, text} : null
+      this.commit({activeDraft: next})
+      return
+    }
+    if (frame.mode === 'append') {
+      if (!text) return
+      if (current && current.turnId === turnId && current.revision === revision) {
+        if (frame.offset !== undefined && frame.offset !== current.text.length) return
+        this.commit({activeDraft: {turnId, revision, text: current.text + text}})
+      } else if (!current && (frame.offset === undefined || frame.offset === 0)) {
+        this.commit({activeDraft: {turnId, revision, text}})
+      }
+    }
+  }
+
+  clearDraft(turnId?: string): void {
+    if (!this.state.activeDraft) return
+    if (!turnId || this.state.activeDraft.turnId === turnId) {
+      this.commit({activeDraft: null})
+    }
   }
 
   setActivityPoint(point: PanelSnapshot['activityPoint']): void {
@@ -337,9 +392,15 @@ export class PanelHost implements PanelHostContract {
     const echo = this.state.optimistic
     const accepted = echo !== null && fresh.some(
       entry => entry.kind === 'goal' && entry.turn_id === echo.turnId)
+    const draft = this.state.activeDraft
+    const draftSettled = Boolean(draft && (
+      entries.some(entry => entry.kind === 'result' && entry.turn_id === draft.turnId)
+      || (!prepend && !this.state.connection.busy)
+    ))
     this.commit({
       entries,
       optimistic: accepted ? null : echo,
+      ...(draftSettled ? {activeDraft: null} : {}),
       pendingApproval: prepend ? this.state.pendingApproval : page?.pending_approval ?? null,
       hasOlder: !this.recoveredHistoryVisible && fresh.length === 0 ? false
         : prepend || changed ? Boolean(page?.has_more)
@@ -359,7 +420,7 @@ export class PanelHost implements PanelHostContract {
   rest(): void {
     this.commit({
       connection: {...this.state.connection, state: 'ready', busy: false, stopping: false},
-      notice: null, pendingApproval: null, closed: false, activityPoint: null,
+      notice: null, pendingApproval: null, closed: false, activityPoint: null, activeDraft: null,
     })
   }
 
@@ -382,8 +443,9 @@ export class PanelHost implements PanelHostContract {
     this.oldest = ''
     this.revision += 1
     this.byId.clear()
+    this.draftRevisions.clear()
     this.commit({entries: [], hasOlder: false, loadingOlder: false, historyError: false,
-      optimistic: null, activityPoint: null})
+      optimistic: null, activityPoint: null, activeDraft: null})
   }
 
   setOptimistic(optimistic: Optimistic | null): void {

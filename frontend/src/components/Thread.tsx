@@ -27,6 +27,8 @@ const JUMP_REVEAL_DISTANCE = 160
 /** How long after a gesture a scroll still counts as that person's own doing. */
 const GESTURE_WINDOW_MS = 700
 
+/** Show the live running clock only after 10 s so short turns do not feel slower. */
+const LIVE_CLOCK_DELAY_S = 10
 /** Longer than this is a clock disagreeing with itself, not something that took that long. */
 const IMPLAUSIBLE_S = 24 * 60 * 60
 
@@ -72,7 +74,9 @@ function elapsed(turn: Turn, now: number): string {
   // Round once, then split that same integer into minutes and seconds. Splitting the raw
   // duration first lets 119.6 seconds become the impossible-looking `1m 60s`.
   const seconds = Math.round((to - from - waited(turn, to)) / 1000)
-  return seconds < 0 || seconds > IMPLAUSIBLE_S ? '' : spell(seconds)
+  if (seconds < 0 || seconds > IMPLAUSIBLE_S) return ''
+  if (turn.running && seconds < LIVE_CLOCK_DELAY_S) return ''
+  return spell(seconds)
 }
 
 /** A clock that only ticks while something is running, and stops dead when it is not. */
@@ -122,7 +126,7 @@ function mergeReadSteps(steps: TimelineEntry[]): TimelineEntry[] {
   return merged
 }
 
-const TRANSIENT_STEP_STAGES = new Set(['thinking', 'settle', 'awaiting_approval'])
+const TRANSIENT_STEP_STAGES = new Set(['thinking', 'drafting', 'settle', 'awaiting_approval'])
 
 function group(entries: TimelineEntry[], busy: boolean): Turn[] {
   const turns: Turn[] = []
@@ -394,6 +398,7 @@ function AnswerActions({
 
 function Outcome({
   entry, labels, limits, reasonCategories, live, allowedOrigins, optionsDisabled,
+  initialVisible, onRevealProgress,
   onOpenTarget, onReconcile, onSelectOption, onUndoFormFill, onFocusHandoffControl,
 }: {
   entry: TimelineEntry
@@ -403,6 +408,8 @@ function Outcome({
   live: boolean
   allowedOrigins: readonly string[]
   optionsDisabled: boolean
+  initialVisible?: number | undefined
+  onRevealProgress?: ((visible: number) => void) | undefined
   onOpenTarget?: ((target: AnswerTarget) => boolean) | undefined
   onReconcile?: ((turnId: string, proposalDigest?: string) => Promise<ReconciliationStatus> | void) | undefined
   onSelectOption?: ((text: string) => void) | undefined
@@ -438,6 +445,8 @@ function Outcome({
       {hasText && (
         <Answer text={entry.text.slice(0, limits.result_max_chars)}
                 authored={entry.authored ?? 'server'} live={live}
+                initialVisible={initialVisible}
+                onRevealProgress={onRevealProgress}
                 labels={labels} allowedOrigins={allowedOrigins} />
       )}
       {tableBlock && (
@@ -672,10 +681,56 @@ export function Thread(props: ThreadProps): React.JSX.Element {
     settledAtMount.current = new Set(
       snapshot.entries.filter(entry => entry.kind === 'result').map(entry => entry.id))
   }
+  // Record turns that already streamed draft prose and their latest revealed character count
+  // so settling continues seamlessly without re-fading or popping the trailing buffer.
+  const streamedTurns = useRef(new Set<string>())
+  const streamedReveal = useRef(new Map<string, {text: string; visible: number}>())
+  // Keep one stable React key across cold-boot optimistic echo (`turnId: ''`), assigned
+  // optimistic echo (`turnId: uuid`), and the accepted server turn (`id: uuid`) so the
+  // user bubble and live step row never unmount and replay `woa-arrive`.
+  const pendingSlotSeq = useRef(0)
+  const pendingSlot = useRef<{key: string; text: string} | null>(null)
+  const turnKeyById = useRef(new Map<string, string>())
+  const programmaticScroll = useRef(false)
+  const programmaticResetFrame = useRef(0)
+  if (snapshot.activeDraft?.turnId && snapshot.activeDraft.text) {
+    streamedTurns.current.add(snapshot.activeDraft.turnId)
+  }
+  let optimisticRenderKey = ''
+  if (snapshot.optimistic) {
+    const {turnId, text} = snapshot.optimistic
+    if (!turnId) {
+      if (!pendingSlot.current || pendingSlot.current.text !== text) {
+        pendingSlotSeq.current += 1
+        pendingSlot.current = {key: `pending-${pendingSlotSeq.current}`, text}
+      }
+      optimisticRenderKey = pendingSlot.current.key
+    } else {
+      const existing = turnKeyById.current.get(turnId)
+      if (existing) {
+        optimisticRenderKey = existing
+      } else if (pendingSlot.current && pendingSlot.current.text === text) {
+        optimisticRenderKey = pendingSlot.current.key
+        turnKeyById.current.set(turnId, optimisticRenderKey)
+        pendingSlot.current = null
+      } else {
+        optimisticRenderKey = turnId
+      }
+    }
+  } else if (pendingSlot.current) {
+    // If a queued cold-boot message went straight to an accepted turn before a second
+    // optimistic frame rendered, bind that turn's id to the same pending slot key.
+    const latestGoal = turns.at(-1)
+    if (latestGoal?.id && latestGoal.goal?.text === pendingSlot.current.text && !turnKeyById.current.has(latestGoal.id)) {
+      turnKeyById.current.set(latestGoal.id, pendingSlot.current.key)
+    }
+    pendingSlot.current = null
+  }
 
   const pin = useCallback(() => {
     const root = scroller.current
     if (!root) return
+    programmaticScroll.current = true
     if (typeof root.scrollTo === 'function') {
       root.scrollTo({top: root.scrollHeight, behavior: 'auto'})
     } else {
@@ -685,7 +740,39 @@ export function Thread(props: ThreadProps): React.JSX.Element {
     setDetached(false)
     setUnseen(0)
     follow.current = true
+    if (typeof requestAnimationFrame === 'function') {
+      if (programmaticResetFrame.current) cancelAnimationFrame(programmaticResetFrame.current)
+      programmaticResetFrame.current = requestAnimationFrame(() => {
+        programmaticScroll.current = false
+        programmaticResetFrame.current = 0
+      })
+    } else {
+      programmaticScroll.current = false
+    }
   }, [])
+
+  useEffect(() => () => {
+    if (programmaticResetFrame.current && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(programmaticResetFrame.current)
+      programmaticResetFrame.current = 0
+    }
+  }, [])
+
+  const syncStreamingScroll = useCallback(() => {
+    const root = scroller.current
+    if (!root || anchor.current) return
+    if (follow.current && !content.current?.hasAttribute('data-empty')) {
+      pin()
+    } else {
+      const distance = root.scrollHeight - root.scrollTop - root.clientHeight
+      setDetached(distance > JUMP_REVEAL_DISTANCE)
+    }
+  }, [pin])
+
+  const handleDraftProgress = useCallback((turnId: string, text: string, visible: number) => {
+    streamedReveal.current.set(turnId, {text, visible})
+    syncStreamingScroll()
+  }, [syncStreamingScroll])
 
   const jumpToLatest = useCallback(() => {
     const root = scroller.current
@@ -722,11 +809,12 @@ export function Thread(props: ThreadProps): React.JSX.Element {
       if (anchor.current) captureAnchor()
       const gestured = Date.now() - gesture.current < GESTURE_WINDOW_MS
       if (delta < 0 && (gestured || distance > 0)) {
+        programmaticScroll.current = false
         follow.current = false
       } else if (distance <= REATTACH_BOTTOM) {
         follow.current = true
         setUnseen(0)
-      } else if (gestured) {
+      } else if (gestured && !programmaticScroll.current) {
         follow.current = false
       }
       setDetached(!follow.current && distance > JUMP_REVEAL_DISTANCE)
@@ -769,6 +857,15 @@ export function Thread(props: ThreadProps): React.JSX.Element {
     observer.observe(node)
     return () => observer.disconnect()
   }, [pin, restoreAnchor, scheduleAnchorRelease, snapshot.loadingOlder])
+
+  // Keep the latest streaming prose and newly released table rows in view synchronously
+  // whenever the user is following; never fight an upward reading scroll.
+  const activeDraftText = snapshot.activeDraft?.text ?? ''
+  const activeDraftRevision = snapshot.activeDraft?.revision ?? 0
+  useLayoutEffect(() => {
+    if (!activeDraftText) return
+    syncStreamingScroll()
+  }, [activeDraftText, activeDraftRevision, syncStreamingScroll])
 
   // Submitting is an explicit request to watch what happens next.
   const optimisticTurnId = snapshot.optimistic?.turnId
@@ -832,20 +929,25 @@ export function Thread(props: ThreadProps): React.JSX.Element {
           {[
             ...turns.map((turn, turnIndex) => ({
               kind: 'turn' as const,
-              key: turn.id || 'session',
+              key: (turn.id ? turnKeyById.current.get(turn.id) ?? turn.id : 'session'),
               turn,
               isLatestTurn: turnIndex === turns.length - 1 && !snapshot.optimistic,
             })),
             ...(snapshot.optimistic
               ? [{
                   kind: 'optimistic' as const,
-                  key: snapshot.optimistic.turnId,
+                  key: optimisticRenderKey,
                   optimistic: snapshot.optimistic,
                 }]
               : []),
           ].map(row => {
             if (row.kind === 'optimistic') {
               const {optimistic} = row
+              const optimisticDraft = (
+                !optimistic.failed
+                && snapshot.activeDraft?.turnId === optimistic.turnId
+                && Boolean(snapshot.activeDraft.text)
+              ) ? snapshot.activeDraft : null
               return (
                 <li className="woa-turn woa-pending" key={row.key} data-turn-id={optimistic.turnId}>
                   <p className="woa-user">{optimistic.text}</p>
@@ -863,6 +965,18 @@ export function Thread(props: ThreadProps): React.JSX.Element {
                           labels={labels}
                           stopping={snapshot.connection.stopping}
                         />
+                        {optimisticDraft && (
+                          <div className="woa-result" data-streaming="true" aria-busy="true">
+                            <Answer text={optimisticDraft.text.slice(0, limits.result_max_chars)}
+                                    authored="model" live={false} streaming={true}
+                                    onRevealProgress={visible => handleDraftProgress(
+                                      optimistic.turnId,
+                                      optimisticDraft.text.slice(0, limits.result_max_chars),
+                                      visible,
+                                    )}
+                                    labels={labels} allowedOrigins={allowedOrigins} />
+                          </div>
+                        )}
                       </div>
                     )}
                 </li>
@@ -888,6 +1002,18 @@ export function Thread(props: ThreadProps): React.JSX.Element {
             const showWork = (turn.running && turn.steps.length === 0 && !turn.outcome)
               || (turn.steps.length > 0 && !(props.footer && turn.running
                 && turn.steps.at(-1)?.kind === 'approval'))
+            const liveDraft = (
+              !turn.outcome
+              && snapshot.activeDraft?.turnId === turn.id
+              && Boolean(snapshot.activeDraft.text)
+            ) ? snapshot.activeDraft : null
+            const wasStreamed = streamedTurns.current.has(turn.id)
+            const prevReveal = wasStreamed ? streamedReveal.current.get(turn.id) : undefined
+            const settledInitialVisible = (
+              turn.outcome?.text
+              && prevReveal
+              && turn.outcome.text.startsWith(prevReveal.text)
+            ) ? prevReveal.visible : undefined
             return (
             <li className="woa-turn" key={row.key} data-turn-id={turn.id}
                 data-settled={turn.running ? undefined : 'true'}>
@@ -899,11 +1025,25 @@ export function Thread(props: ThreadProps): React.JSX.Element {
                   <WorkProcess turn={turn} labels={labels}
                                stopping={turn.running && snapshot.connection.stopping} />
                 )}
+                {liveDraft && (
+                  <div className="woa-result" data-streaming="true" aria-busy="true">
+                    <Answer text={liveDraft.text.slice(0, limits.result_max_chars)}
+                            authored="model" live={false} streaming={true}
+                            onRevealProgress={visible => handleDraftProgress(
+                              turn.id,
+                              liveDraft.text.slice(0, limits.result_max_chars),
+                              visible,
+                            )}
+                            labels={labels} allowedOrigins={allowedOrigins} />
+                  </div>
+                )}
                 {/* The server supplies the outcome, including why a confirmation expired. */}
                 {hasOutcomeContent && turn.outcome && (
                   <Outcome entry={turn.outcome} labels={labels} limits={limits}
                            reasonCategories={props.reasonCategories}
-                           live={!turn.outcome.replayed && !settledAtMount.current?.has(turn.outcome.id)}
+                           live={!wasStreamed && !turn.outcome.replayed && !settledAtMount.current?.has(turn.outcome.id)}
+                           initialVisible={settledInitialVisible}
+                           onRevealProgress={settledInitialVisible !== undefined ? syncStreamingScroll : undefined}
                            allowedOrigins={allowedOrigins}
                            optionsDisabled={optionsDisabled}
                            onOpenTarget={props.onOpenTarget}

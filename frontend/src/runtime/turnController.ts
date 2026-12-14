@@ -98,6 +98,8 @@ export interface TurnControllerContext extends ApprovalContext {
   observe(causedByActionId?: string, signal?: AbortSignal): Promise<ObservationEnvelope>
   submitTask(text: string): Promise<JsonObject>
   cancelTask(options?: {retry?: boolean}): Promise<void>
+  startDraftStream?(turnId: string): void
+  stopDraftStream?(clear?: boolean): void
   actionFreshness(command: ActionCommand): Freshness
   mayNavigate(command: ActionCommand): boolean
   navigationExpectation(command: ActionCommand): NavigationExpectation
@@ -228,6 +230,7 @@ export async function submitTurn(ctx: TurnControllerContext, text: string): Prom
     }, {signal: abortController.signal})
     if (!ctx.stopped && !abortController.signal.aborted) {
       ctx.panelState('queued')
+      ctx.startDraftStream?.(messageId)
     }
     return response
   } catch (error) {
@@ -270,6 +273,7 @@ export async function cancelTurn(ctx: TurnControllerContext, {retry = false}: {r
   const wasAborted = Boolean(controller)
   if (controller) controller.abort()
   const messageId = ctx.stored.activeMessageId
+  ctx.stopDraftStream?.(true)
   ctx.panelState('stopping')
   ctx.stored.cancellationPending = true
   ctx.save()
@@ -374,6 +378,7 @@ function finishTurn(ctx: TurnControllerContext, turnId: string): void {
   // Unfinished turns retain their decisions until the server settles them.
   ctx.stored.approvals = {}
   ctx.save()
+  ctx.stopDraftStream?.(false)
   ctx.panelHost?.setConnection({busy: false, stopping: false})
   ctx.panelHost?.clearOptimisticOnce(turnId)
   const replacement = ctx.replacementText
@@ -1066,7 +1071,7 @@ export function executePageCommand(ctx: TurnControllerContext, command: ActionCo
         } catch { return false }
       },
       ignoreUrl: (url: string) => Boolean(agentEndpoint && url.startsWith(agentEndpoint)) ||
-        /\/woa\/|\/events(?:$|\?)/.test(url),
+        /\/woa\/|\/(?:events|draft)(?:$|\?)/.test(url),
     })
 }
 

@@ -67,6 +67,7 @@ description: .env 配置校验规则、写入策略展开、HTTP/SSE 端点与�
 | `/v1/sessions/<id>/reconciliations` | `POST` | Bearer、`Origin`、`X-WOA-Lease` | 对 `INDETERMINATE` 未决写入发起同账号只读对账 |
 | `/v1/sessions/<id>/conversation` | `POST` | Bearer、`Origin`、`X-WOA-Lease` | 接收 `{"action": "new"}`，清空对话记忆但不删账本 |
 | `/v1/sessions/<id>/events`、`timeline` | `GET` | Bearer、`Origin`、`X-WOA-Lease` | 基于 `Last-Event-ID` 的单向 SSE 推送与 v2 时间线投影 |
+| `/v1/sessions/<id>/draft` | `GET` | Bearer、`Origin`、`X-WOA-Lease` | 只读内存草稿流（`?turn_id=...`），不带事件编号、不写 SQLite，也不影响 `/events` 游标 |
 
 所有 `POST` 请求须声明 `Content-Type: application/json` 与合法 `Content-Length`（`<= 1 MiB`），并通过强类型校验（`SCHEMA_VERSIONS = 1`）。载荷包含未脱敏接力参数或密钥时返回 HTTP `400`（`code: "privacy_boundary"`）。全部端点（同时支持默认 `EmbeddedGateway` 与纯 ASGI 3.0 网关 `create_asgi_app`）均接受并回显标准 W3C `traceparent` 请求头，用于跨服务链路串联。
 

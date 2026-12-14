@@ -1,4 +1,4 @@
-import {memo, useMemo, useState} from 'react'
+import {memo, useLayoutEffect, useMemo, useState} from 'react'
 import type {Block} from '../markdown/parse'
 import {countCharacters, parseMarkdown} from '../markdown/parse'
 import type {Labels} from '../contract/panel'
@@ -70,29 +70,83 @@ function countRevealCharacters(blocks: Block[]): number {
   ), 0)
 }
 
+const STREAM_TABLE_ROW = /^\s*\|(.+)\|\s*$/
+const STREAM_TABLE_DELIM = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/
+
+/**
+ * Hold back incomplete Markdown table headers, delimiters, or half-written rows during
+ * streaming so tables appear only after header + delimiter arrive and grow by whole rows.
+ */
+export function prepareStreamingMarkdown(source: string): string {
+  if (!source) return ''
+  const endedWithNewline = source.endsWith('\n')
+  const lines = source.split('\n')
+  if (endedWithNewline) lines.pop()
+
+  // 1. If the last line is still being written (no trailing newline) and begins a table row,
+  // hold that unfinished line back so it never flashes as a raw pipe paragraph.
+  if (!endedWithNewline && lines.length > 0 && /^\s*\|/.test(lines[lines.length - 1]!)) {
+    lines.pop()
+  }
+
+  // 2. If the now-trailing line looks like a table header row (`| A | B |`) without a
+  // preceding delimiter/table body, hold it back until its delimiter row also completes.
+  while (lines.length > 0) {
+    const last = lines[lines.length - 1]!
+    if (!STREAM_TABLE_ROW.test(last)) break
+    const prev = lines.length >= 2 ? lines[lines.length - 2]! : ''
+    if (STREAM_TABLE_DELIM.test(prev) || STREAM_TABLE_ROW.test(prev)) break
+    lines.pop()
+  }
+
+  return lines.join('\n')
+}
+
 export interface AnswerProps {
   text: string
-  /** Only model-authored prose is revealed progressively; see state/typewriter.ts. */
+  /** Whether the text came from the model or was projected deterministically by the server. */
   authored: 'model' | 'server'
   live: boolean
+  /** True while the turn is actively streaming draft text from the server. */
+  streaming?: boolean
+  /** Optional starting character count when continuing seamlessly from a streamed draft. */
+  initialVisible?: number | undefined
+  /** Invoked synchronously after layout whenever buffered reveal advances. */
+  onRevealProgress?: ((visible: number) => void) | undefined
   labels: Labels
   allowedOrigins: readonly string[]
 }
 
 export const Answer = memo(function Answer(props: AnswerProps): React.JSX.Element {
-  const {text, authored, live, labels, allowedOrigins} = props
-  // Parsed once per distinct text, never per frame: the reveal moves a number, not a parser.
-  const blocks = useMemo(() => parseMarkdown(text), [text])
+  const {
+    text, authored, live, streaming = false, initialVisible, onRevealProgress, labels, allowedOrigins,
+  } = props
+  const effectiveText = useMemo(
+    () => (streaming ? prepareStreamingMarkdown(text) : text),
+    [streaming, text],
+  )
+  // Parsed once per distinct text, never per frame: catch-up reveal moves a character budget.
+  const blocks = useMemo(() => parseMarkdown(effectiveText), [effectiveText])
   const total = useMemo(() => countRevealCharacters(blocks), [blocks])
-  const reveal = useReveal(total, live && authored === 'model')
+  const reveal = useReveal(total, streaming, initialVisible)
   const allow = useMemo(() => isAllowedOrigin(allowedOrigins), [allowedOrigins])
+  const enter = !streaming && live && authored === 'model' ? 'fade' : undefined
+
+  useLayoutEffect(() => {
+    if (!onRevealProgress) return
+    if (streaming || !reveal.done || reveal.visible > 0) {
+      onRevealProgress(reveal.visible)
+    }
+  }, [onRevealProgress, reveal.done, reveal.visible, streaming])
 
   const budget = new Budget(reveal.visible)
   return (
     <div className="woa-md" data-authored={authored}
-         onClick={reveal.done ? undefined : reveal.skip}>
+         data-enter={enter}
+         data-streaming={streaming ? 'true' : undefined}
+         aria-busy={streaming ? 'true' : undefined}
+         onClick={!reveal.done ? reveal.skip : undefined}>
       {blocks.map((block, index) => renderBlock(block, index, budget, labels, allow))}
-      {!reveal.done && <span className="woa-md__caret" aria-hidden="true" />}
     </div>
   )
 })

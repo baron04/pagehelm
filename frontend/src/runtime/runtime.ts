@@ -19,6 +19,7 @@ import type {
 } from '../contract/panel'
 import {postApprovalDecision, postApprovalRefusal, type ApprovalContext} from './approvalController'
 import {contained, detach, listen, soon, type Cancel} from './contain'
+import {runDraftStream} from './draftStream'
 import {
   mayNavigate, navigationExpectation, type NavigationExpectation,
 } from './executor'
@@ -199,6 +200,8 @@ function turnContextOf(runtime: EmbeddedWebRuntime): TurnControllerContext {
     observe: (causedByActionId, signal) => runtime.observe(causedByActionId, signal),
     submitTask: text => runtime.submitTask(text),
     cancelTask: options => runtime.cancelTask(options),
+    startDraftStream: turnId => runtime._startDraftStream(turnId),
+    stopDraftStream: clear => runtime._stopDraftStream(clear),
     actionFreshness: command => runtime._actionFreshness(command),
     mayNavigate: command => runtime._mayNavigate(command),
     navigationExpectation: command => runtime._navigationExpectation(command),
@@ -223,6 +226,8 @@ export class EmbeddedWebRuntime {
   preparingMessageId = ''
   /** @internal */
   submitAbortController: AbortController | null = null
+  /** @internal */
+  draftAbortController: AbortController | null = null
   /** @internal */
   messagePostStarted = false
   config!: RuntimeConfig
@@ -561,6 +566,8 @@ export class EmbeddedWebRuntime {
       : (this.stored.cancellationPending ? 'stopping' : 'ready'))
     if (this.stored.cancellationPending) {
       detach('resume stop', this.cancelTask({retry: true}))
+    } else if (this.stored.taskInFlight && this.stored.activeMessageId) {
+      this._startDraftStream(this.stored.activeMessageId)
     }
     detach('event loop', resultDeferred ? this._resumeAfterDeferredResult() : this._eventLoop())
     return this
@@ -648,6 +655,7 @@ export class EmbeddedWebRuntime {
     this.messagePostStarted = false
     this.eventAbortController?.abort()
     this.eventAbortController = null
+    this._stopDraftStream(true)
     for (const stop of this.stopListening?.splice(0) ?? []) stop()
     // Stopping twice -- once by the Runtime, once by its supervisor tearing it down -- must
     // not dispose PageController twice.
@@ -668,6 +676,34 @@ export class EmbeddedWebRuntime {
       this.panelContainer = null
       // Stopped for good: the page is free for the next Runtime.
       this._releasePage()
+    }
+  }
+
+  /** Open the read-only ephemeral draft SSE stream for one running turn. */
+  _startDraftStream(turnId: string): void {
+    if (this.stopped || !turnId || !this.panelHost) return
+    this._stopDraftStream(false)
+    const controller = new AbortController()
+    this.draftAbortController = controller
+    const host = this.panelHost
+    detach('draft stream', runDraftStream({
+      client: this.sessionClient(),
+      turnId,
+      panelHost: host,
+      isStopped: () => this.stopped,
+      isTurnActive: () => this.stored.taskInFlight && this.stored.activeMessageId === turnId && !this.stored.cancellationPending,
+      signal: controller.signal,
+    }).finally(() => {
+      if (this.draftAbortController === controller) this.draftAbortController = null
+    }))
+  }
+
+  /** Abort any active draft SSE stream, optionally clearing the visible draft immediately. */
+  _stopDraftStream(clear = false): void {
+    this.draftAbortController?.abort()
+    this.draftAbortController = null
+    if (clear && typeof this.panelHost?.clearDraft === 'function') {
+      this.panelHost.clearDraft()
     }
   }
 

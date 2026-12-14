@@ -625,6 +625,22 @@ button.woa-step__line:focus-visible {
   line-height: var(--woa-line-height-prose);
   overflow-wrap: anywhere;
 }
+.woa-md[data-enter='fade'] {
+  animation: woa-answer-fade 150ms ease-out both;
+}
+@keyframes woa-answer-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .woa-md[data-enter='fade'] {
+    animation: none;
+  }
+}
 .woa-md p,
 .woa-md h2,
 .woa-md h3,
@@ -683,20 +699,6 @@ ul.woa-md__list {
 .woa-md a {
   color: var(--woa-accent);
   text-underline-offset: 2px;
-}
-
-.woa-md__caret {
-  display: inline-block;
-  width: 2px;
-  height: 1.02em;
-  vertical-align: -0.16em;
-  background: var(--woa-accent);
-  animation: woa-blink 1.05s steps(2, start) infinite;
-}
-@keyframes woa-blink {
-  50% {
-    opacity: 0;
-  }
 }
 
 .woa-md__tablewrap {

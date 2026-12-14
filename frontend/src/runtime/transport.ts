@@ -84,6 +84,17 @@ export class SessionClient {
     if (!response.ok || !response.body) throw await failure(response, 'event stream')
     return response.body
   }
+
+  /** Ephemeral read-only answer draft stream for one active turn; never advances event cursors. */
+  async draft(turnId: string, signal: AbortSignal): Promise<ReadableStream<Uint8Array> | null> {
+    const query = turnId ? `?turn_id=${encodeURIComponent(turnId)}` : ''
+    const response = await fetch(this.url(`/draft${query}`), {
+      headers: this.headers(),
+      credentials: 'omit', cache: 'no-store', signal,
+    })
+    if (!response.ok) throw await failure(response, 'draft stream')
+    return response.body
+  }
 }
 
 /** One server-sent event: its id and the JSON its data lines carry. */

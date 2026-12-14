@@ -462,8 +462,14 @@ def describe_step(facts: dict) -> str:
     """
     stage = str(facts.get("stage") or "")
     if stage == "thinking":
-        step = int(facts.get("step") or 0)
-        return f"正在思考（第 {step} 步）" if step > 1 else "正在思考"
+        after = str(facts.get("after") or "")
+        if after == "read":
+            return "正在分析读取结果"
+        if after == "page":
+            return "正在确认页面结果"
+        if after == "check":
+            return "正在核对结果"
+        return "正在思考下一步"
     if stage == "tool":
         tool = str(facts.get("tool") or "")
         if tool in _PAGE_TOOLS:
@@ -472,6 +478,10 @@ def describe_step(facts: dict) -> str:
             return "正在查找可用的写入操作"
         if tool == "compute":
             return "正在计算"
+        if tool == "sql":
+            return "正在筛选汇总数据"
+        if tool == "tables":
+            return "正在查看已读数据表"
         if tool == "describe_form":
             return "正在核对当前表单"
         if tool == "prepare_form":
@@ -481,6 +491,8 @@ def describe_step(facts: dict) -> str:
         return "正在读取业务数据"
     if stage == "read_done":
         count = int(facts.get("count") or 0)
+        if str(facts.get("tool") or "") == "sql":
+            return f"已汇总 {count} 条结果"
         scope = _clip(facts.get("scope"), 60)
         return f"已读取 {count} 条：{scope}" if scope else f"已读取 {count} 条"
     if stage == "write_done":
@@ -506,6 +518,8 @@ def describe_step(facts: dict) -> str:
     if stage == "awaiting_handoff":
         label = _clip(facts.get("label"), 40)
         return f"已预填表单，等待你核对后点击「{label}」保存" if label else "已预填表单，等待你核对后点击保存"
+    if stage == "drafting":
+        return "正在整理答复"
     if stage == "check":
         return "正在核对结果"
     return ""
@@ -643,7 +657,7 @@ def _ending_text(payload: dict, text: str) -> str:
 #: Steps that say only that something is under way. Between two things the assistant did,
 #: "正在思考" is what it was doing while nothing happened; once the next thing has happened,
 #: or the turn has ended, it says nothing more and the panel stops showing it.
-_TRANSIENT_STAGES = frozenset({"thinking", "settle", "awaiting_approval"})
+_TRANSIENT_STAGES = frozenset({"thinking", "drafting", "settle", "awaiting_approval"})
 
 
 def project_event(event: TaskEvent, *, at: int, target: dict | None = None) -> dict | None:
@@ -736,12 +750,16 @@ def project_history_record(record: dict, *, index: int) -> dict | None:
         text = _ending_text(payload, text)
     if not text:
         return None
+    node = payload.get("step")
+    node = node if state == "step" and isinstance(node, dict) and node else None
     targets = _answer_targets(payload, text) if mapping["terminal"] and state in {"finished", "declined"} else []
     terminal_extras = _terminal_extras(payload, limits, state=state) if mapping["terminal"] else {}
     return {**base, "kind": "result" if mapping["terminal"] else "progress",
             "tone": mapping["tone"], "text": text, "panel_state": mapping["panel_state"],
             **({"answer_targets": targets} if targets else {}),
-            **terminal_extras}
+            **terminal_extras,
+            **({"step": node} if node else {}),
+            **({"transient": True} if node and node.get("stage") in _TRANSIENT_STAGES else {})}
 
 
 def collapse_timeline(entries: list[dict]) -> list[dict]:

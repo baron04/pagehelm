@@ -716,4 +716,80 @@ describe('terminal states distinguish declined categories, needs_input focus, an
     expect(document.activeElement).toBe(input)
     outsideButton.remove()
   })
+
+  it('delays live elapsed clock until 10s, fades non-streaming model answers whole, and hides replayed transient steps', () => {
+    const startAt = Date.now() - 4_000
+    const runningShort = makeSnapshot({
+      connection: {state: 'acting', busy: true, stopping: false, online: true},
+      entries: [
+        makeEntry('g1', 'goal', '查一下订单', {at: startAt}),
+        makeEntry('s1', 'progress', '正在分析读取结果', {
+          at: startAt + 1_000,
+          step: {stage: 'thinking'},
+          transient: true,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: runningShort, labels, limits, allowedOrigins: [],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+    expect(host.querySelector('.woa-work__clock')).toBeNull()
+    expect(host.querySelector('.woa-work__now')?.textContent).toBe('正在分析读取结果')
+
+    const longStartAt = Date.now() - 12_000
+    const runningLong = makeSnapshot({
+      connection: {state: 'acting', busy: true, stopping: false, online: true},
+      entries: [
+        makeEntry('g1', 'goal', '查一下订单', {at: longStartAt}),
+        makeEntry('s1', 'progress', '正在分析读取结果', {
+          at: longStartAt + 1_000,
+          step: {stage: 'thinking'},
+          transient: true,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: runningLong, labels, limits, allowedOrigins: [],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+    expect(host.querySelector('.woa-work__clock')?.textContent).toMatch(/^1[123]s$/)
+
+    // Settled turn shows elapsed duration, renders non-streaming model answer whole with fade,
+    // and omits transient steps (including replayed thinking/settle entries).
+    const settled = makeSnapshot({
+      connection: {state: 'ready', busy: false, stopping: false, online: true},
+      entries: [
+        makeEntry('g1', 'goal', '查一下订单', {at: 1000, replayed: false}),
+        makeEntry('s0', 'progress', '正在思考下一步', {
+          at: 1200, step: {stage: 'thinking'}, transient: true, replayed: true,
+        }),
+        makeEntry('s1', 'progress', '已读取 3 条：订单', {
+          at: 1500, step: {stage: 'read_done', tool: 'query_orders'}, replayed: true,
+        }),
+        makeEntry('s2', 'progress', '正在分析读取结果', {
+          at: 1600, step: {stage: 'thinking'}, transient: true, replayed: true,
+        }),
+        makeEntry('r1', 'result', '共 3 笔订单，合计 1200 元。', {
+          at: 3000, panel_state: 'success', authored: 'model', replayed: false,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(createElement(Thread, {
+        snapshot: settled, labels, limits, allowedOrigins: [],
+        onLoadOlder: () => undefined, onRetry: () => undefined,
+      }))
+    })
+    expect(host.querySelector('.woa-work__summary')?.textContent).toContain('1')
+    expect(host.querySelector('.woa-work__summary')?.textContent).toContain('2s')
+    const md = host.querySelector('.woa-md')
+    expect(md?.getAttribute('data-enter')).toBe('fade')
+    expect(md?.textContent).toBe('共 3 笔订单，合计 1200 元。')
+    expect(host.querySelector('.woa-md__caret')).toBeNull()
+  })
 })

@@ -4,6 +4,7 @@ from __future__ import annotations
 import random
 import time
 
+from ..modeling.chat import complete_chat_cancellable
 from ..modeling.provider import ProviderError, logical_provider_call
 from ..modeling.reasoning import ReasoningScenario, scenario_options
 from .model_loop_contracts import LoopToolResult
@@ -199,7 +200,7 @@ class ModelLoopThinkingMixin:
 
     def _complete_with_transient_retry(
         self, s, wire: list[dict], tools: list[dict], call_kwargs: dict[str, object],
-        turn: dict, *, taken: int,
+        turn: dict, *, taken: int, on_delta=None,
     ) -> dict:
         """Dispatch a model call with audited jittered exponential backoff for safe transient codes."""
         with logical_provider_call():
@@ -208,12 +209,23 @@ class ModelLoopThinkingMixin:
                 attempt += 1
                 kwargs = dict(call_kwargs)
                 kwargs["timeout_s"] = max(1.0, s.budget.remaining())
+                delta_emitted = False
+                attempt_delta = None
+                if on_delta is not None:
+                    def _tracked_delta(delta, _cb=on_delta) -> None:
+                        nonlocal delta_emitted
+                        delta_emitted = True
+                        _cb(delta)
+                    attempt_delta = _tracked_delta
                 try:
-                    return s.chat.complete_cancellable(wire, tools, s.run_id, **kwargs)
+                    return complete_chat_cancellable(
+                        s.chat, wire, tools, s.run_id, on_delta=attempt_delta, **kwargs
+                    )
                 except ProviderError as exc:
                     used = int(turn.get("_provider_retries", 0))
                     if (
-                        attempt > MAX_MODEL_RETRIES_PER_CALL
+                        delta_emitted
+                        or attempt > MAX_MODEL_RETRIES_PER_CALL
                         or used >= MAX_MODEL_RETRIES_PER_TURN
                         or not self._is_safe_model_retry(exc)
                         or (callable(getattr(s, "cancelled", None)) and s.cancelled())

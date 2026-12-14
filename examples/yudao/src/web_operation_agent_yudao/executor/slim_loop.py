@@ -1814,7 +1814,13 @@ class YudaoTurnExecutor(ModelDrivenTurnExecutor, SlimReadGuardrailsMixin, SlimWr
             suppress_system_operation_catalog=True,
             operation_selector_hints=owner.operation_selector_hints,
             write_domain_contracts=owner.write_domain_contracts,
-            untraced_numbers=untraced_answer_numbers)
+            untraced_numbers=untraced_answer_numbers,
+            format_answer=lambda text, _h=knowledge.handoffs: _clean_user_answer(text, _h),
+            allow_answer_stream=lambda _turn: (
+                not (isinstance(self.turn_context.write_intent, WriteIntent)
+                     and self.turn_context.write_intent.mode in {"draft", "save"})
+                and not _draft_only_request(self.turn_context.current_request or "")
+            ))
         super().__init__(profile=profile, **kwargs)
         ops_port = getattr(getattr(application, "ports", None), "operations", None)
         ops_available = bool(ops_port is not None and getattr(getattr(ops_port, "tools", None), "definitions", ()))

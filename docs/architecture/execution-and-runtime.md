@@ -84,7 +84,7 @@ Single-page apps commonly run heartbeat requests, SSE streams, or no-op attribut
 - `DEFAULT_SETTLE_QUIET_MS = 80` ms: Considered settled after 80 ms without meaningful DOM changes.
 - `DEFAULT_SETTLE_MAX_WAIT_MS = 2000` ms: Maximum wait per action.
 - `DEFAULT_LONG_TAIL_REQUEST_MS = 1500` ms: Requests older than 1.5 s do not block observation.
-- **Ignored noise:** No-op attribute mutations where `oldValue === currentValue`, internal Shadow DOM panel changes, `#playwright-highlight-container`, `/woa/` internal endpoints, and `/events` SSE streams.
+- **Ignored noise:** No-op attribute mutations where `oldValue === currentValue`, internal Shadow DOM panel changes, `#playwright-highlight-container`, `/woa/` internal endpoints, and `/events` or `/draft` SSE streams.
 
 When a click, select, or navigation settles, `src/web_operation_agent/execution/loop_guard.py` caches `settled_action_observation` keyed by `obs.epoch` and `page_fingerprint(obs)` so the executor avoids a redundant `observe` round trip while the channel stays fresh.
 

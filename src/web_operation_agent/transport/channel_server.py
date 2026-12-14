@@ -1,6 +1,7 @@
 """Server-to-browser publication and synchronous rendezvous operations."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import time
@@ -10,7 +11,7 @@ from ..schemas import (ActionEnvelope, ActionResultEnvelope, ApprovalDecision,
 from ..schemas.browser import SCOPED_FORM_HANDOFF_CAPABILITY
 from ..state.store import DurableStateError
 from .channel_state import TURN_PAGE_EVENTS, _is_transient_sqlite_error
-from .panel_view import action_target
+from .panel_view import action_target, panel_contract, panel_limits
 from .protocol import (RemoteProtocolError, _copy_json, _copy_wire, _event_sequence,
                        _safe_payload)
 
@@ -96,7 +97,95 @@ class ChannelServer:
                 if isinstance(proposal_digest, str) and proposal_digest:
                     copied["proposal_digest"] = proposal_digest
                     self._turn_proposal_digests[turn_id] = proposal_digest
-            return self._append_event(kind, copied, turn_id=turn_id)
+            event = self._append_event(kind, copied, turn_id=turn_id)
+            if kind == "progress" and turn_id:
+                mapping = panel_contract()["progress_states"].get(str(copied.get("state") or ""))
+                if mapping and mapping.get("terminal") and self._draft_turn_id == turn_id:
+                    self._draft_text = ""
+                    self._notify_draft_waiters()
+            return event
+
+    def _notify_draft_waiters(self) -> None:
+        """Wake attached async draft stream readers safely (with or without condition held)."""
+        for loop, ev in list(self._draft_waiters):
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except Exception:
+                pass
+
+    def register_draft_waiter(self, loop: asyncio.AbstractEventLoop) -> asyncio.Event:
+        """Register an asyncio.Event woken whenever in-memory draft state changes."""
+        ev = asyncio.Event()
+        with self._condition:
+            self._draft_waiters.append((loop, ev))
+        return ev
+
+    def unregister_draft_waiter(self, loop: asyncio.AbstractEventLoop, ev: asyncio.Event) -> None:
+        with self._condition:
+            try:
+                self._draft_waiters.remove((loop, ev))
+            except ValueError:
+                pass
+
+    def update_answer_draft(self, turn_id: str, *, revision: int, delta: str) -> None:
+        """Append ephemeral formatted draft text in memory only (never touches SQLite/events)."""
+        if not turn_id or not delta or revision < 1:
+            return
+        max_chars = int(panel_limits()["result_max_chars"])
+        with self._condition:
+            if (
+                self._closed
+                or turn_id in self._completed_message_ids
+                or turn_id in self._cancelled_message_ids
+            ):
+                return
+            if self._draft_turn_id != turn_id or revision > self._draft_revision:
+                self._draft_turn_id = turn_id
+                self._draft_revision = int(revision)
+                self._draft_text = delta[:max_chars]
+            elif revision == self._draft_revision:
+                remaining = max_chars - len(self._draft_text)
+                if remaining <= 0:
+                    return
+                self._draft_text += delta[:remaining]
+            else:
+                return
+            self._notify_draft_waiters()
+
+    def clear_answer_draft(self, turn_id: str, *, revision: int) -> None:
+        """Reset in-memory draft text for ``turn_id`` on bounce or cancellation."""
+        if not turn_id or revision < 1:
+            return
+        with self._condition:
+            if self._draft_turn_id != turn_id or revision > self._draft_revision:
+                self._draft_turn_id = turn_id
+                self._draft_revision = int(revision)
+                self._draft_text = ""
+                self._notify_draft_waiters()
+
+    def draft_snapshot(self, turn_id: str, *, lease_id: str = "") -> dict:
+        """Return current in-memory draft state for ``turn_id`` after verifying lease."""
+        with self._condition:
+            if not self._closed:
+                self._require_lease(lease_id)
+            target_turn = turn_id or self._active_message_id
+            ended = bool(
+                self._closed
+                or (
+                    target_turn
+                    and (
+                        target_turn in self._completed_message_ids
+                        or target_turn in self._cancelled_message_ids
+                    )
+                )
+            )
+            active = bool(target_turn and self._draft_turn_id == target_turn)
+            return {
+                "turn_id": target_turn,
+                "revision": self._draft_revision if active else 0,
+                "text": self._draft_text if active else "",
+                "ended": ended,
+            }
 
     def request_approval(self, request: ApprovalRequest) -> TaskEvent:
         """Publish one user-visible request while retaining no ControlPlan on the wire."""

@@ -189,6 +189,8 @@ class AuditedChat:
         self.model = delegate.model
         self.meter = getattr(delegate, "meter", None)
         self.options = getattr(delegate, "options", None)
+        from .chat import chat_supports_streaming
+        self.supports_streaming = chat_supports_streaming(delegate)
 
     def complete(self, messages: list[dict], tools: list[dict] | None, run_id: str,
                  **kwargs) -> dict:
@@ -202,3 +204,12 @@ class AuditedChat:
         self._ledger.append("provider_egress", **report.audit_projection())
         return self._delegate.complete_cancellable(
             messages, tools, run_id, cancelled=cancelled, **kwargs)
+
+    def complete_stream_cancellable(self, messages: list[dict], tools: list[dict] | None,
+                                    run_id: str, *, cancelled, on_delta=None, **kwargs) -> dict:
+        from .chat import complete_chat_cancellable
+        report = self.policy.inspect(messages, tools)
+        self._ledger.append("provider_egress", **report.audit_projection())
+        return complete_chat_cancellable(
+            self._delegate, messages, tools, run_id, cancelled=cancelled,
+            on_delta=on_delta, **kwargs)

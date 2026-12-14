@@ -230,6 +230,8 @@ class _TracedChat:
         self.meter = getattr(delegate, "meter", None)
         self.options = getattr(delegate, "options", None)
         self.egress_policy = getattr(delegate, "egress_policy", None)
+        from ..modeling.chat import chat_supports_streaming
+        self.supports_streaming = chat_supports_streaming(delegate)
 
     def _call(self, method, messages, tools, run_id, kwargs):
         started = time.monotonic()
@@ -247,6 +249,16 @@ class _TracedChat:
     def complete_cancellable(self, messages, tools, run_id, *, cancelled, **kwargs):
         return self._call(self._delegate.complete_cancellable, messages, tools, run_id,
                           {**kwargs, "cancelled": cancelled})
+
+    def complete_stream_cancellable(self, messages, tools, run_id, *, cancelled, on_delta=None, **kwargs):
+        from ..modeling.chat import complete_chat_cancellable
+        return self._call(
+            lambda m, t, r, **kw: complete_chat_cancellable(self._delegate, m, t, r, **kw),
+            messages,
+            tools,
+            run_id,
+            {**kwargs, "cancelled": cancelled, "on_delta": on_delta},
+        )
 
 
 def prune_turn_traces(root: Path, days: int, *, now: float | None = None) -> int:

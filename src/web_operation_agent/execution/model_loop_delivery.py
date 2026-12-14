@@ -115,6 +115,10 @@ class ModelLoopDeliveryMixin:
                         answer_preserved=False,
                     )
                     turn["_st_step_failed"] = True
+                    turn["_last_step_kind"] = "check"
+                    reset_draft = getattr(self, "_reset_answer_draft", None)
+                    if callable(reset_draft):
+                        reset_draft(s, turn, reason="untraced_numbers")
                     self._messages.append({"role": "user", "content":
                         "以下值在本轮读取中找不到：" + "、".join(untraced)
                         + "；请改用读到的值。编号必须逐字保留；若需多行合计、差额或比例，请先调用 sql（如 SELECT SUM(...)）在内存行表上算出结果后再交付；其它数值可说明计算依据或无法核实，然后重新调用 finish。"})
@@ -143,6 +147,9 @@ class ModelLoopDeliveryMixin:
                         if getattr(s, "chinese", True) else
                         "The complete requested result could not be verified. Check the current record and try again.")
             if review.state == "disputed":
+                reset_draft = getattr(self, "_reset_answer_draft", None)
+                if callable(reset_draft):
+                    reset_draft(s, turn, reason="completion_review")
                 record_check_fired(
                     s.ledger,
                     s=s,
@@ -177,6 +184,9 @@ class ModelLoopDeliveryMixin:
                 return "结果复核未能完成，请核对当前页面；已执行的操作不会重发。"
             problems = verification.problems
             if verification.state == "disputed":
+                reset_draft = getattr(self, "_reset_answer_draft", None)
+                if callable(reset_draft):
+                    reset_draft(s, turn, reason="slim_verify")
                 s.ledger.append("slim_verify_sent_back", problems=len(problems))
                 record_check_fired(
                     s.ledger,
@@ -267,7 +277,18 @@ class ModelLoopDeliveryMixin:
         if effective_status == "done":
             answer = self._ensure_unverified_companion_disclosure(s, answer)
             answer = self._ensure_unverified_handoff_disclosure(turn, form_handed_over, answer)
-        return self._with_not_executed(s, turn, answer)
+        delivered = self._with_not_executed(s, turn, answer)
+        published_draft = str(turn.pop("_draft_published", "") or "")
+        if published_draft:
+            mode = "prefix" if delivered.startswith(published_draft) else "replaced"
+            s.ledger.append(
+                "answer_draft_settled",
+                revision=int(turn.get("_draft_revision", 1)),
+                mode=mode,
+                published_chars=len(published_draft),
+                final_chars=len(delivered),
+            )
+        return delivered
 
     @staticmethod
     def _ensure_unverified_handoff_disclosure(turn: dict, form_handed_over: bool, answer: str) -> str:

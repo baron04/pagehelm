@@ -268,9 +268,11 @@ class ChannelState:
         if len(self._events) < self.limits.max_events:
             self._new_event("terminal", {"reason": reason})
         self._closed = True
+        self._draft_text = ""
         self._heartbeat_stop.set()
         if self._durable_store is not None:
             self._durable_store.release(self._owner)
+        self._notify_draft_waiters()
         self._condition.notify_all()
         self._notify_event_bus("")
 
@@ -383,6 +385,7 @@ class ChannelState:
             self._evicted_leases[lease_id] = self._now_ms()
             while len(self._evicted_leases) > self.limits.max_runtime_instances:
                 self._evicted_leases.pop(next(iter(self._evicted_leases)))
+        self._notify_draft_waiters()
 
     def validate_lease(self, lease_id: str) -> None:
         with self._condition:

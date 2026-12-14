@@ -611,10 +611,14 @@ class WriteTurnTests(unittest.TestCase):
                 reply(call("call_api", path="/admin-api/orders/page", params={"pageNo": 1})),
                 reply(call("finish", status="done", answer="共 2 张")))
         self.assertEqual(self.channel.steps(), [
-            "正在查找页面：订单", "正在查找数据来源：订单", "正在查找记录：晨岚机电",
-            "正在读取业务数据", "已读取 2 条：订单"])
+            "正在思考下一步",
+            "正在查找页面：订单", "正在分析读取结果",
+            "正在查找数据来源：订单", "正在分析读取结果",
+            "正在查找记录：晨岚机电", "正在分析读取结果",
+            "正在读取业务数据", "已读取 2 条：订单", "正在分析读取结果"])
         self.assertEqual({turn for _kind, _payload, turn in self.channel.published}, {"m-1"})
-        nodes = [payload["step"] for _kind, payload, _turn in self.channel.published]
+        nodes = [payload["step"] for _kind, payload, _turn in self.channel.published
+                 if payload["step"].get("stage") != "thinking"]
         self.assertEqual(nodes[0], {"stage": "search", "tool": "search_menu", "arguments": "keyword=订单"})
         self.assertEqual(nodes[3]["stage"], "tool")
         self.assertEqual(nodes[3]["tool"], "call_api")
@@ -627,7 +631,9 @@ class WriteTurnTests(unittest.TestCase):
             reply(call("call_api", path="/admin-api/orders/page", params={"pageNo": 1, "customerId": "0"})),
             reply(call("call_api", path="/admin-api/nothing/page", params={})),
             reply(call("finish", status="cannot", answer="读不到")))
-        self.assertEqual(self.channel.steps(), ["正在读取业务数据", "正在读取业务数据"])
+        self.assertEqual(self.channel.steps(), [
+            "正在思考下一步", "正在读取业务数据", "正在分析读取结果",
+            "正在读取业务数据", "正在分析读取结果"])
         self.assertFalse(any(event["event"] == "yudao_api_read" for event in state.ledger.events))
 
     def test_api_audit_records_route_and_query_shape_without_filter_values(self):
@@ -649,7 +655,9 @@ class WriteTurnTests(unittest.TestCase):
 
     def test_a_write_is_told_as_being_prepared_and_never_with_its_values(self):
         self.loop(self.LOAD(), self.UPDATE(), reply(call("finish", status="done", answer="已改")))
-        self.assertEqual(self.channel.steps(), ["正在查找可用的写入操作", "正在准备这次更改"])
+        self.assertEqual(self.channel.steps(), [
+            "正在思考下一步", "正在查找可用的写入操作", "正在思考下一步",
+            "正在准备这次更改", "正在思考下一步"])
         told = json.dumps([payload for _kind, payload, _turn in self.channel.published], ensure_ascii=False)
         self.assertNotIn("13800000002", told)
         self.assertIn('"tool": "crm_contact_update"', told)
@@ -657,7 +665,7 @@ class WriteTurnTests(unittest.TestCase):
     def test_a_question_back_is_not_followed_by_a_check(self):
         self.loop(reply(call("search_menu", keyword="联系人")),
                   reply(call("finish", status="need_input", answer="哪一位？")))
-        self.assertEqual(self.channel.steps(), ["正在查找页面：联系人"])
+        self.assertEqual(self.channel.steps(), ["正在思考下一步", "正在查找页面：联系人", "正在分析读取结果"])
 
     def test_a_panel_that_cannot_be_told_does_not_fail_the_turn(self):
         executor, state = self.executor(), self.state(
@@ -670,7 +678,8 @@ class WriteTurnTests(unittest.TestCase):
         text = executor._loop(state, self.ASKED, self.turn, verified=False)
         self.assertEqual((text, state.terminal_reason), ("好", ""))
         self.assertEqual([event["error_type"] for event in state.ledger.events
-                          if event["event"] == "progress_publish_failed"], ["RuntimeError", "RuntimeError"])
+                          if event["event"] == "progress_publish_failed"],
+                         ["RuntimeError", "RuntimeError", "RuntimeError", "RuntimeError"])
 
     def test_an_operation_is_offered_as_a_tool_only_once_its_skill_is_loaded(self):
         executor, state, _text = self.loop(

@@ -27,6 +27,12 @@ from ..goal.skill_writes import SkillWrites
 from ..business.convention_writes import resolve_write_route_capability
 
 
+from .finish_stream import (
+    DraftTextGate,
+    FinishAnswerExtractor,
+    default_format_draft,
+)
+from ..modeling.chat import chat_supports_streaming
 from .model_loop_delivery import (
     COMPLETION_REVIEW_SPEC,
     ModelLoopDeliveryMixin,
@@ -1030,6 +1036,41 @@ class ModelDrivenTurnExecutor(
                                    "还有没做到的部分就用 cannot，说明哪些查到了、哪些没做到。"})
         return None
 
+    def _can_stream_model_step(self, s, prompt: str, turn: dict) -> bool:
+        """Section 4.3 eligibility: stream only when no post-finish review, handoff, or write exists."""
+        if not chat_supports_streaming(getattr(s, "chat", None)):
+            return False
+        channel = getattr(self, "channel", None)
+        if channel is None or not callable(getattr(channel, "update_answer_draft", None)):
+            return False
+        if turn.get("touched"):
+            return False
+        if turn.get("handoff") or turn.get("handoff_button") or turn.get("unrestorable_forms"):
+            return False
+        if turn.get("written") or getattr(s, "mutation_outcomes", None):
+            return False
+        approvals = getattr(s, "approvals", None)
+        if getattr(approvals, "business_counts", {}).get("mutation_proposed", 0) > 0:
+            return False
+        if turn.get("review_completion"):
+            return False
+        allow_hook = getattr(getattr(self, "profile", None), "allow_answer_stream", None)
+        if callable(allow_hook) and not allow_hook(turn):
+            return False
+        return True
+
+    def _reset_answer_draft(self, s, turn: dict, *, reason: str = "bounce") -> None:
+        """Advance draft revision and clear any visible streamed draft on bounce or error."""
+        had_draft = bool(turn.pop("_draft_published", ""))
+        next_rev = int(turn.get("_draft_revision", 1)) + 1
+        turn["_draft_revision"] = next_rev
+        channel = getattr(self, "channel", None)
+        turn_id = str(getattr(getattr(s, "message", None), "message_id", "") or "")
+        if channel is not None and turn_id and callable(getattr(channel, "clear_answer_draft", None)):
+            channel.clear_answer_draft(turn_id, revision=next_rev)
+        if had_draft:
+            s.ledger.append("answer_draft_reset", revision=next_rev, reason=reason)
+
     def _call_model_step(
         self, s, prompt: str, turn: dict, *, taken: int, forced_at, stalled_at, harness, trace
     ) -> tuple[dict | None, bool, str | None]:
@@ -1052,15 +1093,106 @@ class ModelDrivenTurnExecutor(
             s, effective_thinking=effective_thinking, st_reason=st_reason,
             scenario=scenario, taken=taken,
         )
+        after_kind = str(turn.get("_last_step_kind") or "")
+        self._note(s, stage="thinking", **({"after": after_kind} if after_kind else {}))
+        on_delta = None
+        draft_state: dict[str, object] | None = None
+        if self._can_stream_model_step(s, prompt, turn):
+            channel = getattr(self, "channel", None)
+            turn_id = str(getattr(getattr(s, "message", None), "message_id", "") or "")
+            revision = int(turn.get("_draft_revision", 1))
+            turn["_draft_revision"] = revision
+            profile = getattr(self, "profile", None)
+            fmt_hook = getattr(profile, "format_answer", None)
+            handoffs = getattr(getattr(s.chat, "egress_policy", None), "handoffs", None)
+            format_fn = fmt_hook if callable(fmt_hook) else (lambda txt: default_format_draft(txt, handoffs))
+            untraced_hook = getattr(profile, "untraced_numbers", None)
+            check_fn = (
+                (lambda txt: self._untraced_numbers(prompt, txt, turn))
+                if callable(untraced_hook)
+                else None
+            )
+            max_chars = int(getattr(getattr(self, "config", None), "max_user_answer_chars", 4000))
+            extractor = FinishAnswerExtractor()
+            gate = DraftTextGate(
+                format_draft=format_fn,
+                check_untraced=check_fn,
+                max_chars=max_chars,
+            )
+            call_started = time.monotonic()
+            draft_state = {
+                "extractor": extractor,
+                "gate": gate,
+                "drafting_noted": False,
+                "first_char_logged": False,
+                "last_eval_at": 0.0,
+                "last_eval_len": 0,
+                "revision": revision,
+                "cleared_mid_call": False,
+            }
+
+            def _on_delta(delta) -> None:
+                assert draft_state is not None
+                grew = extractor.feed(delta)
+                if extractor.disabled:
+                    if gate.published and not draft_state["cleared_mid_call"]:
+                        draft_state["cleared_mid_call"] = True
+                        self._reset_answer_draft(s, turn, reason="stream_disabled")
+                    return
+                if extractor.is_finish and not draft_state["drafting_noted"]:
+                    draft_state["drafting_noted"] = True
+                    self._note(s, stage="drafting")
+                if not grew and not extractor.answer_closed:
+                    return
+                raw = extractor.raw_answer
+                now_t = time.monotonic()
+                if (
+                    not extractor.answer_closed
+                    and (now_t - float(draft_state["last_eval_at"])) < 0.04
+                    and (len(raw) - int(draft_state["last_eval_len"])) < 12
+                ):
+                    return
+                draft_state["last_eval_at"] = now_t
+                draft_state["last_eval_len"] = len(raw)
+                chunk_text = gate.advance(raw)
+                if chunk_text and channel is not None and turn_id:
+                    channel.update_answer_draft(turn_id, revision=revision, delta=chunk_text)
+                    turn["_draft_published"] = gate.published
+                    if not draft_state["first_char_logged"]:
+                        draft_state["first_char_logged"] = True
+                        since_call = max(0.0, now_t - call_started)
+                        receipt = getattr(s, "receipt", None)
+                        if receipt is not None and callable(getattr(receipt, "record_first_draft", None)):
+                            receipt.record_first_draft(since_call_s=since_call)
+                        s.ledger.append(
+                            "answer_draft_first_char",
+                            revision=revision,
+                            model_call=taken,
+                            since_call_ms=round(since_call * 1000.0, 1),
+                        )
+
+            on_delta = _on_delta
         try:
             tools = ([self._finish_tool(turn)] if (
                      (forced_at and turn.get("forced_summary_kind") in {"read", "tools"} and taken > forced_at)
                      or stalled_summary
                      ) else self._tools(turn))
             message = self._complete_with_transient_retry(
-                s, wire, tools, call_kwargs, turn, taken=taken
+                s, wire, tools, call_kwargs, turn, taken=taken, on_delta=on_delta
             )
+            if draft_state is not None:
+                ext = draft_state["extractor"]
+                gt = draft_state["gate"]
+                if not ext.disabled and ext.raw_answer:
+                    tail_delta = gt.advance(ext.raw_answer)
+                    ch = getattr(self, "channel", None)
+                    tid = str(getattr(getattr(s, "message", None), "message_id", "") or "")
+                    if tail_delta and ch is not None and tid:
+                        ch.update_answer_draft(tid, revision=int(draft_state["revision"]), delta=tail_delta)
+                        turn["_draft_published"] = gt.published
         except (ProviderError, TimeoutError) as exc:
+            if turn.get("_draft_published"):
+                self._reset_answer_draft(s, turn, reason="provider_error")
             s.ledger.append("slim_model_failed", error_type=type(exc).__name__)
             pending = turn.get("pending_delivery")
             if pending is not None:
@@ -1095,6 +1227,10 @@ class ModelDrivenTurnExecutor(
             s.terminal_reason, s.detail = "agent_refused", "the model request failed"
             harness.set_stop_reason(s, "model_request_failed", trace=trace)
             return None, effective_thinking, "模型请求失败，本次没有完成。"
+        except BaseException:
+            if turn.get("_draft_published"):
+                self._reset_answer_draft(s, turn, reason="model_step_aborted")
+            raise
         return message, effective_thinking, None
 
     def _execute_response_calls(
@@ -1127,6 +1263,7 @@ class ModelDrivenTurnExecutor(
                 ) = batch_outcome
                 if terminal_exit is not None:
                     return None, terminal_exit
+                turn["_last_step_kind"] = "read"
                 position += consumed
                 continue
             call = calls[position]
@@ -1136,6 +1273,8 @@ class ModelDrivenTurnExecutor(
             except ValueError:
                 args = None
             if not isinstance(args, dict):
+                if turn.get("_draft_published"):
+                    self._reset_answer_draft(s, turn, reason="invalid_tool_args")
                 unseen = unseen or name
                 self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                        "content": "未执行：工具参数必须是合法的 JSON 对象。"})
@@ -1198,6 +1337,8 @@ class ModelDrivenTurnExecutor(
                         corrected = self._delivery_correction(s, turn, args, feedback)
                         if corrected is None:
                             message = feedback.message if isinstance(feedback, DeliveryFeedback) else feedback
+                            self._reset_answer_draft(s, turn, reason="delivery_feedback")
+                            turn["_last_step_kind"] = "check"
                             self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                                    "content": "没有结束：" + message})
                             position += 1
@@ -1281,6 +1422,8 @@ class ModelDrivenTurnExecutor(
                                                "content":"本轮以未完成结束。"})
                         position += 1
                         continue
+                    self._reset_answer_draft(s, turn, reason="invalid_finish_schema")
+                    turn["_last_step_kind"] = "check"
                     self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
                         "content": "没有结束：结束参数不符合工具定义。" + (
                             "已经请求列表交付时，done必须选择工具给出的read_answer且answer为空；"
@@ -1444,6 +1587,12 @@ class ModelDrivenTurnExecutor(
             )
             if terminal_exit is not None:
                 return None, terminal_exit
+            if result.kind == "read" or self._procedure_kind(name) in {"read", "metadata"}:
+                turn["_last_step_kind"] = "read"
+            elif is_page_step or result.kind == "page":
+                turn["_last_step_kind"] = "page"
+            else:
+                turn["_last_step_kind"] = ""
             position += 1
         return finish, None
 
@@ -1530,8 +1679,12 @@ class ModelDrivenTurnExecutor(
                 harness=harness, trace=trace,
             )
             if call_exit is not None:
+                if turn.get("_draft_published"):
+                    self._reset_answer_draft(s, turn, reason="turn_aborted")
                 return call_exit
             if finish is None:
+                if turn.get("_draft_published"):
+                    self._reset_answer_draft(s, turn, reason="turn_continued")
                 continue
             return self._finalize_finish(
                 s, prompt, turn, finish, verified=verified, harness=harness, trace=trace,
