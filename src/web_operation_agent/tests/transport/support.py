@@ -1,14 +1,27 @@
 """Shared transport test builders; this module contains no test cases."""
 from __future__ import annotations
 
+import sys
 import time
+from http.server import ThreadingHTTPServer
 
-from web_operation_agent.state.identity import PrincipalContext
 from web_operation_agent.schemas import (
     SCHEMA_VERSIONS, ActionCommand, ActionEnvelope, ActionReceipt,
     ActionResultEnvelope, ClientHello, ElementRef, ObservationEnvelope,
     PageObservation,
 )
+from web_operation_agent.state.identity import PrincipalContext
+
+
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """Test fixture HTTP server that suppresses noisy client-disconnect tracebacks."""
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exception(), (BrokenPipeError, ConnectionResetError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 ORIGIN = "http://app.test"

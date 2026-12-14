@@ -357,7 +357,7 @@ class _FixtureApplication:
         self.form_submissions = 0
         owner = self
 
-        from web_operation_agent.transport.gateway import _QuietThreadingHTTPServer
+        from web_operation_agent.tests.transport.support import QuietThreadingHTTPServer as _QuietThreadingHTTPServer
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, _format, *_args):

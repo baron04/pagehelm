@@ -5,7 +5,7 @@ import os
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler
-from web_operation_agent.transport.gateway import _QuietThreadingHTTPServer
+from web_operation_agent.tests.transport.support import QuietThreadingHTTPServer as _QuietThreadingHTTPServer
 from pathlib import Path
 import socket
 import tempfile

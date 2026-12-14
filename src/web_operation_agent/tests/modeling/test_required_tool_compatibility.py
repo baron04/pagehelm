@@ -1,5 +1,4 @@
 """Unsupported wire choice cannot weaken the caller's required declaration."""
-import io
 import json
 import tempfile
 import unittest
@@ -24,14 +23,10 @@ class RequiredToolCompatibilityTests(unittest.TestCase):
             bodies = []
             payload = json.dumps({"usage": {"prompt_tokens": 3, "completion_tokens": 2},
                 "choices": [{"finish_reason": "tool_calls", "message": message}]}).encode()
-            def respond(request, **kwargs):
-                bodies.append(json.loads(request.data))
-                return io.BytesIO(payload)
-            def respond_cancellable(url, data, *args, **kwargs):
+            def respond_post(_url, data, _headers, _timeout_s, *, cancelled=None):
                 bodies.append(json.loads(data))
                 return payload
-            with patch.object(M.urllib.request, "urlopen", side_effect=respond), \
-                    patch.object(chat, "_cancellable_post", side_effect=respond_cancellable):
+            with patch.object(chat, "_post_completion", side_effect=respond_post):
                 if cancellable:
                     reply = chat.complete_cancellable([{"role": "user", "content": "Declare a synthetic result."}],
                         [TOOL], "synthetic-run", options={"tool_choice": "required"}, cancelled=lambda: False)

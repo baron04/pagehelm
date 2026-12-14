@@ -149,6 +149,105 @@ class TraceparentAndPrometheusTests(unittest.TestCase):
             server.server_close()
             thread.join(2)
 
+    def test_gateway_closes_promptly_under_active_sse_and_propagates_traceparent_to_worker(self):
+        import time
+        from types import SimpleNamespace
+        from web_operation_agent.composition.live import LiveConversationRunner, LiveProductServer
+        from web_operation_agent.execution.product import AgentTurnExecution, AgentTurnMessage, AgentTurnStatus
+        from web_operation_agent.execution.runstate import RunResult
+        from web_operation_agent.tests.transport.support import ORIGIN, hello
+
+        worker_traceparents: list[str] = []
+        turn_done = threading.Event()
+
+        class _Executor:
+            config = SimpleNamespace(ledger_path=Path(tempfile.gettempdir()) / "unused.jsonl")
+            ledger_factory = None
+
+            def execute(self, message: dict):
+                worker_traceparents.append(current_traceparent())
+                turn_done.set()
+                msg = AgentTurnMessage.from_wire(dict(message))
+                return AgentTurnExecution(
+                    schema_version=1,
+                    run_id="r-1",
+                    session_id="s-tp",
+                    message=msg,
+                    entry_observation_id=None,
+                    entry_observation_digest=None,
+                    status=AgentTurnStatus.FINISHED,
+                    terminal_reason="agent_finished",
+                    user_answer="ok",
+                    agent=RunResult(run_id="r-1", task_ref="r-1", arm="test",
+                                    terminal_reason="agent_finished", agent_said="ok"),
+                    business_result=None,
+                    answer_fallback_used=False,
+                    started_at=time.time(),
+                    finished_at=time.time(),
+                )
+
+        live = LiveProductServer(sse_wait_s=10.0).start()
+        try:
+            sess = live.create_session(
+                allowed_origin=ORIGIN,
+                page_controller_module=ORIGIN + "/pc.js",
+                runner_factory=lambda ch: LiveConversationRunner(ch, _Executor()),
+                session_id="s-tp",
+            ).start()
+            headers = {
+                "Origin": ORIGIN,
+                "Authorization": f"Bearer {sess.grant.client_token}",
+                "Content-Type": "application/json",
+            }
+            req_hello = urllib.request.Request(
+                f"{live.base_url}/v1/sessions/s-tp/hello",
+                data=json.dumps(hello("s-tp").to_json()).encode(),
+                method="POST",
+                headers=headers,
+            )
+            with urllib.request.urlopen(req_hello, timeout=3) as resp:
+                lease = json.loads(resp.read())["lease_id"]
+
+            inbound = "00-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-ffffffffffffffff-01"
+            req_msg = urllib.request.Request(
+                f"{live.base_url}/v1/sessions/s-tp/messages",
+                data=json.dumps({"message_id": "m-tp", "text": "ping", "page_url": ORIGIN + "/x"}).encode(),
+                method="POST",
+                headers={**headers, "X-WOA-Lease": lease, "traceparent": inbound},
+            )
+            with urllib.request.urlopen(req_msg, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+            self.assertTrue(turn_done.wait(3))
+            self.assertEqual(len(worker_traceparents), 1)
+            self.assertEqual(parse_traceparent(worker_traceparents[0])[0], "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+
+            # Start an active long-poll SSE request and verify close() finishes promptly (< 1s, not 5s+).
+            sse_started = threading.Event()
+
+            def _open_sse():
+                sse_req = urllib.request.Request(
+                    f"{live.base_url}/v1/sessions/s-tp/events",
+                    headers={"Origin": ORIGIN, "Authorization": f"Bearer {sess.grant.client_token}",
+                             "X-WOA-Lease": lease, "Last-Event-ID": "e99999999"},
+                )
+                sse_started.set()
+                try:
+                    with urllib.request.urlopen(sse_req, timeout=12) as r:
+                        r.read()
+                except Exception:
+                    pass
+
+            sse_thread = threading.Thread(target=_open_sse, daemon=True)
+            sse_thread.start()
+            sse_started.wait(1)
+            time.sleep(0.05)
+            t0 = time.monotonic()
+            live.close()
+            self.assertLess(time.monotonic() - t0, 1.0)
+            sse_thread.join(2)
+        finally:
+            live.close()
+
 
 if __name__ == "__main__":
     unittest.main()

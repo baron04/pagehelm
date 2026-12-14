@@ -1,6 +1,5 @@
 """Compatibility options and scenario reasoning at the actual provider boundary."""
 import json
-import io
 import tempfile
 import threading
 import time
@@ -121,18 +120,16 @@ class ProviderDeadline(unittest.TestCase):
     def test_turn_deadline_caps_the_provider_socket_timeout(self):
         payload = {"usage": {"prompt_tokens": 0, "completion_tokens": 0}, "choices": [{
             "finish_reason": "stop", "message": {"content": "done"}}]}
-        response = io.BytesIO(json.dumps(payload).encode("utf-8"))
-        response.__enter__ = lambda stream=response: stream
-        response.__exit__ = lambda stream=response, *_args: None
-        with patch.object(M.urllib.request, "urlopen", return_value=response) as opened:
+        raw = json.dumps(payload).encode("utf-8")
+        with patch.object(M.ChatModel, "_post_completion", return_value=raw) as opened:
             result = self._chat().complete(
                 [{"role": "user", "content": "test"}], None, "run", timeout_s=7.5)
 
         self.assertEqual(result["content"], "done")
-        self.assertEqual(opened.call_args.kwargs["timeout"], 7.5)
+        self.assertEqual(opened.call_args.args[3], 7.5)
 
     def test_invalid_turn_timeout_is_rejected_before_network(self):
-        with patch.object(M.urllib.request, "urlopen") as opened:
+        with patch.object(M.ChatModel, "_post_completion") as opened:
             with self.assertRaisesRegex(ValueError, "positive finite"):
                 self._chat().complete([], None, "run", timeout_s=float("inf"))
         opened.assert_not_called()
@@ -149,13 +146,6 @@ class NativeCompletionTransport(unittest.TestCase):
         registered.start()
         self.addCleanup(registered.stop)
 
-    @staticmethod
-    def _response(payload):
-        response = io.BytesIO(json.dumps(payload).encode("utf-8"))
-        response.__enter__ = lambda stream=response: stream
-        response.__exit__ = lambda stream=response, *_args: None
-        return response
-
     def test_default_flash_reasoning_stays_off_on_a_planner_request(self):
         for model, endpoint in (
                 ("qwen3.8-flash", self.ENV["AGENT_OPENAI_BASE_URL"]),
@@ -170,11 +160,11 @@ class NativeCompletionTransport(unittest.TestCase):
                 payload = {"usage": {"prompt_tokens": 1, "completion_tokens": 1},
                            "choices": [{"finish_reason": "stop", "message": {"content": "done"}}]}
 
-                def respond(request, timeout, *, context=None):
-                    captured.append(json.loads(request.data))
-                    return self._response(payload)
+                def respond(_url, data, _headers, _timeout_s, *, cancelled=None):
+                    captured.append(json.loads(data))
+                    return json.dumps(payload).encode("utf-8")
 
-                with patch.object(M.urllib.request, "urlopen", side_effect=respond):
+                with patch.object(chat, "_post_completion", side_effect=respond):
                     chat.complete([{"role": "user", "content": "synthetic planning request"}],
                                   None, "planner-run", max_tokens=8192,
                                   options=scenario_options(ReasoningScenario.ROUTINE))
@@ -204,17 +194,12 @@ class NativeCompletionTransport(unittest.TestCase):
             payload = {"usage": {"prompt_tokens": 1, "completion_tokens": 1},
                        "choices": [{"finish_reason": "stop", "message": {"content": "done"}}]}
 
-            def respond(request, timeout, *, context=None):
-                captured.append(json.loads(request.data))
-                return self._response(payload)
-
-            def respond_cancellable(_url, data, *_args, **_kwargs):
+            def respond_post(_url, data, _headers, _timeout_s, *, cancelled=None):
                 captured.append(json.loads(data))
                 return json.dumps(payload).encode()
 
             messages = [{"role": "user", "content": "synthetic planning request"}]
-            with patch.object(M.urllib.request, "urlopen", side_effect=respond), \
-                    patch.object(chat, "_cancellable_post", side_effect=respond_cancellable):
+            with patch.object(chat, "_post_completion", side_effect=respond_post):
                 chat.complete(messages, None, "r")
                 chat.complete(messages, None, "r", max_tokens=4096,
                               options=scenario_options(ReasoningScenario.COMPLEX_PLAN))
@@ -236,7 +221,7 @@ class NativeCompletionTransport(unittest.TestCase):
             self.assertTrue(quota.reserve())
             ledger = path / "spend.jsonl"
             chat = M.ChatModel(M.SpendMeter(ledger=ledger), env=self.ENV, shared_quota=quota)
-            with patch.object(M.urllib.request, "urlopen") as opened:
+            with patch.object(chat, "_post_completion") as opened:
                 with self.assertRaises(M.ProviderError) as caught:
                     chat.request_completion({"model": "qwen3.8-flash", "messages": [{"role": "user", "content": "hello"}]}, "run")
                 self.assertEqual(caught.exception.code, "provider_capacity")
@@ -273,11 +258,11 @@ class NativeCompletionTransport(unittest.TestCase):
             }
             captured = []
 
-            def respond(request, timeout, *, context=None):
-                captured.append((json.loads(request.data), timeout))
-                return self._response(payload)
+            def respond(_url, data, _headers, timeout, *, cancelled=None):
+                captured.append((json.loads(data), timeout))
+                return json.dumps(payload).encode("utf-8")
 
-            with patch.object(M.urllib.request, "urlopen", side_effect=respond):
+            with patch.object(chat, "_post_completion", side_effect=respond):
                 result = chat.request_completion(body, "native-run", timeout_s=12)
 
             self.assertEqual(result, payload)
@@ -303,7 +288,7 @@ class NativeCompletionTransport(unittest.TestCase):
                 {"model": "other-model", "messages": messages},
                 {"model": "qwen3.8-flash", "messages": messages, "stream": True},
             )
-            with patch.object(M.urllib.request, "urlopen") as opened:
+            with patch.object(chat, "_post_completion") as opened:
                 for body in invalid:
                     with self.subTest(body=body), self.assertRaises(M.ProviderError):
                         chat.request_completion(body, "native-run")
@@ -318,7 +303,7 @@ class NativeCompletionTransport(unittest.TestCase):
                 "messages": [{"role": "user", "content": "test"}],
                 "metadata": {"api_key": "must-not-leave"},
             }
-            with patch.object(M.urllib.request, "urlopen") as opened:
+            with patch.object(chat, "_post_completion") as opened:
                 with self.assertRaises(ValueError):
                     chat.request_completion(body, "native-run")
             opened.assert_not_called()
@@ -335,10 +320,8 @@ class NativeCompletionTransport(unittest.TestCase):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
                 chat = M.ChatModel(
                     M.SpendMeter(ledger=Path(directory) / "spend.jsonl"), env=self.ENV)
-                failure = M.urllib.error.HTTPError(
-                    "https://provider.example/v1/chat/completions", status,
-                    "synthetic", {}, io.BytesIO(b"provider body is not exposed"))
-                with patch.object(M.urllib.request, "urlopen", side_effect=failure):
+                failure = M._ProviderHTTPStatus(status)
+                with patch.object(chat, "_post_completion", side_effect=failure):
                     with self.assertRaises(M.ProviderError) as caught:
                         chat.complete(
                             [{"role": "user", "content": "test"}], None,
@@ -553,9 +536,11 @@ class ProviderRuntimeProtection(unittest.TestCase):
         connect_started = threading.Event()
         release_connect = threading.Event()
 
-        def blocked_connect(_connection):
+        import asyncio
+
+        async def blocked_connect(_transport, _request):
             connect_started.set()
-            release_connect.wait(5)
+            await asyncio.sleep(5)
 
         with tempfile.TemporaryDirectory() as directory:
             ledger = Path(directory) / "spend.jsonl"
@@ -578,7 +563,7 @@ class ProviderRuntimeProtection(unittest.TestCase):
                 except Exception as exc:
                     outcome.append(exc)
 
-            with patch.object(M.http.client.HTTPConnection, "connect", blocked_connect):
+            with patch.object(M.httpx.AsyncHTTPTransport, "handle_async_request", blocked_connect):
                 worker = threading.Thread(target=call)
                 worker.start()
                 self.assertTrue(connect_started.wait(1))
@@ -609,11 +594,10 @@ class ProviderRuntimeProtection(unittest.TestCase):
                 runtime_guard=guard,
             )
 
-            def unavailable(request, timeout, *, context=None):
-                raise M.urllib.error.HTTPError(
-                    request.full_url, 503, "unavailable", {}, io.BytesIO(b"ignored"))
+            def unavailable(_url, _data, _headers, _timeout_s, *, cancelled=None):
+                raise M._ProviderHTTPStatus(503)
 
-            with patch.object(M.urllib.request, "urlopen", side_effect=unavailable) as opened:
+            with patch.object(chat, "_post_completion", side_effect=unavailable) as opened:
                 for _ in range(2):
                     with self.assertRaises(M.ProviderError) as caught:
                         chat.complete([{"role": "user", "content": "test"}], None, "run")
@@ -650,14 +634,11 @@ class ProviderRuntimeProtection(unittest.TestCase):
                 "finish_reason": "stop", "message": {"content": "done"}}]}
             replies = []
 
-            def respond(request, timeout, *, context=None):
-                replies.append((request.get_header("X-woa-request-id"), timeout))
-                response = io.BytesIO(json.dumps(payload).encode())
-                response.__enter__ = lambda stream=response: stream
-                response.__exit__ = lambda stream=response, *_args: None
-                return response
+            def respond(_url, _data, headers, timeout, *, cancelled=None):
+                replies.append((headers.get("x-woa-request-id"), timeout))
+                return json.dumps(payload).encode()
 
-            with patch.object(M.urllib.request, "urlopen", side_effect=respond):
+            with patch.object(chat, "_post_completion", side_effect=respond):
                 chat.complete([{"role": "user", "content": "one"}], None, "run", timeout_s=2)
                 chat.complete([{"role": "user", "content": "two"}], None, "run", timeout_s=2)
             self.assertEqual(len(replies), 2)
@@ -681,10 +662,8 @@ class ProviderRuntimeProtection(unittest.TestCase):
             )
             payload = {"choices": [{
                 "finish_reason": "stop", "message": {"content": "done"}}]}
-            response = io.BytesIO(json.dumps(payload).encode())
-            response.__enter__ = lambda stream=response: stream
-            response.__exit__ = lambda stream=response, *_args: None
-            with patch.object(M.urllib.request, "urlopen", return_value=response):
+            raw = json.dumps(payload).encode()
+            with patch.object(chat, "_post_completion", return_value=raw):
                 with self.assertRaises(M.ProviderError) as caught:
                     chat.complete([{"role": "user", "content": "test"}], None, "run")
 
@@ -703,10 +682,8 @@ class ProviderRuntimeProtection(unittest.TestCase):
             )
             payload = {"model": "snapshot-without-usage", "choices": [{
                 "finish_reason": "stop", "message": {"content": "done"}}]}
-            response = io.BytesIO(json.dumps(payload).encode())
-            response.__enter__ = lambda stream=response: stream
-            response.__exit__ = lambda stream=response, *_args: None
-            with patch.object(M.urllib.request, "urlopen", return_value=response):
+            raw = json.dumps(payload).encode()
+            with patch.object(chat, "_post_completion", return_value=raw):
                 with self.assertRaises(M.ProviderError):
                     chat.complete([{"role": "user", "content": "test"}], None, "run")
 

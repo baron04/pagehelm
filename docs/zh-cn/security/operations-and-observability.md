@@ -12,12 +12,12 @@ PageHelm 不绑定特定云厂商或单机发布脚本，由接入方直接融�
 - **标准不可变制品**：通过 `scripts/build_panel.py --install`、`scripts/build_runtime.py --skip-build` 与 `bash scripts/check_wheels.sh` 构建并验证 Python wheel；`assistant.js` 与 `trace_replay.html` 内置于 `web_operation_agent.web_runtime` 包中，无需额外前端静态分发链。
 - **同源反向代理**：在网关或反代层将 `/woa-agent/*` 与 `/woa-agent-boot/bootstrap` 挂载到宿主应用同源路径下，保持会话同源且不跨域传递业务凭据。
 - **持久化状态卷（单节点默认）**：为 SQLite WAL 状态目录（会话、写事务日志、费用账本、`SQLiteWriteRateLimit` 与审计日志）挂载本地持久化卷，并保持单活跃写入实例（如 Kubernetes 下 `replicas: 1` 配合 `Recreate` 策略）。
-- **高并发 ASGI 与可插拔存储 SPI**：通过 `LiveProductServer.create_asgi_app()` 或 `web_operation_agent.transport.asgi_gateway.create_asgi_app` 在 Uvicorn/Hypercorn 下运行零额外依赖的 ASGI 3.0 网关；`RemoteSessionChannel` 会唤醒绑定的 `SessionEventBus`，使 `/events` 与 `/timeline?wait=1` 无阻塞等待。多实例部署可通过 `web_operation_agent.state.ports` 下的运行期 SPI（`SessionStorePort`、`MutationJournalPort`、`SpendCapPort`、`SessionEventBus`、`InProcessEventBus`、原子 Lua `RedisWriteRateLimit` 与多路复用 `RedisEventBus`）扩展。
+- **高并发 ASGI 与可插拔存储 SPI**：通过 `LiveProductServer.create_asgi_app()`、`web_operation_agent.transport.asgi_gateway.create_asgi_app` 或 `run_uvicorn_gateway` 在 Uvicorn 下运行统一 ASGI 3.0 网关（`EmbeddedGateway` 内部同样由 Uvicorn 承载）；`RemoteSessionChannel` 会唤醒绑定的 `SessionEventBus`，使 `/events` 与 `/timeline?wait=1` 无阻塞等待。多实例部署可通过 `web_operation_agent.state.ports` 下的运行期 SPI（`SessionStorePort`、`MutationJournalPort`、`SpendCapPort`、`SessionEventBus`、`InProcessEventBus`、原子 Lua `RedisWriteRateLimit` 与多路复用 `RedisEventBus`）扩展。
 - **写入开关与模型容错**：通过平台 Secret 注入写入控制变量（`WOA_READ_ONLY`、`WOA_WRITE_ACTORS`、`WOA_WRITE_LIMIT_PER_HOUR`、`WOA_DAILY_ALLOWANCE_CNY`）。上游模型调用由 `ProviderRuntimeGuard`（并发信号量、可选 60 秒滑窗 RPM 限流与 `Closed → Open → Half-Open` 单探针三态熔断）、可选 `FallbackChat` 多端点故障切换，以及执行循环内的抖动退避重试（仅安全瞬时错误，遵循 `Retry-After`，绝不重试派发后未知超时）共同保护。
 
 ## 二、优雅停机与健康探针（`/healthz` & `/readyz`）
 
-HTTP（`gateway.py`）与 ASGI（`asgi_gateway.py`）网关均内置免鉴权探针，可直接接入容器编排或反向代理：
+统一由 Uvicorn 承载的 HTTP/ASGI 网关（`gateway.py` 与 `asgi_gateway.py`）内置免鉴权探针，可直接接入容器编排或反向代理：
 
 | 端点 | 正常返回 | 收到 `SIGTERM` 进入排空后的表现 |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ HTTP（`gateway.py`）与 ASGI（`asgi_gateway.py`）网关均内置免鉴权探
 
 ### Prometheus `/metrics`、W3C `traceparent` 与 OTLP 遥测（`RuntimeObservability`）
 
-`src/web_operation_agent/modeling/observability.py` 提供零业务正文的 Prometheus 指标导出、W3C 分布式链路关联与后台 OTLP/HTTP 异步上报（守护线程 `woa-otel-export`，默认队列深度 `1024`，不附带用户输入原文、Cookie 或业务表格正文）：
+`src/web_operation_agent/modeling/observability.py` 基于官方 OpenTelemetry Python SDK（`TracerProvider`、`MeterProvider` 与 W3C `TraceContextTextMapPropagator`）、`prometheus-client` 及 `httpx` 连接池，提供零业务正文的 Prometheus 指标导出、W3C 分布式链路关联与后台 OTLP/HTTP 异步上报（守护线程 `woa-otel-export`，默认队列深度 `1024`，不附带用户输入原文、Cookie 或业务表格正文）：
 
 - **Prometheus 端点（`GET /metrics`）**：输出标准 `0.0.4` 文本格式指标，包含按白名单状态分桶的 `woa_turns_total`、延迟直方图 `woa_turn_duration_seconds`、`woa_provider_retries_total`、`woa_indeterminate_writes_total`、`woa_exports_dropped_total`、活跃会话数与熔断状态。
 - **W3C `traceparent` 全链路透传**：网关解析或生成合法 W3C `traceparent` 并回显至响应头，自动绑定至 `RuntimeObservability`（OTLP Span 保留上游 `traceId` 与 `parentSpanId`）并随 `ChatModel` 请求向下游模型端点透传。

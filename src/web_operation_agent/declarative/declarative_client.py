@@ -2,16 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import http.client
+import http.cookiejar
+import httpx
 import json
 import re
-import ssl
-import threading
 import time
 from typing import Any, Callable, Mapping
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from web_operation_agent.business.dispatch_evidence import mutation_transport
 from web_operation_agent.business.errors import (
@@ -106,12 +103,10 @@ def _infer_envelope_total(payload: Any, collection_key: str) -> int | None:
     return None
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, f"unexpected redirect ({code})", headers, fp)
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+def _reject_all_cookies() -> httpx.Cookies:
+    return httpx.Cookies(
+        http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+    )
 
 
 def valid_record_id(rid: Any) -> bool:
@@ -134,11 +129,12 @@ def strip_secret_fields(value: Any, *, extra_secret_keys: frozenset[str] | set[s
 
 
 class DeclarativeRestClient:
-    """Reusable same-actor JSON HTTP client with write transport fault classification.
+    """Reusable same-actor JSON HTTP client backed by ``httpx`` with write fault classification.
 
-    Read requests optionally reuse a thread-local standard-library ``http.client`` keep-alive
-    connection (never sharing cookies and never auto-retrying any request). Write requests
-    always use a fresh, non-redirecting transport with explicit indeterminate fault reporting.
+    Read requests optionally reuse a bounded ``httpx.Client`` keep-alive connection pool
+    (never persisting cookies, never following redirects, and never auto-retrying). Write
+    requests always dispatch over a fresh, non-redirecting ``httpx`` transport with explicit
+    indeterminate fault reporting.
     """
 
     def __init__(
@@ -155,8 +151,16 @@ class DeclarativeRestClient:
         self._headers_factory = headers_factory
         self.timeout_s = timeout_s
         self.keep_alive = bool(keep_alive)
-        self._parsed_origin = urllib.parse.urlsplit(self.origin)
-        self._conn_local = threading.local()
+        self._read_client = httpx.Client(
+            timeout=self.timeout_s,
+            follow_redirects=False,
+            trust_env=False,
+            cookies=_reject_all_cookies(),
+            limits=httpx.Limits(
+                max_keepalive_connections=8 if self.keep_alive else 0,
+                max_connections=16,
+            ),
+        )
 
     def _headers(self) -> dict[str, str]:
         if self._headers_factory is not None:
@@ -164,8 +168,8 @@ class DeclarativeRestClient:
         return {"Authorization": f"Bearer {self._api_token}"} if self._api_token else {}
 
     def close(self) -> None:
-        """Close any cached thread-local keep-alive HTTP connection."""
-        self._close_thread_conn()
+        """Close the pooled ``httpx`` read client."""
+        self._read_client.close()
 
     def __enter__(self) -> "DeclarativeRestClient":
         return self
@@ -173,74 +177,28 @@ class DeclarativeRestClient:
     def __exit__(self, *_exc) -> None:
         self.close()
 
-    def _close_thread_conn(self) -> None:
-        conn = getattr(self._conn_local, "conn", None)
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-            self._conn_local.conn = None
-
-    def _get_json_keep_alive(self, path: str, *, timeout_s: float) -> Any:
-        parsed = self._parsed_origin
-        scheme = (parsed.scheme or "http").lower()
-        host = parsed.hostname or ""
-        if not host:
-            raise BusinessToolError("the application API is unavailable")
-        port = parsed.port or (443 if scheme == "https" else 80)
-        conn = getattr(self._conn_local, "conn", None)
-        if conn is None:
-            if scheme == "https":
-                conn = http.client.HTTPSConnection(
-                    host, port, timeout=timeout_s, context=ssl.create_default_context()
-                )
-            else:
-                conn = http.client.HTTPConnection(host, port, timeout=timeout_s)
-            self._conn_local.conn = conn
-        else:
-            conn.timeout = timeout_s
-        base_path = (parsed.path or "").rstrip("/")
-        req_path = f"{base_path}{path}" if base_path else path
-        headers = {**self._headers(), "Connection": "keep-alive"}
-        try:
-            conn.request("GET", req_path, headers=headers)
-            resp = conn.getresponse()
-            raw = resp.read()
-            status = resp.status
-        except (OSError, http.client.HTTPException) as exc:
-            self._close_thread_conn()
-            raise BusinessToolError("the application API is unavailable") from exc
-        if status == 401:
-            raise BusinessToolAuthenticationError("the delegated credential was refused")
-        if status == 403:
-            raise BusinessToolPermissionError("the application denied this actor read access")
-        if not (200 <= status < 300):
-            raise BusinessToolError("the application API is unavailable")
-        try:
-            return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise BusinessToolError("the application API is unavailable") from exc
-
     def get_json(self, path: str, **params) -> dict:
         if params:
             sep = "&" if "?" in path else "?"
             path += sep + urllib.parse.urlencode(params, doseq=True)
-        if self.keep_alive:
-            payload = self._get_json_keep_alive(path, timeout_s=self.timeout_s)
-        else:
-            request = urllib.request.Request(self.origin + path, headers=self._headers())
-            try:
-                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
-                    payload = json.load(response)
-            except urllib.error.HTTPError as exc:
-                if exc.code == 401:
-                    raise BusinessToolAuthenticationError("the delegated credential was refused") from exc
-                if exc.code == 403:
-                    raise BusinessToolPermissionError("the application denied this actor read access") from exc
-                raise BusinessToolError("the application API is unavailable") from exc
-            except (OSError, ValueError, urllib.error.URLError) as exc:
-                raise BusinessToolError("the application API is unavailable") from exc
+        try:
+            response = self._read_client.get(
+                self.origin + path,
+                headers=self._headers(),
+                timeout=self.timeout_s,
+            )
+        except httpx.HTTPError as exc:
+            raise BusinessToolError("the application API is unavailable") from exc
+        if response.status_code == 401:
+            raise BusinessToolAuthenticationError("the delegated credential was refused")
+        if response.status_code == 403:
+            raise BusinessToolPermissionError("the application denied this actor read access")
+        if not (200 <= response.status_code < 300):
+            raise BusinessToolError("the application API is unavailable")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise BusinessToolError("the application API is unavailable") from exc
         if not isinstance(payload, dict):
             raise BusinessToolError("the application API returned an invalid document")
         return payload
@@ -460,46 +418,60 @@ class DeclarativeRestClient:
         detail_key: str = "",
         extra_secret_keys: frozenset[str] = frozenset(),
     ) -> dict | None:
-        request = urllib.request.Request(self.origin + path, headers=self._headers())
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as resp:
-                payload = json.load(resp)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return None
-            if exc.code in (401, 403):
-                raise BusinessToolPermissionError("readback denied") from exc
-            raise BusinessToolError(f"read failed: HTTP {exc.code}") from exc
-        except (OSError, ValueError, urllib.error.URLError) as exc:
+            resp = self._read_client.get(
+                self.origin + path,
+                headers=self._headers(),
+                timeout=self.timeout_s,
+            )
+        except httpx.HTTPError as exc:
+            raise BusinessToolError("the application API is unavailable") from exc
+        if resp.status_code == 404:
+            return None
+        if resp.status_code in (401, 403):
+            raise BusinessToolPermissionError("readback denied")
+        if not (200 <= resp.status_code < 300):
+            raise BusinessToolError(f"read failed: HTTP {resp.status_code}")
+        try:
+            payload = resp.json()
+        except ValueError as exc:
             raise BusinessToolError("the application API is unavailable") from exc
         doc = payload.get(detail_key) if (detail_key and isinstance(payload, dict)) else payload
         return strip_secret_fields(doc, extra_secret_keys=extra_secret_keys) if isinstance(doc, dict) else None
 
-    def put_once(self, path: str, payload: dict) -> dict:
-        request = urllib.request.Request(
-            self.origin + path,
-            data=json.dumps(payload).encode("utf-8"),
-            method="PUT",
-            headers={**self._headers(), "Content-Type": "application/json"},
+    @staticmethod
+    def _fresh_write_client(timeout_s: float) -> httpx.Client:
+        return httpx.Client(
+            timeout=timeout_s,
+            follow_redirects=False,
+            trust_env=False,
+            cookies=_reject_all_cookies(),
+            limits=httpx.Limits(max_keepalive_connections=0, max_connections=1),
         )
+
+    def put_once(self, path: str, payload: dict) -> dict:
+        body = json.dumps(payload).encode("utf-8")
+        headers = {**self._headers(), "Content-Type": "application/json"}
         with mutation_transport() as transport:
             try:
-                with _NO_REDIRECT_OPENER.open(request, timeout=max(self.timeout_s, 5.0)) as resp:
-                    if resp.status != 200:
-                        raise BusinessMutationIndeterminate("unexpected status", phase="dispatch")
-                    parsed = json.load(resp)
-                    transport.applied()
-                    return parsed
-            except urllib.error.HTTPError as exc:
-                if exc.code == 401:
-                    transport.rejected()
-                    raise BusinessToolAuthenticationError("the delegated credential was refused") from exc
-                if exc.code == 403:
-                    transport.rejected()
-                    raise BusinessToolPermissionError("application denied write") from exc
-                raise BusinessMutationIndeterminate("HTTP error during PUT", phase="dispatch") from exc
-            except (OSError, ValueError, urllib.error.URLError) as exc:
+                with self._fresh_write_client(max(self.timeout_s, 5.0)) as client:
+                    resp = client.put(self.origin + path, content=body, headers=headers)
+            except httpx.HTTPError as exc:
                 raise BusinessMutationIndeterminate("transport error during PUT", phase="dispatch") from exc
+            if resp.status_code == 401:
+                transport.rejected()
+                raise BusinessToolAuthenticationError("the delegated credential was refused")
+            if resp.status_code == 403:
+                transport.rejected()
+                raise BusinessToolPermissionError("application denied write")
+            if resp.status_code != 200:
+                raise BusinessMutationIndeterminate("HTTP error during PUT", phase="dispatch")
+            try:
+                parsed = resp.json()
+            except ValueError as exc:
+                raise BusinessMutationIndeterminate("transport error during PUT", phase="dispatch") from exc
+            transport.applied()
+            return parsed
 
     def post_mutation(
         self,
@@ -511,36 +483,36 @@ class DeclarativeRestClient:
         conflict_message: str = "a conflicting record already exists",
         forbidden_message: str = "the application does not allow this actor to create records",
     ) -> dict:
-        request = urllib.request.Request(
-            self.origin + path,
-            json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={**self._headers(), "Content-Type": "application/json"},
-        )
+        body = json.dumps(payload).encode("utf-8")
+        headers = {**self._headers(), "Content-Type": "application/json"}
         with mutation_transport() as transport:
             try:
-                with _NO_REDIRECT_OPENER.open(request, timeout=max(self.timeout_s, 10.0)) as response:
-                    result = json.load(response)
-                    record = result.get(record_key) if (record_key and isinstance(result, dict)) else result
-                    if not isinstance(record, dict) or not valid_record_id(record.get(id_field)):
-                        raise BusinessMutationIndeterminate(
-                            "mutation returned no acknowledgement", phase="acknowledgement"
-                        )
-                    transport.applied()
-                    return result
-            except urllib.error.HTTPError as exc:
-                if exc.code == 409:
-                    transport.rejected()
-                    raise BusinessToolError(conflict_message) from exc
-                if exc.code == 401:
-                    transport.rejected()
-                    raise BusinessToolAuthenticationError("the delegated credential was refused") from exc
-                if exc.code == 403:
-                    transport.rejected()
-                    raise BusinessToolPermissionError(forbidden_message) from exc
-                raise BusinessMutationIndeterminate("mutation returned no safe outcome", phase="dispatch") from exc
-            except (OSError, ValueError, urllib.error.URLError) as exc:
+                with self._fresh_write_client(max(self.timeout_s, 10.0)) as client:
+                    response = client.post(self.origin + path, content=body, headers=headers)
+            except httpx.HTTPError as exc:
                 raise BusinessMutationIndeterminate("the application API did not report an outcome", phase="dispatch") from exc
+            if response.status_code == 409:
+                transport.rejected()
+                raise BusinessToolError(conflict_message)
+            if response.status_code == 401:
+                transport.rejected()
+                raise BusinessToolAuthenticationError("the delegated credential was refused")
+            if response.status_code == 403:
+                transport.rejected()
+                raise BusinessToolPermissionError(forbidden_message)
+            if not (200 <= response.status_code < 300):
+                raise BusinessMutationIndeterminate("mutation returned no safe outcome", phase="dispatch")
+            try:
+                result = response.json()
+            except ValueError as exc:
+                raise BusinessMutationIndeterminate("the application API did not report an outcome", phase="dispatch") from exc
+            record = result.get(record_key) if (record_key and isinstance(result, dict)) else result
+            if not isinstance(record, dict) or not valid_record_id(record.get(id_field)):
+                raise BusinessMutationIndeterminate(
+                    "mutation returned no acknowledgement", phase="acknowledgement"
+                )
+            transport.applied()
+            return result
 
 
 __all__ = [

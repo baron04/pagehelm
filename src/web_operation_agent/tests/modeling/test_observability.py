@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import json
 import tempfile
 import threading
@@ -11,19 +12,6 @@ from unittest.mock import patch
 from web_operation_agent.state.ledger import SessionLedger
 from web_operation_agent.modeling.client import KeyedLimitedChat, KeyedProviderAdmission
 from web_operation_agent.modeling.observability import ObservedChat, RuntimeObservability
-
-
-class _Response:
-    status = 204
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        return None
-
-    def read(self, _limit):
-        return b""
 
 
 class _Chat:
@@ -82,12 +70,12 @@ class RuntimeObservabilityTests(unittest.TestCase):
     def test_safe_ledger_events_export_standard_trace_and_metric_shapes(self):
         requests = []
 
-        def send(request, timeout):
-            requests.append((request.full_url, json.loads(request.data), timeout))
-            return _Response()
+        def send(url, *, content=b"", headers=None, timeout=None):
+            requests.append((url, json.loads(content), timeout))
+            return httpx.Response(204, request=httpx.Request("POST", url))
 
-        with tempfile.TemporaryDirectory() as tmp, patch(
-                "urllib.request.urlopen", side_effect=send):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                httpx.Client, "post", side_effect=send):
             telemetry = RuntimeObservability(
                 otlp_endpoint="http://collector.test:4318", timeout_s=.1)
             ledger = SessionLedger(
@@ -125,11 +113,11 @@ class RuntimeObservabilityTests(unittest.TestCase):
     def test_alerts_are_content_free_and_indeterminate_is_deduplicated_per_run(self):
         requests = []
 
-        def send(request, timeout):
-            requests.append(json.loads(request.data))
-            return _Response()
+        def send(url, *, content=b"", headers=None, timeout=None):
+            requests.append(json.loads(content))
+            return httpx.Response(204, request=httpx.Request("POST", url))
 
-        with patch("urllib.request.urlopen", side_effect=send):
+        with patch.object(httpx.Client, "post", side_effect=send):
             telemetry = RuntimeObservability(
                 alert_webhook="http://alerts.test/events", cost_alert_cny=1)
             for index in range(3):
@@ -175,7 +163,7 @@ class RuntimeObservabilityTests(unittest.TestCase):
         self.assertEqual(snapshot["stale_runs_reaped"], 1)
 
     def test_observed_chat_preserves_results_and_export_failure_is_nonfatal(self):
-        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+        with patch.object(httpx.Client, "post", side_effect=httpx.ConnectError("offline")):
             telemetry = RuntimeObservability(
                 otlp_endpoint="http://collector.test:4318", timeout_s=.01)
             chat = ObservedChat(_Chat(), telemetry)
@@ -193,6 +181,31 @@ class RuntimeObservabilityTests(unittest.TestCase):
         chat = KeyedLimitedChat(
             _Chat(), KeyedProviderAdmission(1), "actor", wait_observer=broken)
         self.assertEqual(chat.complete([], [], "chat-2"), {"content": "done"})
+
+    def test_close_is_idempotent_fast_and_external_span_exporter_sees_no_internal_keys(self):
+        import time
+        from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+
+        captured_spans = []
+
+        class _ExternalExporter(SpanExporter):
+            def export(self, spans):
+                captured_spans.extend(spans)
+                return SpanExportResult.SUCCESS
+
+        telemetry = RuntimeObservability(span_exporters=(_ExternalExporter(),))
+        telemetry.record({"run_id": "clean-1", "event": "tool_call", "step": 1, "tool": "query_customers", "t": 1})
+        telemetry.record({"run_id": "clean-1", "event": "business_tool_result", "step": 1, "t": 2})
+        telemetry.record({"run_id": "clean-1", "event": "product_turn_finished", "status": "finished", "t": 3})
+
+        t0 = time.monotonic()
+        telemetry.close()
+        telemetry.close()
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(len(captured_spans), 2)
+        for sp in captured_spans:
+            for key in (sp.attributes or {}):
+                self.assertFalse(str(key).startswith("_woa."), f"internal key leaked: {key}")
 
 
 if __name__ == "__main__":

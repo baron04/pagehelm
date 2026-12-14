@@ -12,6 +12,7 @@ import threading
 import uuid
 from collections.abc import Callable
 
+from ..state.ports import InProcessEventBus
 from ..state.store import SQLiteSessionStore
 from ..state.identity import PrincipalContext
 from .channel import RemoteSessionChannel, RemoteSessionLimits, SessionGrant
@@ -28,7 +29,9 @@ class RemoteSessionRegistry:
         self.durable_store = durable_store
         if principal_validator is not None and not callable(principal_validator):
             raise TypeError("principal_validator must be callable or None")
-        if event_bus is not None and not callable(getattr(event_bus, "notify", None)):
+        if event_bus is None:
+            event_bus = InProcessEventBus()
+        elif not callable(getattr(event_bus, "notify", None)):
             raise TypeError("event_bus must implement notify(session_id, event_id) or be None")
         self.principal_validator = principal_validator
         self.event_bus = event_bus

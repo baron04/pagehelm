@@ -23,6 +23,7 @@ from ..state.identity import PrincipalContext
 from ..origins import validate_page_write_guard
 from ..privacy import redact_sensitive_assignments, redact_session_handoffs
 from ..execution.product import AgentTurnError
+from ..modeling.observability import bind_traceparent
 from ..business.errors import BusinessToolAuthenticationError
 from ..business.operations import online_reconcile
 from ..transport.channel import RemoteSessionChannel, RemoteSessionLimits, SessionGrant
@@ -134,6 +135,11 @@ class LiveConversationRunner:
             set_reconciler(reconcile_request)
 
     def _execute_turn(self, message: dict, turn: int) -> object:
+        pop_tp = getattr(self.channel, "pop_message_traceparent", None)
+        tp = pop_tp(str(message.get("message_id") or "")) if callable(pop_tp) else ""
+        if tp:
+            with bind_traceparent(tp):
+                return self.executor.execute(message)
         return self.executor.execute(message)
 
     def _record(self, outcome: LiveTurnOutcome) -> None:
@@ -501,26 +507,33 @@ class LiveProductServer:
 
     def metrics_text(self) -> str:
         """Render content-free Prometheus text metrics for this live server."""
+        from prometheus_client import CollectorRegistry, Gauge, generate_latest
+
         ready_snap = self.readiness_snapshot()
-        lines = [
-            "# HELP woa_gateway_ready Whether the gateway accepts new sessions and turns.",
-            "# TYPE woa_gateway_ready gauge",
-            f"woa_gateway_ready {1 if ready_snap.get('ready') else 0}",
-            "# HELP woa_active_sessions Active remote sessions on this server.",
-            "# TYPE woa_active_sessions gauge",
-            f"woa_active_sessions {int(ready_snap.get('session_count', 0))}",
-        ]
+        reg = CollectorRegistry(auto_describe=True)
+        Gauge(
+            "woa_gateway_ready",
+            "Whether the gateway accepts new sessions and turns.",
+            registry=reg,
+        ).set(1 if ready_snap.get("ready") else 0)
+        Gauge(
+            "woa_active_sessions",
+            "Active remote sessions on this server.",
+            registry=reg,
+        ).set(int(ready_snap.get("session_count", 0)))
         provider = ready_snap.get("provider")
         if isinstance(provider, dict):
-            lines.extend([
-                "# HELP woa_provider_circuit_open Whether the provider circuit breaker is open.",
-                "# TYPE woa_provider_circuit_open gauge",
-                f"woa_provider_circuit_open {1 if provider.get('circuit_open') else 0}",
-                "# HELP woa_provider_in_flight In-flight provider requests.",
-                "# TYPE woa_provider_in_flight gauge",
-                f"woa_provider_in_flight {int(provider.get('in_flight', 0))}",
-            ])
-        return "\n".join(lines) + "\n"
+            Gauge(
+                "woa_provider_circuit_open",
+                "Whether the provider circuit breaker is open.",
+                registry=reg,
+            ).set(1 if provider.get("circuit_open") else 0)
+            Gauge(
+                "woa_provider_in_flight",
+                "In-flight provider requests.",
+                registry=reg,
+            ).set(int(provider.get("in_flight", 0)))
+        return generate_latest(reg).decode("utf-8")
 
     @property
     def base_url(self) -> str:

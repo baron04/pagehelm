@@ -10,6 +10,7 @@ from dataclasses import replace
 from .channel_state import _is_transient_sqlite_error
 from .panel_view import panel_contract, panel_limits, progress_message
 from ..business.mutation import MutationJournalError
+from ..modeling.observability import current_traceparent
 from ..privacy import redact_sensitive_assignments, redact_session_handoffs
 from ..state.identity import PrincipalError
 from ..state.store import DurableStateError
@@ -359,6 +360,9 @@ class ChannelIngress:
                 return {"accepted": True, "duplicate": False, "cancelled": True}
             self._message_digests[message_id] = fingerprint
             self._message_leases[message_id] = lease_id
+            active_tp = current_traceparent()
+            if active_tp:
+                self._message_traceparents[message_id] = active_tp
             if self.turn_events is not None:
                 self.turn_events.accepted(message_id)
             self._messages.append(_copy_json(message))
@@ -380,6 +384,11 @@ class ChannelIngress:
                     session_id=self.session_id, message_id=waiting), lease_id=lease_id)
             self._condition.notify_all()
             return {"accepted": True, "duplicate": False}
+
+    def pop_message_traceparent(self, message_id: str) -> str:
+        """Consume and return the inbound W3C traceparent captured when ``message_id`` arrived."""
+        with self._condition:
+            return self._message_traceparents.pop(message_id, "")
 
     def accept_cancellation(self, request: CancellationRequest, *, lease_id: str) -> dict:
         with self._condition:

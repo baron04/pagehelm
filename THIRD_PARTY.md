@@ -23,7 +23,8 @@ The wheel contains Web Operation Agent's Python modules, policy and Skill JSON,
 the embedded browser Runtime, and the trace replay template. It does not contain
 browser binaries, PageController, test applications, or development tools.
 
-The shipping core package declares `PyYAML` and `jsonschema` as direct runtime
+The shipping core package declares `PyYAML`, `httpx`, `uvicorn`, `prometheus-client`
+(`prometheus_client`), `opentelemetry-api`, and `opentelemetry-sdk` as direct runtime
 dependencies (`dependencies`), and declares `playwright` under the optional
 `[browser]` extra (`[project.optional-dependencies].browser`) for headless browser
 qualification and browser-backed runs. The wheel also carries one built JavaScript
@@ -31,24 +32,31 @@ bundle with third-party code compiled into it; see *The assistant bundle* below.
 
 | Component | Constraint | License | Source | Use |
 | --- | --- | --- | --- | --- |
-| [PyYAML](https://github.com/yaml/pyyaml) (`PyYAML`) | `>=6.0.2,<7` | MIT | PyPI and the linked source repository | Safe YAML parser for standard Skill metadata; aliases, tags and duplicate keys are rejected |
-| [jsonschema](https://github.com/python-jsonschema/jsonschema) (`jsonschema`) | `>=4.23,<5` | MIT | PyPI and the linked source repository | Draft 2020-12 validation of goal/skill payloads on the server side |
+| [PyYAML](https://github.com/yaml/pyyaml) (`PyYAML`) | `>=6.0.2,<7` | MIT | PyPI and the linked source repository | Safe YAML parser for standard Skill and convention metadata; aliases, tags and duplicate keys are rejected |
+| [HTTPX](https://github.com/encode/httpx) (`httpx`) | `>=0.28,<1` | BSD-3-Clause | PyPI and the linked source repository | Pooled HTTP/1.1 keep-alive, verified TLS, and HTTP CONNECT proxy transport for model providers, REST clients, and async OTLP delivery |
+| [Uvicorn](https://github.com/encode/uvicorn) (`uvicorn`) | `>=0.34,<1` | BSD-3-Clause | PyPI and the linked source repository | ASGI 3.0 HTTP/SSE server hosting both embedded background gateways and foreground deployments |
+| [Prometheus Python Client](https://github.com/prometheus/client_python) (`prometheus-client`, `prometheus_client`) | `>=0.21,<1` | Apache-2.0 AND BSD-2-Clause | PyPI and the linked source repository | Content-free Prometheus 0.0.4 counter, histogram, and gauge exposition on `/metrics` |
+| [OpenTelemetry Python API](https://github.com/open-telemetry/opentelemetry-python) (`opentelemetry-api`) | `>=1.30,<2` | Apache-2.0 | PyPI and the linked source repository | W3C `traceparent` Trace Context propagation and telemetry API contracts |
+| [OpenTelemetry Python SDK](https://github.com/open-telemetry/opentelemetry-python) (`opentelemetry-sdk`) | `>=1.30,<2` | Apache-2.0 | PyPI and the linked source repository | Content-free span and metric providers for turn, model, browser, and verification tracing |
 | [Playwright for Python](https://github.com/microsoft/playwright-python) (`playwright`) | `>=1.52,<1.53` | Apache-2.0 | PyPI and the linked source repository | Optional `[browser]` extra for browser worker and browser-build attestation; installed separately from the core wheel |
 
-jsonschema 4.26.0 metadata declares `attrs`, `jsonschema-specifications`,
-`referencing` and `rpds-py`; Playwright 1.52 metadata declares `pyee>=13,<14`
-and `greenlet>=3.1.1,<4.0.0`; pyee in turn requires `typing-extensions`.
-Their licenses and sources are:
+`httpx` pulls `anyio`, `certifi`, `httpcore`, and `idna`; `uvicorn` pulls `click` and
+`h11`; `opentelemetry-api` and `opentelemetry-sdk` pull `opentelemetry-semantic-conventions`
+and `typing_extensions` (`typing-extensions`); Playwright 1.52 metadata declares
+`pyee>=13,<14` and `greenlet>=3.1.1,<4.0.0`. Their licenses and sources are:
 
 | Transitive package | License | Source |
 | --- | --- | --- |
-| `attrs` | MIT | [python-attrs/attrs](https://github.com/python-attrs/attrs) |
-| `jsonschema-specifications` | MIT | [python-jsonschema/jsonschema-specifications](https://github.com/python-jsonschema/jsonschema-specifications) |
-| `referencing` | MIT | [python-jsonschema/referencing](https://github.com/python-jsonschema/referencing) |
-| `rpds-py` | MIT | [rpds/rpds-py](https://github.com/crate-py/rpds) |
+| `anyio` | MIT | [agronholm/anyio](https://github.com/agronholm/anyio) |
+| `certifi` | MPL-2.0 | [certifi/python-certifi](https://github.com/certifi/python-certifi) |
+| `click` | BSD-3-Clause | [pallets/click](https://github.com/pallets/click) |
+| `h11` | MIT | [python-hyper/h11](https://github.com/python-hyper/h11) |
+| `httpcore` | BSD-3-Clause | [encode/httpcore](https://github.com/encode/httpcore) |
+| `idna` | BSD-3-Clause | [kjd/idna](https://github.com/kjd/idna) |
+| `opentelemetry-semantic-conventions` | Apache-2.0 | [open-telemetry/opentelemetry-python](https://github.com/open-telemetry/opentelemetry-python) |
 | `pyee` | MIT | [jfhbrook/pyee](https://github.com/jfhbrook/pyee) |
 | `greenlet` | MIT AND PSF-2.0 | [python-greenlet/greenlet](https://github.com/python-greenlet/greenlet) |
-| `typing-extensions` | PSF-2.0 | [python/typing_extensions](https://github.com/python/typing_extensions) |
+| `typing-extensions` (`typing_extensions`) | PSF-2.0 | [python/typing_extensions](https://github.com/python/typing_extensions) |
 
 These are resolver ranges, not a release lock. Exact versions must be recorded
 from the final clean Python 3.13 installation.

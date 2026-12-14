@@ -35,7 +35,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from web_operation_agent.transport.gateway import RUNTIME_PATH, EmbeddedGateway, _QuietThreadingHTTPServer
+from web_operation_agent.tests.transport.support import QuietThreadingHTTPServer as _QuietThreadingHTTPServer
+from web_operation_agent.transport.gateway import RUNTIME_PATH, EmbeddedGateway
 from web_operation_agent.transport import RemoteSessionRegistry
 
 _PAGE_CONTROLLER_PATH = os.environ.get("WOA_PAGE_CONTROLLER_MODULE", "")

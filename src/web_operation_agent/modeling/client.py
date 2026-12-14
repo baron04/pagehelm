@@ -1,20 +1,19 @@
 """OpenAI-compatible model client and the server-side chat port."""
 from __future__ import annotations
 
-import base64
-import http.client
+import asyncio
+import certifi
+import httpx
 import ipaddress
 import json
 import math
 import os
 import re
-import select
 import ssl
 import threading
 import time
 import tomllib
-from typing import Mapping
-import urllib.error
+from collections.abc import Callable, Mapping
 import urllib.parse
 import urllib.request
 import uuid
@@ -506,12 +505,71 @@ def _provider_base_url(value: str) -> str:
     return value.rstrip("/")
 
 
-class ProviderConnectionPool:
-    """A few idle provider connections, per destination, for callers to reuse.
+_SSL_CONTEXT_CACHE_LOCK = threading.Lock()
+_SSL_CONTEXT_CACHE: dict[tuple[str, int, int], ssl.SSLContext] = {}
 
-    Idle connections older than `IDLE_S` are closed rather than reused: providers and
-    proxies drop idle keep-alive connections on their own schedule. A socket that
-    is already readable while idle can also be discarded before a new request.
+
+def _resolve_ca_bundle(scheme: str) -> tuple[tuple[str, int, int] | None, ssl.SSLContext | bool]:
+    if scheme.lower() != "https":
+        return None, False
+    env_ca = os.environ.get("SSL_CERT_FILE") or ""
+    cafile = env_ca if env_ca else certifi.where()
+    try:
+        st = os.stat(cafile)
+        key = (cafile, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (cafile, 0, 0)
+    with _SSL_CONTEXT_CACHE_LOCK:
+        cached = _SSL_CONTEXT_CACHE.get(key)
+        if cached is not None:
+            return key, cached
+    try:
+        ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    except (OSError, ssl.SSLError) as exc:
+        raise ProviderError(
+            f"provider connection failed: {type(exc).__name__}",
+            code="provider_transport",
+            retryable=True,
+            dispatched=False,
+        ) from exc
+    with _SSL_CONTEXT_CACHE_LOCK:
+        if len(_SSL_CONTEXT_CACHE) >= 16:
+            _SSL_CONTEXT_CACHE.clear()
+        _SSL_CONTEXT_CACHE[key] = ctx
+    return key, ctx
+
+
+def _resolve_proxy_url(target_url: str) -> str | None:
+    parsed = urllib.parse.urlsplit(target_url)
+    proxy_url = urllib.request.getproxies().get(parsed.scheme, "")
+    if not proxy_url or urllib.request.proxy_bypass(parsed.hostname or ""):
+        return None
+    proxy = urllib.parse.urlsplit(proxy_url)
+    if proxy.scheme != "http" or not proxy.hostname:
+        raise ProviderError(
+            "cancellable provider transport requires an HTTP CONNECT proxy",
+            code="provider_configuration",
+            retryable=False,
+            dispatched=False,
+        )
+    return proxy_url
+
+
+def _conn_owns_stream(conn: object, stream: object) -> bool:
+    if getattr(conn, "stream", None) is stream or getattr(conn, "_network_stream", None) is stream:
+        return True
+    inner = getattr(conn, "_connection", None)
+    if inner is not None:
+        return getattr(inner, "stream", None) is stream or getattr(inner, "_network_stream", None) is stream
+    return False
+
+
+class ProviderConnectionPool:
+    """Shared ``httpx`` connection pool for OpenAI-compatible provider calls.
+
+    Runs ``httpx.AsyncClient`` transports on a dedicated background event loop so
+    concurrent synchronous callers share keep-alive connections and TLS/CONNECT
+    tunnels while per-call cancellation aborts only the cancelled in-flight stream.
     """
 
     MAX_IDLE = 2
@@ -526,49 +584,317 @@ class ProviderConnectionPool:
         self.MAX_IDLE = max_idle
         self.IDLE_S = float(idle_s)
         self._lock = threading.Lock()
-        self._idle: dict[tuple, list[tuple[object, float]]] = {}
+        self._clients: dict[tuple, httpx.AsyncClient] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
 
-    def take(self, key: tuple):
-        now = time.monotonic()
-        stale = []
-        chosen = None
-        with self._lock:
-            entries = self._idle.get(key, [])
-            while entries:
-                connection, since = entries.pop()
-                if now - since <= self.IDLE_S and getattr(connection, "sock", None) is not None:
-                    chosen = connection
-                    break
-                stale.append(connection)
-        for connection in stale:
-            connection.close()
-        if chosen is not None:
-            # An idle HTTP connection should have no pending reads. EOF and
-            # unexpected data both disqualify it before any new bytes are sent.
+    def _ensure_loop_locked(self) -> asyncio.AbstractEventLoop:
+        if self._loop is not None and self._loop.is_running():
+            return self._loop
+        ready = threading.Event()
+        holder: list[asyncio.AbstractEventLoop] = []
+
+        def _run() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            holder.append(loop)
+            ready.set()
             try:
-                readable, _, failed = select.select([chosen.sock], [], [chosen.sock], 0)
-            except (OSError, ValueError):
-                chosen.close()
-                return None
-            if readable or failed:
-                chosen.close()
-                return None
-        return chosen
+                loop.run_forever()
+            finally:
+                loop.close()
 
-    def give(self, key: tuple, connection) -> None:
+        thread = threading.Thread(target=_run, name="woa-httpx-pool", daemon=True)
+        thread.start()
+        ready.wait()
+        self._loop = holder[0]
+        self._loop_thread = thread
+        return self._loop
+
+    def _get_client_and_loop(self, target_url: str) -> tuple[httpx.AsyncClient, asyncio.AbstractEventLoop]:
+        scheme = urllib.parse.urlsplit(target_url).scheme or "https"
+        ca_key, ssl_verify = _resolve_ca_bundle(scheme)
+        proxy_url = _resolve_proxy_url(target_url)
+        client_key = (ca_key, proxy_url)
+        evicted: httpx.AsyncClient | None = None
         with self._lock:
-            entries = self._idle.setdefault(key, [])
-            if len(entries) < self.MAX_IDLE:
-                entries.append((connection, time.monotonic()))
-                return
-        connection.close()
+            loop = self._ensure_loop_locked()
+            existing = self._clients.get(client_key)
+            if existing is not None and not existing.is_closed:
+                return existing, loop
+            if len(self._clients) >= 16 and client_key not in self._clients:
+                oldest_key = next(iter(self._clients))
+                evicted = self._clients.pop(oldest_key, None)
+            transport = httpx.AsyncHTTPTransport(
+                verify=ssl_verify,
+                proxy=proxy_url,
+                retries=0,
+                limits=httpx.Limits(
+                    max_keepalive_connections=self.MAX_IDLE,
+                    max_connections=max(32, self.MAX_IDLE * 4),
+                    keepalive_expiry=self.IDLE_S,
+                ),
+            )
+            client = httpx.AsyncClient(
+                transport=transport,
+                follow_redirects=False,
+                trust_env=False,
+            )
+            self._clients[client_key] = client
+        if evicted is not None and not evicted.is_closed and loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(evicted.aclose(), loop)
+            except Exception:
+                pass
+        return client, loop
+
+    def idle_connections(self) -> list[object]:
+        """Return currently idle, open pooled connections across active transports."""
+        with self._lock:
+            clients = list(self._clients.values())
+        idle: list[object] = []
+        for client in clients:
+            pool = getattr(getattr(client, "_transport", None), "_pool", None)
+            if pool is None:
+                continue
+            for conn in list(getattr(pool, "connections", ())):
+                if conn.is_idle() and not conn.is_closed():
+                    idle.append(conn)
+        return idle
+
+    def _evict_stream(self, client: httpx.AsyncClient, loop: asyncio.AbstractEventLoop, stream: object) -> None:
+        if stream is None or not loop.is_running():
+            return
+
+        async def _close_matching() -> None:
+            pool = getattr(getattr(client, "_transport", None), "_pool", None)
+            owned_by_active = False
+            if pool is not None:
+                for conn in list(getattr(pool, "connections", ())):
+                    if _conn_owns_stream(conn, stream):
+                        if conn.is_idle():
+                            try:
+                                await conn.aclose()
+                            except Exception:
+                                pass
+                        elif not conn.is_closed():
+                            owned_by_active = True
+            if not owned_by_active:
+                try:
+                    aclose = getattr(stream, "aclose", None)
+                    if callable(aclose):
+                        await aclose()
+                except Exception:
+                    pass
+
+        try:
+            asyncio.run_coroutine_threadsafe(_close_matching(), loop).result(timeout=1.0)
+        except Exception:
+            pass
+
+    def post(
+        self,
+        url: str,
+        *,
+        payload: bytes,
+        headers: Mapping[str, str],
+        timeout_s: float,
+        cancelled: Callable[[], bool] | None = None,
+        on_retry: Callable[[], None] | None = None,
+    ) -> bytes:
+        """Dispatch one POST via ``httpx``, retrying at most once before any bytes are sent."""
+        if cancelled is not None and cancelled():
+            raise ProviderError(
+                "provider call cancelled before dispatch",
+                code="provider_cancelled",
+                retryable=False,
+                dispatched=False,
+            )
+        client, loop = self._get_client_and_loop(url)
+        started = time.monotonic()
+        retries_used = 0
+
+        for attempt in (1, 2):
+            remaining = timeout_s - (time.monotonic() - started)
+            if remaining <= 0:
+                raise ProviderError(
+                    "provider deadline elapsed before dispatch",
+                    code="provider_deadline",
+                    retryable=False,
+                    dispatched=False,
+                )
+            if cancelled is not None and cancelled():
+                raise ProviderError(
+                    "provider call cancelled before dispatch",
+                    code="provider_cancelled",
+                    retryable=False,
+                    dispatched=False,
+                )
+
+            attempt_dispatched = False
+            last_stream: list[object] = []
+            was_cancelled = threading.Event()
+            finished = threading.Event()
+
+            async def _trace(event_name: str, info: object) -> None:
+                nonlocal attempt_dispatched
+                if event_name.endswith("send_request_headers.started"):
+                    req_obj = info.get("request") if isinstance(info, Mapping) else None
+                    if getattr(req_obj, "method", None) != b"CONNECT":
+                        attempt_dispatched = True
+
+            async def _run_attempt(budget_s: float) -> bytes:
+                req = client.build_request(
+                    "POST",
+                    url,
+                    content=payload,
+                    headers=dict(headers),
+                    timeout=httpx.Timeout(max(0.001, budget_s)),
+                    extensions={"trace": _trace},
+                )
+
+                async def _send_and_read() -> bytes:
+                    response = await client.send(req, stream=True)
+                    stream = response.extensions.get("network_stream")
+                    if stream is not None:
+                        last_stream.append(stream)
+                    keep_open = False
+                    try:
+                        if not 200 <= response.status_code <= 299:
+                            retry_after_s = _parse_retry_after(response.headers.get("Retry-After"))
+                            raise _ProviderHTTPStatus(response.status_code, retry_after_s=retry_after_s)
+                        chunks = bytearray()
+                        async for chunk in response.aiter_raw():
+                            chunks.extend(chunk)
+                            if len(chunks) > MAX_PROVIDER_RESPONSE_BYTES:
+                                break
+                        else:
+                            keep_open = not was_cancelled.is_set()
+                        return bytes(chunks)
+                    finally:
+                        if not keep_open and stream is not None:
+                            pool = getattr(getattr(client, "_transport", None), "_pool", None)
+                            if pool is not None:
+                                for conn in list(getattr(pool, "connections", ())):
+                                    if _conn_owns_stream(conn, stream):
+                                        try:
+                                            await conn.aclose()
+                                        except Exception:
+                                            pass
+                            try:
+                                await stream.aclose()
+                            except Exception:
+                                pass
+                        await response.aclose()
+
+                return await asyncio.wait_for(_send_and_read(), timeout=max(0.001, budget_s))
+
+            future = asyncio.run_coroutine_threadsafe(_run_attempt(remaining), loop)
+            watcher: threading.Thread | None = None
+            if cancelled is not None:
+                def _watch(fut=future, flag=was_cancelled, done=finished) -> None:
+                    while not done.wait(0.025):
+                        if cancelled():
+                            flag.set()
+                            loop.call_soon_threadsafe(fut.cancel)
+                            return
+
+                watcher = threading.Thread(target=_watch, name="woa-provider-cancel", daemon=True)
+                watcher.start()
+
+            try:
+                body = future.result()
+            except _ProviderHTTPStatus:
+                raise
+            except ProviderError:
+                raise
+            except BaseException as exc:
+                is_cancel = (
+                    was_cancelled.is_set()
+                    or isinstance(exc, asyncio.CancelledError)
+                    or type(exc).__name__ == "CancelledError"
+                    or (cancelled is not None and cancelled())
+                )
+                if is_cancel:
+                    msg = (
+                        "provider call cancelled"
+                        if attempt_dispatched
+                        else "provider call cancelled while connecting"
+                    )
+                    raise ProviderError(
+                        msg,
+                        code="provider_cancelled",
+                        retryable=False,
+                        dispatched=attempt_dispatched,
+                    ) from exc
+                if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+                    msg = (
+                        "provider deadline elapsed"
+                        if attempt_dispatched
+                        else "provider deadline elapsed while connecting"
+                    )
+                    raise ProviderError(
+                        msg,
+                        code="provider_deadline",
+                        retryable=False,
+                        dispatched=attempt_dispatched,
+                    ) from exc
+                if not attempt_dispatched and isinstance(exc, (httpx.ConnectError, httpx.ProxyError)):
+                    if attempt == 1 and (time.monotonic() - started) < timeout_s:
+                        retries_used += 1
+                        if on_retry is not None:
+                            on_retry()
+                        continue
+                    cause = exc.__cause__ or exc
+                    raise ProviderError(
+                        f"provider connection failed: {type(cause).__name__}",
+                        code="provider_transport",
+                        retryable=True,
+                        dispatched=False,
+                    ) from exc
+                raise ProviderError(
+                    f"provider call failed: {type(exc).__name__}",
+                    code="provider_transport",
+                    retryable=False,
+                    dispatched=attempt_dispatched,
+                ) from exc
+            finally:
+                finished.set()
+                if watcher is not None:
+                    watcher.join(timeout=0.05)
+                    if watcher.is_alive() and last_stream:
+                        self._evict_stream(client, loop, last_stream[-1])
+
+            return body
+        raise AssertionError("unreachable")
 
     def close_all(self) -> None:
         with self._lock:
-            idle = [connection for entries in self._idle.values() for connection, _ in entries]
-            self._idle.clear()
-        for connection in idle:
-            connection.close()
+            clients = list(self._clients.values())
+            self._clients.clear()
+            loop = self._loop
+            thread = self._loop_thread
+            self._loop = None
+            self._loop_thread = None
+        if loop is not None and loop.is_running():
+            if clients:
+                async def _close_clients() -> None:
+                    for client in clients:
+                        try:
+                            await client.aclose()
+                        except Exception:
+                            pass
+
+                try:
+                    asyncio.run_coroutine_threadsafe(_close_clients(), loop).result(timeout=2.0)
+                except Exception:
+                    pass
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except RuntimeError:
+                pass
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
 
 
 _ConnectionCache = ProviderConnectionPool
@@ -833,22 +1159,9 @@ class ChatModel(_ConcreteChatProvider):
             if self._key:
                 headers["authorization"] = f"Bearer {self._key}"
             try:
-                if cancelled is None:
-                    req = urllib.request.Request(
-                        url, data=payload, method="POST", headers=headers)
-                    request_dispatched = True
-                    # Create SSL context with certifi if available, otherwise default
-                    try:
-                        import certifi
-                        ssl_context = ssl.create_default_context(cafile=certifi.where())
-                    except ImportError:
-                        ssl_context = ssl.create_default_context()
-                    with urllib.request.urlopen(req, timeout=socket_timeout, context=ssl_context) as r:
-                        raw_response = r.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
-                else:
-                    raw_response = self._cancellable_post(
-                        url, payload, headers, socket_timeout, cancelled)
-                    request_dispatched = True
+                raw_response = self._post_completion(
+                    url, payload, headers, socket_timeout, cancelled=cancelled)
+                request_dispatched = True
                 if len(raw_response) > MAX_PROVIDER_RESPONSE_BYTES:
                     raise ProviderError(
                         "provider response exceeds the 4 MiB limit",
@@ -856,28 +1169,6 @@ class ChatModel(_ConcreteChatProvider):
                         request_id=request_id,
                     )
                 data = json.loads(raw_response)
-            except urllib.error.HTTPError as e:
-                transient = e.code in {408, 425, 429} or 500 <= e.code <= 599
-                error_code = _provider_http_error_code(e.code)
-                retry_after_s = _parse_retry_after(
-                    e.headers.get("Retry-After") if getattr(e, "headers", None) is not None else None
-                )
-                if guard is not None:
-                    guard.record_outcome(
-                        ProviderOutcome.TRANSIENT_PROVIDER_FAILURE if transient
-                        else ProviderOutcome.PERMANENT_PROVIDER_FAILURE)
-                e.close()
-                self.meter.record_unmetered(
-                    provider=self.provider, model=self.model, run_id=run_id,
-                    request_id=request_id, error_code=error_code)
-                raise ProviderError(
-                    f"provider returned HTTP {e.code}",
-                    code=error_code,
-                    retryable=transient,
-                    request_id=request_id,
-                    dispatched=True,
-                    retry_after_s=retry_after_s,
-                ) from e
             except _ProviderHTTPStatus as e:
                 transient = e.status in {408, 425, 429} or 500 <= e.status <= 599
                 error_code = _provider_http_error_code(e.status)
@@ -980,203 +1271,31 @@ class ChatModel(_ConcreteChatProvider):
 
     @staticmethod
     def _is_deadline_error(error: BaseException) -> bool:
-        if isinstance(error, TimeoutError):
-            return True
-        return (isinstance(error, urllib.error.URLError)
-                and isinstance(getattr(error, "reason", None), TimeoutError))
+        return isinstance(error, (TimeoutError, httpx.TimeoutException))
 
-    def _cancellable_post(self, url: str, payload: bytes, headers: dict[str, str],
-                          timeout_s: float, cancelled) -> bytes:
-        """POST through a closeable, reusable stdlib connection; abort every blocking phase.
-
-        Each call used to open a new TCP and TLS connection and close it afterwards. Measured
-        against the provider on 2026-09-22, a request on a fresh connection took a median
-        1.87 s (worst 6.65 s) and one on a kept connection 0.37 s, and the extra handshakes
-        were where most transport failures happened. A connection that ends a call cleanly
-        -- whole body read, no `Connection: close` -- now goes back to a small per-model
-        cache; a cancelled, failed or deadline-bound call still closes its own connection,
-        so the cancellation contract is unchanged.
-
-        Only a fresh connection failure before a POST starts can be retried here.
-        After transmission starts, a missing status line leaves dispatch uncertain.
-        """
-        started = time.monotonic()
-        parsed = urllib.parse.urlsplit(url)
-        target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        path = parsed.path or "/"
-        if parsed.query:
-            path += "?" + parsed.query
-        proxy_url = urllib.request.getproxies().get(parsed.scheme, "")
-        use_proxy = bool(proxy_url and not urllib.request.proxy_bypass(parsed.hostname or ""))
-        proxy_headers: dict[str, str] = {}
-        proxy = None
-        if use_proxy:
-            proxy = urllib.parse.urlsplit(proxy_url)
-            if proxy.scheme != "http" or not proxy.hostname:
-                raise ProviderError(
-                    "cancellable provider transport requires an HTTP CONNECT proxy",
-                    code="provider_configuration", retryable=False)
-            if proxy.username is not None:
-                credential = (urllib.parse.unquote(proxy.username) + ":"
-                              + urllib.parse.unquote(proxy.password or ""))
-                proxy_headers["Proxy-Authorization"] = "Basic " + base64.b64encode(
-                    credential.encode()).decode()
-            if parsed.scheme != "https":
-                path = url
-                headers = {**headers, **proxy_headers}
-        key = (parsed.scheme, parsed.hostname, target_port,
-               (proxy.hostname, proxy.port) if proxy is not None else None,
-               tuple(sorted(proxy_headers.items())))
+    def _post_completion(
+        self,
+        url: str,
+        payload: bytes,
+        headers: dict[str, str],
+        timeout_s: float,
+        *,
+        cancelled=None,
+    ) -> bytes:
+        """POST through the pooled ``httpx`` provider transport with optional cancellation."""
         cache = self._connection_cache()
 
-        def fresh() -> http.client.HTTPConnection:
-            if proxy is not None and parsed.scheme == "https":
-                connection = http.client.HTTPSConnection(
-                    proxy.hostname, proxy.port or 80, timeout=max(0.001, timeout_s))
-                connection.set_tunnel(parsed.hostname, target_port, headers=proxy_headers)
-                return connection
-            if proxy is not None:
-                return http.client.HTTPConnection(
-                    proxy.hostname, proxy.port or 80, timeout=max(0.001, timeout_s))
-            connection_type = (http.client.HTTPSConnection if parsed.scheme == "https"
-                               else http.client.HTTPConnection)
-            return connection_type(parsed.hostname, parsed.port,
-                                   timeout=max(0.001, timeout_s))
+        def _count_retry() -> None:
+            self._transport_retries = self.__dict__.get("_transport_retries", 0) + 1
 
-        def connect(connection: http.client.HTTPConnection) -> None:
-            connect_done = threading.Event()
-            abandon_connect = threading.Event()
-            connect_error: list[BaseException] = []
-
-            def run() -> None:
-                try:
-                    connection.connect()
-                except BaseException as exc:  # delivered to the owning call below
-                    connect_error.append(exc)
-                finally:
-                    if abandon_connect.is_set():
-                        connection.close()
-                    connect_done.set()
-
-            if cancelled():
-                raise ProviderError(
-                    "provider call cancelled before dispatch", code="provider_cancelled",
-                    retryable=False, dispatched=False)
-            connector = threading.Thread(
-                target=run, name="woa-provider-connect", daemon=True)
-            connector.start()
-            while not connect_done.wait(.05):
-                if cancelled():
-                    abandon_connect.set()
-                    connection.close()
-                    raise ProviderError(
-                        "provider call cancelled while connecting",
-                        code="provider_cancelled", retryable=False, dispatched=False)
-                if time.monotonic() - started >= timeout_s:
-                    abandon_connect.set()
-                    connection.close()
-                    raise ProviderError(
-                        "provider deadline elapsed while connecting",
-                        code="provider_deadline", retryable=False, dispatched=False)
-            if connect_error:
-                connection.close()
-                if cancelled():
-                    raise ProviderError(
-                        "provider call cancelled while connecting",
-                        code="provider_cancelled", retryable=False,
-                        dispatched=False) from connect_error[0]
-                if (time.monotonic() - started >= timeout_s
-                        or ChatModel._is_deadline_error(connect_error[0])):
-                    raise ProviderError(
-                        "provider deadline elapsed while connecting",
-                        code="provider_deadline", retryable=False,
-                        dispatched=False) from connect_error[0]
-                raise ProviderError(
-                    f"provider connection failed: {type(connect_error[0]).__name__}",
-                    code="provider_transport", retryable=True,
-                    dispatched=False) from connect_error[0]
-
-        def open_new() -> http.client.HTTPConnection:
-            """A connected fresh connection; one more attempt if nothing was sent."""
-            for attempt in (1, 2):
-                connection = fresh()
-                try:
-                    connect(connection)
-                    return connection
-                except ProviderError as exc:
-                    if (attempt == 2 or exc.code != "provider_transport"
-                            or time.monotonic() - started >= timeout_s):
-                        raise
-                    self._transport_retries += 1
-            raise AssertionError("unreachable")
-
-        connection = cache.take(key) or open_new()
-        remaining = timeout_s - (time.monotonic() - started)
-        if remaining <= 0:
-            connection.close()
-            raise ProviderError(
-                "provider deadline elapsed before dispatch", code="provider_deadline",
-                retryable=False, dispatched=False)
-        connection.timeout = max(.001, remaining)
-        if connection.sock is not None:
-            connection.sock.settimeout(max(.001, remaining))
-        finished = threading.Event()
-        was_cancelled = threading.Event()
-
-        def watch() -> None:
-            while not finished.wait(.05):
-                if cancelled():
-                    was_cancelled.set()
-                    sock = connection.sock
-                    if sock is not None:
-                        try:
-                            sock.shutdown(2)
-                        except OSError:
-                            pass
-                    connection.close()
-                    return
-
-        watcher = threading.Thread(target=watch, name="woa-provider-cancel", daemon=True)
-        watcher.start()
-        dispatched = False
-        keep = False
-        try:
-            if cancelled():
-                raise ProviderError(
-                    "provider call cancelled before dispatch", code="provider_cancelled",
-                    retryable=False, dispatched=False)
-            dispatched = True
-            connection.request("POST", path, body=payload, headers=headers)
-            response = connection.getresponse()
-            if not 200 <= response.status <= 299:
-                retry_after_s = _parse_retry_after(response.getheader("Retry-After"))
-                raise _ProviderHTTPStatus(response.status, retry_after_s=retry_after_s)
-            body = response.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
-            keep = (not response.will_close and response.isclosed()
-                    and not was_cancelled.is_set() and not cancelled())
-            return body
-        except ProviderError:
-            raise
-        except Exception as exc:
-            if was_cancelled.is_set() or cancelled():
-                raise ProviderError(
-                    "provider call cancelled", code="provider_cancelled",
-                    retryable=False, dispatched=dispatched) from exc
-            if ChatModel._is_deadline_error(exc):
-                raise ProviderError(
-                    "provider deadline elapsed", code="provider_deadline",
-                    retryable=False, dispatched=dispatched) from exc
-            raise
-        finally:
-            finished.set()
-            watcher.join(timeout=1)
-            # A watcher still parked inside the cancel hook can yet close this
-            # connection under the next caller; only a dead watcher is safe, and
-            # one that already cancelled this call leaves a dead socket behind.
-            if keep and not watcher.is_alive() and not was_cancelled.is_set():
-                cache.give(key, connection)
-            else:
-                connection.close()
+        return cache.post(
+            url,
+            payload=payload,
+            headers=headers,
+            timeout_s=timeout_s,
+            cancelled=cancelled,
+            on_retry=_count_retry,
+        )
 
     def close_connections(self) -> None:
         """Close the idle provider connections this model owns for reuse."""

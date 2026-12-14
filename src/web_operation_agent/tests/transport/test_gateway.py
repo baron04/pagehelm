@@ -68,9 +68,9 @@ class GatewayTests(unittest.TestCase):
                                          method=method, headers=request_headers)
         try:
             with urllib.request.urlopen(request, timeout=2) as response:
-                return response.status, dict(response.headers), response.read()
+                return response.status, response.headers, response.read()
         except urllib.error.HTTPError as exc:
-            return exc.code, dict(exc.headers), exc.read()
+            return exc.code, exc.headers, exc.read()
 
     def test_authenticated_http_sse_action_roundtrip_and_duplicate_result(self):
         sid = self.grant.session_id
@@ -586,7 +586,7 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(body, second_bytes)
 
     def test_abrupt_client_disconnects_produce_zero_stderr_tracebacks(self):
-        host, port = self.gateway._server.server_address[:2]
+        host, port = self.gateway.address
         captured = io.StringIO()
         with mock.patch("sys.stderr", captured):
             for _ in range(5):

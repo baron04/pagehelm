@@ -384,24 +384,24 @@ class ProviderTransport(_ProviderCase):
     def test_a_connect_failure_before_anything_is_sent_is_retried_once(self):
         server = _Server()
         chat = self.chat(server)
-        original = http.client.HTTPConnection.connect
+        original = M.httpx.AsyncHTTPTransport.handle_async_request
         attempts = []
 
-        def flaky(connection):
+        async def flaky(transport, request):
             attempts.append(1)
             if len(attempts) == 1:
-                raise ConnectionResetError("handshake reset")
-            return original(connection)
+                raise M.httpx.ConnectError("handshake reset")
+            return await original(transport, request)
 
-        with mock.patch.object(http.client.HTTPConnection, "connect", flaky):
+        with mock.patch.object(M.httpx.AsyncHTTPTransport, "handle_async_request", flaky):
             self.assertEqual(self.call(chat)["content"], "ok")
         self.assertEqual(len(attempts), 2)
         self.assertEqual(chat._transport_retries, 1)
         self.assertEqual(server.requests, 1)
 
         # A second consecutive failure is the caller's error, not a loop.
-        with mock.patch.object(http.client.HTTPConnection, "connect",
-                               side_effect=ConnectionResetError("down")):
+        with mock.patch.object(M.httpx.AsyncHTTPTransport, "handle_async_request",
+                               side_effect=M.httpx.ConnectError("down")):
             fresh = self.chat(_Server())
             with self.assertRaises(M.ProviderError) as caught:
                 self.call(fresh)
@@ -484,9 +484,7 @@ class ProviderConcurrency(_ProviderCase):
         return outcomes, cancel_a, a, b
 
     def _idle_connections(self, chat):
-        cache = chat._connection_cache()
-        with cache._lock:
-            return [c for entries in cache._idle.values() for c, _ in entries]
+        return chat._connection_cache().idle_connections()
 
     def test_two_in_flight_calls_each_get_their_own_response(self):
         server = _HeldServer()
@@ -567,7 +565,7 @@ class ProviderConcurrency(_ProviderCase):
         idle = self._idle_connections(chat)
         self.assertEqual(len(idle), 1)
         chat.close_connections()
-        self.assertTrue(all(connection.sock is None for connection in idle))
+        self.assertTrue(all(connection.is_closed() for connection in idle))
         self.assertEqual(len(self._idle_connections(chat)), 0)
 
     def test_a_cancel_hook_that_outlives_its_call_cannot_kill_the_next_call(self):
@@ -748,7 +746,7 @@ class ProviderTransportTLS(_ProviderCase):
             import certifi
         except ImportError:
             return
-        # The non-cancellable path trusts certifi.where() instead of SSL_CERT_FILE.
+        # Keep certifi.where() aligned with SSL_CERT_FILE across environments.
         patcher = mock.patch.object(certifi, "where", return_value=str(pem))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -808,12 +806,10 @@ class ProviderTransportTLS(_ProviderCase):
         with self.assertRaises(M.ProviderError) as caught:
             chat.complete(MESSAGES, None, "run", timeout_s=5)
         self.assertEqual(caught.exception.code, "provider_transport")
+        self.assertFalse(caught.exception.dispatched)
         self.assertEqual(server.connections, 0, "no TLS handshake ever completed")
         self.assertEqual(server.requests, 0)
-        # urlopen cannot prove zero bytes were sent, so its failed leg is
-        # conservatively booked as dispatched with unknown usage.
-        row, = self.rows()
-        self.assertEqual(row["accounting_status"], "usage_unavailable")
+        self.assertFalse(self.ledger.exists())
 
     def test_https_calls_share_one_tunnel_through_the_proxy(self):
         proxy = _ConnectProxy()
@@ -838,8 +834,8 @@ class ProviderTransportTLS(_ProviderCase):
         self.assertEqual(message["content"], "ok")
         expected = "Basic " + base64.b64encode(b"proxyuser:p@ss").decode()
         port = server.server.server_port
-        self.assertEqual(proxy.request_lines, [f"CONNECT 127.0.0.1:{port} HTTP/1.1"] * 2)
-        self.assertEqual(proxy.authorizations, [expected, expected],
+        self.assertEqual(proxy.request_lines, [f"CONNECT 127.0.0.1:{port} HTTP/1.1"])
+        self.assertEqual(proxy.authorizations, [expected],
                          "the CONNECT request carries the proxy credential")
         self.assertEqual(server.proxy_authorizations, [None, None],
                          "Proxy-Authorization must not cross the tunnel to the provider")
@@ -884,6 +880,43 @@ class ProviderTransportTLS(_ProviderCase):
         self.assertEqual(server.connections, 2)
         self.assertEqual(len(set(server.request_ids)), 2)
         self.assertEqual(len(self.rows()), 2)
+
+    def test_tls_handshake_failure_behind_connect_proxy_is_not_marked_dispatched(self):
+        proxy = _ConnectProxy()
+        server = _Server(ssl_context=self.wrong_context)
+        chat = self.chat(server)
+        self.proxied(proxy)
+        with self.assertRaises(M.ProviderError) as caught:
+            self.call(chat)
+        error = caught.exception
+        self.assertEqual(error.code, "provider_transport")
+        self.assertFalse(error.dispatched)
+        self.assertTrue(error.retryable)
+        self.assertEqual(chat._transport_retries, 1)
+        self.assertEqual(server.requests, 0)
+        self.assertFalse(self.ledger.exists())
+
+    def test_close_connections_stops_pool_loop_thread_and_allows_clean_reuse(self):
+        server = _Server()
+        chat = self.chat(server)
+        before_threads = sum(1 for t in threading.enumerate() if t.name == "woa-httpx-pool")
+        self.assertEqual(self.call(chat)["content"], "ok")
+        self.assertEqual(
+            sum(1 for t in threading.enumerate() if t.name == "woa-httpx-pool"),
+            before_threads + 1,
+        )
+        chat.close_connections()
+        self.assertEqual(
+            sum(1 for t in threading.enumerate() if t.name == "woa-httpx-pool"),
+            before_threads,
+        )
+        # Reusing the same ChatModel after close_connections cleanly recreates the pool.
+        self.assertEqual(self.call(chat)["content"], "ok")
+        chat.close_connections()
+        self.assertEqual(
+            sum(1 for t in threading.enumerate() if t.name == "woa-httpx-pool"),
+            before_threads,
+        )
 
 
 if __name__ == "__main__":

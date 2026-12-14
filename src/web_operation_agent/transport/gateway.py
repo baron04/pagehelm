@@ -1,34 +1,31 @@
-"""Loopback HTTP/SSE gateway for the embedded Web Runtime.
+"""Uvicorn-backed loopback HTTP/SSE gateway for the embedded Web Runtime.
 
-This is a logical gateway inside the server Agent process, not a separately deployed
-service.  It uses only the Python standard library and a session-scoped capability token.
-SSE is deliberately server-to-browser only; observations, results and user messages return
-over authenticated POST requests.
+Serves the shared ASGI 3.0 application (`asgi_gateway.create_asgi_app`) on a pre-bound
+socket inside a managed background thread using Uvicorn. SSE is server-to-browser only;
+observations, action receipts, approvals, and user messages return over authenticated POST
+requests.
 """
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
 import json
 import math
 import os
 import re
+import socket
 import threading
 from collections.abc import Callable, Mapping
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
-from ..modeling.observability import bind_traceparent, current_traceparent
+import uvicorn
+
 from ..origins import origin_of, validate_page_write_guard
-from .panel_view import label_keys, panel_limits
 from .channel import SessionGrant
-from .protocol import RemoteProtocolError
+from .panel_view import label_keys, panel_limits
 from .registry import RemoteSessionRegistry
-from ..schemas import (ActionResultEnvelope, ApprovalDecision, ApprovalRefusalReport,
-                      CancellationRequest, ClientHello, ObservationEnvelope,
-                      ReconciliationRequest, SchemaError, canonical_json)
 
 MAX_BODY_BYTES = 1024 * 1024
 SESSION_PATH = re.compile(
@@ -103,18 +100,6 @@ def _etag_matches(header: str, etag: str) -> bool:
         if token.startswith("W/") and token[2:].strip() == etag:
             return True
     return False
-
-
-class _QuietThreadingHTTPServer(ThreadingHTTPServer):
-    """Suppress transport noise when a document closes its long-poll sockets."""
-    daemon_threads = True
-
-    def handle_error(self, request, client_address) -> None:
-        import sys
-
-        if isinstance(sys.exception(), (BrokenPipeError, ConnectionResetError, TimeoutError)):
-            return
-        super().handle_error(request, client_address)
 
 
 def _panel_labels(value: Mapping[str, str] | None) -> dict[str, str]:
@@ -216,6 +201,8 @@ def _bounded_limit(raw: str) -> int:
 
 def _default_gateway_metrics(registry: RemoteSessionRegistry,
                              readiness_provider: Callable[[], Mapping] | None) -> str:
+    from prometheus_client import CollectorRegistry, Gauge, generate_latest
+
     ready = 1
     sessions = registry.session_count
     if readiness_provider is not None:
@@ -225,363 +212,84 @@ def _default_gateway_metrics(registry: RemoteSessionRegistry,
             sessions = int(raw.get("session_count", sessions))
         except Exception:
             ready = 0
-    return (
-        "# HELP woa_gateway_ready Whether the gateway is ready to accept new turns (1 or 0).\n"
-        "# TYPE woa_gateway_ready gauge\n"
-        f"woa_gateway_ready {ready}\n"
-        "# HELP woa_active_sessions Active remote sessions registered on this gateway.\n"
-        "# TYPE woa_active_sessions gauge\n"
-        f"woa_active_sessions {sessions}\n"
+    prom_reg = CollectorRegistry(auto_describe=True)
+    g_ready = Gauge(
+        "woa_gateway_ready",
+        "Whether the gateway is ready to accept new turns (1 or 0).",
+        registry=prom_reg,
     )
+    g_ready.set(ready)
+    g_sessions = Gauge(
+        "woa_active_sessions",
+        "Active remote sessions registered on this gateway.",
+        registry=prom_reg,
+    )
+    g_sessions.set(sessions)
+    return generate_latest(prom_reg).decode("utf-8")
 
 
-def _handler(registry: RemoteSessionRegistry, *, sse_wait_s: float,
-             readiness_provider: Callable[[], Mapping] | None = None,
-             metrics_provider: Callable[[], str] | None = None):
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "WOAEmbeddedGateway/1"
-        protocol_version = "HTTP/1.1"
+def _bind_listener_socket(host: str, port: int) -> socket.socket:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    last_error: OSError | None = None
+    for family, socktype, proto, _canon, sockaddr in infos:
+        sock: socket.socket | None = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(sockaddr)
+            sock.listen(128)
+            sock.setblocking(False)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            if sock is not None:
+                sock.close()
+    assert last_error is not None
+    raise last_error
 
-        def setup(self) -> None:
-            super().setup()
-            self.connection.settimeout(max(30.0, float(sse_wait_s) + 15.0))
 
-        def log_message(self, _format, *_args):
-            # Request paths contain a session id and Authorization contains a capability.
-            # The product ledger records semantic events explicitly; default access logs do not.
-            return
+class _EmbeddedUvicornServer(uvicorn.Server):
+    """Background-thread Uvicorn server with instant event-driven shutdown."""
 
-        def handle_one_request(self) -> None:
+    def __init__(self, config: uvicorn.Config, *, started_event: threading.Event) -> None:
+        super().__init__(config)
+        self._started_event = started_event
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop_async: asyncio.Event | None = None
+
+    def install_signal_handlers(self) -> None:
+        return
+
+    @property
+    def stop_event(self) -> asyncio.Event | None:
+        return self._stop_async
+
+    async def main_loop(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._stop_async = asyncio.Event()
+        await self.on_tick(0)
+        self.started = True
+        self._started_event.set()
+        while not self.should_exit:
             try:
-                super().handle_one_request()
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
-                self.close_connection = True
+                await asyncio.wait_for(self._stop_async.wait(), timeout=0.5)
+            except TimeoutError:
+                pass
+            await self.on_tick(0)
 
-        def finish(self) -> None:
+    def trigger_stop(self) -> None:
+        self.should_exit = True
+        loop = self._loop
+        stop_ev = self._stop_async
+        if loop is not None and stop_ev is not None and loop.is_running():
             try:
-                super().finish()
-            except (BrokenPipeError, ConnectionResetError):
-                return
-
-        def _route(self):
-            return SESSION_PATH.fullmatch(urlsplit(self.path).path)
-
-        def _origin(self) -> str:
-            return self.headers.get("Origin", "")
-
-        def _cors(self, session_id: str | None = None) -> None:
-            origin = self._origin()
-            if session_id and registry.origin_allowed(session_id, origin):
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
-
-        def _json(self, status: int, payload: dict, *, session_id: str | None = None) -> None:
-            body = canonical_json(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            active_tp = current_traceparent()
-            if active_tp:
-                self.send_header("traceparent", active_tp)
-            self._cors(session_id)
-            try:
-                self.end_headers()
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                # A page reload replaces the lease and closes its pending request. The
-                # semantic disconnect is recorded by the session; the old socket is not a
-                # gateway failure and must not produce a server traceback.
-                return
-
-        def _prometheus(self, text: str) -> None:
-            body = text.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            active_tp = current_traceparent()
-            if active_tp:
-                self.send_header("traceparent", active_tp)
-            try:
-                self.end_headers()
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                return
-
-        def _static(self, source: Path, media_type: str, *, cache: str) -> None:
-            try:
-                body, gz_body, etag = _load_static_asset(source)
-            except OSError as exc:
-                with _STATIC_CACHE_LOCK:
-                    _STATIC_CACHE.pop(source, None)
-                self._error(exc)
-                return
-            if _etag_matches(self.headers.get("If-None-Match", ""), etag):
-                self.send_response(304)
-                self.send_header("ETag", etag)
-                self.send_header("Cache-Control", cache)
-                self.send_header("Vary", "Accept-Encoding")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                try:
-                    self.end_headers()
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-                return
-            use_gzip = _accepts_gzip(self.headers.get("Accept-Encoding", ""))
-            payload = gz_body if use_gzip else body
-            self.send_response(200)
-            self.send_header("Content-Type", media_type)
-            self.send_header("ETag", etag)
-            self.send_header("Vary", "Accept-Encoding")
-            if use_gzip:
-                self.send_header("Content-Encoding", "gzip")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", cache)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            # These are public, non-secret assets that a first-party page loads as modules,
-            # so they need CORS.  Nothing session-bound is ever served from this path.
-            self.send_header("Access-Control-Allow-Origin", "*")
-            try:
-                self.end_headers()
-                self.wfile.write(payload)
-            except (BrokenPipeError, ConnectionResetError):
-                return
-
-        def _error(self, exc: Exception, *, session_id: str | None = None) -> None:
-            if isinstance(exc, RemoteProtocolError):
-                status, code = exc.status, exc.code
-            elif isinstance(exc, (SchemaError, KeyError, TypeError, ValueError, json.JSONDecodeError)):
-                status, code = HTTPStatus.BAD_REQUEST, "invalid_message"
-            else:
-                status, code = HTTPStatus.INTERNAL_SERVER_ERROR, "gateway_error"
-            detail = str(exc) if status < 500 else "gateway could not process the request"
-            self._json(int(status), {"error": detail, "code": code}, session_id=session_id)
-
-        def _authenticate(self, session_id: str, *, require_lease: bool = True):
-            authorization = self.headers.get("Authorization", "")
-            if not authorization.startswith("Bearer "):
-                raise RemoteProtocolError("missing session credential",
-                                          code="unauthorized", status=401)
-            origin = self._origin()
-            if not origin:
-                raise RemoteProtocolError("browser Origin header is required",
-                                          code="origin_refused", status=403)
-            channel = registry.authenticate(session_id, authorization[7:], origin)
-            if not require_lease:
-                channel.touch_client_activity()
-                return channel, ""
-            lease_id = self.headers.get("X-WOA-Lease", "")
-            channel.validate_lease(lease_id)
-            channel.touch_client_activity()
-            return channel, lease_id
-
-        def _body(self) -> dict:
-            media_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-            if media_type != "application/json":
-                raise RemoteProtocolError("Content-Type must be application/json",
-                                          code="unsupported_media_type", status=415)
-            raw_length = self.headers.get("Content-Length")
-            if raw_length is None:
-                raise RemoteProtocolError("Content-Length is required", status=411)
-            try:
-                length = int(raw_length)
-            except ValueError as exc:
-                raise RemoteProtocolError("Content-Length must be an integer", status=400) from exc
-            if length < 0 or length > MAX_BODY_BYTES:
-                raise RemoteProtocolError("request body exceeds 1 MiB", code="payload_too_large", status=413)
-            body = self.rfile.read(length)
-            return json.loads(body.decode("utf-8"))
-
-        def do_OPTIONS(self):
-            match = self._route()
-            if not match:
-                self._json(404, {"error": "unknown endpoint", "code": "not_found"})
-                return
-            session_id = match.group(1)
-            if not registry.origin_allowed(session_id, self._origin()):
-                self._json(403, {"error": "request origin is outside this session",
-                                 "code": "origin_refused"})
-                return
-            self.send_response(204)
-            self._cors(session_id)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers",
-                             "Authorization, Content-Type, Last-Event-ID, X-WOA-Lease, traceparent")
-            self.send_header("Access-Control-Max-Age", "600")
-            self.send_header("Content-Length", "0")
-            try:
-                self.end_headers()
-            except (BrokenPipeError, ConnectionResetError):
-                return
-
-        def do_POST(self):
-            with bind_traceparent(self.headers.get("traceparent")):
-                self._handle_post()
-
-        def _handle_post(self):
-            match = self._route()
-            if not match or match.group(2) in {"events", "timeline"}:
-                self._json(404, {"error": "unknown endpoint", "code": "not_found"})
-                return
-            session_id, endpoint = match.groups()
-            try:
-                channel, lease_id = self._authenticate(
-                    session_id, require_lease=endpoint != "hello")
-                body = self._body()
-                if endpoint == "hello":
-                    hello = ClientHello.from_json(body)
-                    if origin_of(hello.page_origin) != origin_of(self._origin()):
-                        raise RemoteProtocolError(
-                            "hello page_origin does not match the request Origin",
-                            code="origin_refused",
-                            status=403,
-                        )
-                    reply = channel.accept_hello(hello)
-                elif endpoint == "observations":
-                    reply = channel.accept_observation(
-                        ObservationEnvelope.from_json(body), lease_id=lease_id)
-                elif endpoint == "claims":
-                    reply = channel.claim_action(body, lease_id=lease_id)
-                elif endpoint == "results":
-                    reply = channel.accept_result(
-                        ActionResultEnvelope.from_json(body), lease_id=lease_id)
-                elif endpoint == "approvals":
-                    reply = channel.accept_approval(
-                        ApprovalDecision.from_json(body), lease_id=lease_id)
-                elif endpoint == "approval_refusals":
-                    reply = channel.accept_approval_refusal(
-                        ApprovalRefusalReport.from_json(body), lease_id=lease_id)
-                elif endpoint == "cancellations":
-                    reply = channel.accept_cancellation(
-                        CancellationRequest.from_json(body), lease_id=lease_id)
-                elif endpoint == "reconciliations":
-                    reply = channel.accept_reconciliation(
-                        ReconciliationRequest.from_json(body), lease_id=lease_id)
-                elif endpoint == "conversation":
-                    if body != {"action": "new"}:
-                        raise RemoteProtocolError(
-                            "conversation takes exactly {\"action\": \"new\"}", status=400)
-                    reply = channel.request_new_conversation(lease_id=lease_id)
-                else:
-                    reply = channel.accept_message(body, lease_id=lease_id)
-                self._json(200, reply, session_id=session_id)
-            except (BrokenPipeError, ConnectionResetError):
-                return
-            except Exception as exc:  # schema and protocol exceptions become typed HTTP errors
-                self._error(exc, session_id=session_id)
-
-        def do_GET(self):
-            with bind_traceparent(self.headers.get("traceparent")):
-                self._handle_get()
-
-        def _handle_get(self):
-            path = urlsplit(self.path).path
-            if path == "/healthz":
-                self._json(200, {"ok": True, "protocol": 1, "schema_version": 1})
-                return
-            if path == "/metrics":
-                try:
-                    rendered = (
-                        metrics_provider()
-                        if metrics_provider is not None
-                        else _default_gateway_metrics(registry, readiness_provider)
-                    )
-                except Exception:
-                    rendered = _default_gateway_metrics(registry, readiness_provider)
-                self._prometheus(rendered)
-                return
-            if path == "/readyz":
-                try:
-                    raw = (readiness_provider() if readiness_provider is not None else {
-                        "ready": True,
-                        "accepting_sessions": True,
-                        "session_count": registry.session_count,
-                    })
-                    status = _readiness_payload(raw)
-                except Exception:
-                    status = {
-                        "schema_version": 1,
-                        "protocol": 1,
-                        "ready": False,
-                        "accepting_sessions": False,
-                        "session_count": registry.session_count,
-                        "status_error": True,
-                    }
-                self._json(200 if status["ready"] else 503, status)
-                return
-            if path in RUNTIME_MODULES:
-                source = RUNTIME_MODULES[path]
-                if not source.is_file():
-                    # A build artifact: named as a prerequisite rather than answered with a
-                    # server error, or with some older copy.
-                    self._json(404, {
-                        "error": ("the assistant runtime is not built in this installation; "
-                                  "run scripts/build_runtime.py"),
-                        "code": "runtime_unavailable"})
-                    return
-                self._static(source, "text/javascript; charset=utf-8", cache="no-cache")
-                return
-            match = self._route()
-            if not match or match.group(2) not in {"events", "timeline"}:
-                self._json(404, {"error": "unknown endpoint", "code": "not_found"})
-                return
-            session_id, endpoint = match.groups()
-            if endpoint == "timeline":
-                try:
-                    channel, lease_id = self._authenticate(session_id)
-                    query = parse_qs(urlsplit(self.path).query)
-                    self._json(200, channel.panel_timeline(
-                        lease_id=lease_id,
-                        after=query.get("after", [""])[0][:64],
-                        before=query.get("before", [""])[0][:64],
-                        limit=_bounded_limit(query.get("limit", [""])[0]),
-                        wait_s=sse_wait_s if query.get("wait") else 0,
-                    ), session_id=session_id)
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-                except Exception as exc:
-                    self._error(exc, session_id=session_id)
-                return
-            try:
-                channel, lease_id = self._authenticate(session_id)
-                cursor = self.headers.get("Last-Event-ID", "")
-                events = channel.events_after(cursor, lease_id=lease_id,
-                                              wait_s=sse_wait_s)
-                frames = []
-                if not cursor:
-                    frames.append("retry: 500\n")
-                for event in events:
-                    frames.append(
-                        f"id: {event.event_id}\n"
-                        f"event: {event.kind}\n"
-                        f"data: {canonical_json(event.to_json())}\n\n"
-                    )
-                if not events:
-                    frames.append(": keepalive\n\n")
-                body = "".join(frames).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-cache, no-store")
-                self.send_header("X-Accel-Buffering", "no")
-                active_tp = current_traceparent()
-                if active_tp:
-                    self.send_header("traceparent", active_tp)
-                self._cors(session_id)
-                self.end_headers()
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                return
-            except Exception as exc:
-                self._error(exc, session_id=session_id)
-
-    return Handler
+                loop.call_soon_threadsafe(stop_ev.set)
+            except RuntimeError:
+                pass
 
 
 class EmbeddedGateway:
-    """Background HTTP listener sharing a ``RemoteSessionRegistry`` with the Agent."""
+    """Background Uvicorn ASGI HTTP listener sharing a ``RemoteSessionRegistry`` with the Agent."""
 
     def __init__(self, registry: RemoteSessionRegistry | None = None, *,
                  host: str = "127.0.0.1", port: int = 0, sse_wait_s: float = 15,
@@ -600,13 +308,54 @@ class EmbeddedGateway:
             raise TypeError("metrics_provider must be callable or None")
         self.registry = registry or RemoteSessionRegistry()
         self._public_base_url = self._validate_public_base_url(public_base_url)
-        self._server = _QuietThreadingHTTPServer(
-            (host, port),
-            _handler(
-                self.registry, sse_wait_s=sse_wait_s,
-                readiness_provider=readiness_provider,
-                metrics_provider=metrics_provider),
+
+        from .asgi_gateway import create_asgi_app
+
+        bus = getattr(self.registry, "event_bus", None)
+        bus_wait = getattr(bus, "wait_for_event", None)
+        self._uvicorn: _EmbeddedUvicornServer | None = None
+
+        async def _interruptible_waiter(session_id: str, cursor: str, wait_s: float) -> bool:
+            srv = self._uvicorn
+            stop_ev = srv.stop_event if srv is not None else None
+            if srv is not None and srv.should_exit:
+                return False
+            if callable(bus_wait):
+                if stop_ev is None:
+                    return bool(await bus_wait(session_id, cursor, wait_s))
+                wait_task = asyncio.create_task(bus_wait(session_id, cursor, wait_s))
+                stop_task = asyncio.create_task(stop_ev.wait())
+                done, pending = await asyncio.wait(
+                    {wait_task, stop_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                if wait_task in done and not wait_task.cancelled():
+                    return bool(wait_task.result())
+                return False
+            if stop_ev is not None:
+                try:
+                    await asyncio.wait_for(stop_ev.wait(), timeout=max(0.0, wait_s))
+                except TimeoutError:
+                    pass
+                return False
+            await asyncio.sleep(max(0.0, wait_s))
+            return False
+
+        self._asgi_app = create_asgi_app(
+            self.registry,
+            sse_wait_s=sse_wait_s,
+            readiness_provider=readiness_provider,
+            metrics_provider=metrics_provider,
+            async_event_waiter=_interruptible_waiter if callable(bus_wait) else None,
         )
+        self._socket = _bind_listener_socket(host, port)
+        sockname = self._socket.getsockname()
+        self._bound_host = str(sockname[0])
+        self._bound_port = int(sockname[1])
+        self._started_event = threading.Event()
         self._thread: threading.Thread | None = None
 
     @staticmethod
@@ -627,9 +376,15 @@ class EmbeddedGateway:
         return value
 
     @property
+    def address(self) -> tuple[str, int]:
+        return self._bound_host, self._bound_port
+
+    @property
     def base_url(self) -> str:
-        host, port = self._server.server_address[:2]
+        host, port = self._bound_host, self._bound_port
         shown = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+        if ":" in shown and not shown.startswith("["):
+            shown = f"[{shown}]"
         return f"http://{shown}:{port}"
 
     @property
@@ -688,15 +443,7 @@ class EmbeddedGateway:
                          panel_labels: Mapping[str, str] | None = None,
                          sensitive_query_keys=(),
                          page_write_guard: str = "") -> str:
-        """Build a harness integration as one ephemeral script: the session, then `assistant.js`.
-
-        The returned source contains the session capability and must be injected directly
-        into the authenticated page; callers must never persist or log it. It hands the page
-        a whole configuration, which cannot be renewed, so it is for development hosts such
-        as the demos' Playwright `add_init_script`. A production host declares
-        `<script type="module" src=RUNTIME_URL data-woa-bootstrap=...>` instead and lets the
-        assistant obtain and renew sessions from its own endpoint.
-        """
+        """Build a harness integration as one ephemeral script: the session, then `assistant.js`."""
         config = self.bootstrap_config(
             grant, page_controller_module=page_controller_module,
             navigation_mode=navigation_mode, panel_labels=panel_labels,
@@ -716,22 +463,55 @@ class EmbeddedGateway:
     def start(self) -> "EmbeddedGateway":
         if self._thread is not None:
             return self
-        # A short poll interval keeps shutdown latency out of every session teardown;
-        # idle wake-ups on a loopback listener are negligible.
-        self._thread = threading.Thread(target=self._server.serve_forever,
-                                        kwargs={"poll_interval": 0.01},
-                                        name="woa-embedded-gateway", daemon=True)
+        self._started_event.clear()
+        uv_config = uvicorn.Config(
+            self._asgi_app,
+            access_log=False,
+            log_level="critical",
+            lifespan="off",
+            timeout_graceful_shutdown=1,
+        )
+        server = _EmbeddedUvicornServer(uv_config, started_event=self._started_event)
+        self._uvicorn = server
+        startup_error: list[BaseException] = []
+
+        def _serve() -> None:
+            try:
+                server.run(sockets=[self._socket])
+            except BaseException as exc:
+                startup_error.append(exc)
+            finally:
+                self._started_event.set()
+
+        self._thread = threading.Thread(
+            target=_serve,
+            name="woa-uvicorn-gateway",
+            daemon=True,
+        )
         self._thread.start()
+        ready = self._started_event.wait(timeout=5.0)
+        if not ready or startup_error or not server.started:
+            err = startup_error[0] if startup_error else None
+            self.close()
+            raise RuntimeError("embedded uvicorn gateway failed to start") from err
         return self
 
     def close(self) -> None:
         if self._thread is None:
-            self._server.server_close()
+            try:
+                self._socket.close()
+            except OSError:
+                pass
             return
-        self._server.shutdown()
-        self._server.server_close()
+        if self._uvicorn is not None:
+            self._uvicorn.trigger_stop()
         self._thread.join(timeout=5)
         self._thread = None
+        self._uvicorn = None
+        try:
+            self._socket.close()
+        except OSError:
+            pass
 
     def __enter__(self) -> "EmbeddedGateway":
         return self.start()

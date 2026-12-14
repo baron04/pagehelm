@@ -1,9 +1,9 @@
-"""Pure ASGI 3.0 async HTTP/SSE gateway with 100% protocol parity with EmbeddedGateway.
+"""ASGI 3.0 async HTTP/SSE gateway served by Uvicorn.
 
-Runs directly under Uvicorn, Hypercorn, or Granian without adding mandatory third-party
-framework dependencies. Blocking channel operations and SSE waits run off the event loop
-(or await an optional async event hook), enabling high-concurrency SSE fan-out on a single
-process without thread-per-connection overhead.
+Provides ``create_asgi_app`` and ``run_uvicorn_gateway`` for both embedded background
+listeners and foreground production deployments. Blocking channel operations run off the
+event loop while SSE waits use async event wakeup when available, enabling high-concurrency
+SSE fan-out on a single process without thread-per-connection overhead.
 """
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from http import HTTPStatus
 import json
 from pathlib import Path
 from urllib.parse import parse_qs
+
+import uvicorn
 
 from ..modeling.observability import bind_traceparent, current_traceparent
 from ..origins import origin_of
@@ -68,11 +70,13 @@ def _cors_headers(registry: RemoteSessionRegistry, session_id: str | None,
 
 async def _send_bytes(send, status: int, body: bytes, content_type: str,
                       *, extra_headers: list[tuple[bytes, bytes]] | None = None) -> None:
+    has_custom_cache = any(k.lower() == b"cache-control" for k, _ in (extra_headers or ()))
     headers: list[tuple[bytes, bytes]] = [
         (b"content-type", content_type.encode("latin-1")),
         (b"content-length", str(len(body)).encode("ascii")),
-        (b"cache-control", b"no-store"),
     ]
+    if not has_custom_cache:
+        headers.append((b"cache-control", b"no-store"))
     active_tp = current_traceparent()
     if active_tp:
         headers.append((b"traceparent", active_tp.encode("ascii")))
@@ -371,7 +375,7 @@ def create_asgi_app(
                         before = query.get("before", [""])[0][:64]
                         limit = _bounded_limit(query.get("limit", [""])[0])
                         want_wait = bool(query.get("wait"))
-                        if async_event_waiter is not None and want_wait and after and sse_wait_s > 0:
+                        if async_event_waiter is not None and want_wait and sse_wait_s > 0:
                             payload = channel.panel_timeline(
                                 lease_id=lease_id,
                                 after=after,
@@ -380,7 +384,8 @@ def create_asgi_app(
                                 wait_s=0,
                             )
                             if not payload.get("entries") and payload.get("panel_state") != "ended":
-                                await async_event_waiter(session_id, after, sse_wait_s)
+                                wait_cursor = after or str(payload.get("cursor") or "")
+                                await async_event_waiter(session_id, wait_cursor, sse_wait_s)
                                 payload = channel.panel_timeline(
                                     lease_id=lease_id,
                                     after=after,
@@ -458,4 +463,38 @@ def create_asgi_app(
     return app
 
 
-__all__ = ["AsyncEventWaiter", "create_asgi_app"]
+def run_uvicorn_gateway(
+    registry: RemoteSessionRegistry,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 48091,
+    allow_private_network_bind: bool = False,
+    sse_wait_s: float = 15.0,
+    readiness_provider: Callable[[], Mapping] | None = None,
+    metrics_provider: Callable[[], str] | None = None,
+    async_event_waiter: AsyncEventWaiter | None = None,
+) -> None:
+    """Serve the ASGI gateway in the foreground with Uvicorn."""
+    if not isinstance(allow_private_network_bind, bool):
+        raise TypeError("allow_private_network_bind must be boolean")
+    if (host not in {"127.0.0.1", "localhost", "::1"}
+            and not (allow_private_network_bind and host == "0.0.0.0")):
+        raise ValueError("gateway may bind only to loopback unless allow_private_network_bind=True")
+    app = create_asgi_app(
+        registry,
+        sse_wait_s=sse_wait_s,
+        readiness_provider=readiness_provider,
+        metrics_provider=metrics_provider,
+        async_event_waiter=async_event_waiter,
+    )
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        access_log=False,
+        log_level="warning",
+        lifespan="on",
+    )
+
+
+__all__ = ["AsyncEventWaiter", "create_asgi_app", "run_uvicorn_gateway"]

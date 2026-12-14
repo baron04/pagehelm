@@ -131,6 +131,7 @@ class RemoteSessionChannel(ChannelIngress, ChannelPanel, ChannelServer, ChannelS
         self._lease_observations: dict[str, ObservationEnvelope] = {}
         self._lease_seen: dict[str, int] = {}
         self._message_leases: dict[str, str] = {}
+        self._message_traceparents: dict[str, str] = {}
         #: The page each action or card was for, by event sequence: the turn's page when it
         #: was published.
         self._event_leases: dict[int, str] = {}

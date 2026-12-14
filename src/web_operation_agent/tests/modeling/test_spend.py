@@ -329,25 +329,16 @@ class TheClientIsNotTiedToOneProvider(unittest.TestCase):
         self.assertEqual(chat.meter.price, PRICES["qwen3.8-flash"])
 
     def test_self_hosted_chat_allows_empty_key_omits_auth_header_and_meters_zero_cost(self):
-        import io
-        import urllib.request
         from web_operation_agent.modeling.client import ChatModel
 
         captured_headers = {}
 
-        class _FakeResponse(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return None
-
-        def fake_urlopen(req, timeout=None, context=None):
-            captured_headers.update({k.lower(): v for k, v in req.header_items()})
-            return _FakeResponse(json.dumps({
+        def fake_post(_url, _payload, headers, _timeout_s, *, cancelled=None):
+            captured_headers.update({k.lower(): v for k, v in headers.items()})
+            return json.dumps({
                 "usage": {"prompt_tokens": 120, "completion_tokens": 30},
                 "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}],
-            }).encode("utf-8"))
+            }).encode("utf-8")
 
         with tempfile.TemporaryDirectory() as directory:
             meter = SpendMeter(ledger=Path(directory) / "spend.jsonl", run_input_token_abort=100)
@@ -361,7 +352,7 @@ class TheClientIsNotTiedToOneProvider(unittest.TestCase):
                     "AGENT_MODEL_SELF_HOSTED": "true",
                 },
             )
-            with mock.patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            with mock.patch.object(chat, "_post_completion", side_effect=fake_post):
                 with self.assertRaises(BudgetExhausted) as exc:
                     chat.complete([{"role": "user", "content": "hi"}], None, "r1")
             self.assertEqual(exc.exception.kind, "token_budget")
@@ -409,17 +400,13 @@ class ProviderSignalsReachTheCaller(unittest.TestCase):
     an answer problem, without knowing which vendor it is talking to."""
 
     def _reply(self, payload):
-        import io
-        import urllib.request
         from unittest import mock
         from web_operation_agent.modeling.client import ChatModel
         with tempfile.TemporaryDirectory() as d:
             chat = ChatModel(SpendMeter(ledger=Path(d) / "s.jsonl"),
                              env=TheClientIsNotTiedToOneProvider.ENV)
-            body = io.BytesIO(json.dumps(payload).encode())
-            body.__enter__ = lambda s=body: s
-            body.__exit__ = lambda s=body, *a: None
-            with mock.patch.object(urllib.request, "urlopen", return_value=body):
+            raw = json.dumps(payload).encode()
+            with mock.patch.object(chat, "_post_completion", return_value=raw):
                 return chat.complete([{"role": "user", "content": "hi"}], None, "r1")
 
     def test_finish_reason_is_lifted_onto_the_message(self):
@@ -442,8 +429,6 @@ class ProviderSignalsReachTheCaller(unittest.TestCase):
         self.assertEqual(msg["reasoning"], "")
 
     def test_oversized_provider_response_is_rejected_before_json_parsing(self):
-        import io
-        import urllib.request
         from unittest import mock
         from web_operation_agent.modeling.client import (MAX_PROVIDER_RESPONSE_BYTES, ChatModel,
                                                 ProviderError)
@@ -451,27 +436,19 @@ class ProviderSignalsReachTheCaller(unittest.TestCase):
             chat = ChatModel(
                 SpendMeter(ledger=Path(directory) / "spend.jsonl"),
                 env=TheClientIsNotTiedToOneProvider.ENV)
-            body = io.BytesIO(b"x" * (MAX_PROVIDER_RESPONSE_BYTES + 1))
-            body.__enter__ = lambda stream=body: stream
-            body.__exit__ = lambda stream=body, *_args: None
-            with mock.patch.object(urllib.request, "urlopen", return_value=body):
+            raw = b"x" * (MAX_PROVIDER_RESPONSE_BYTES + 1)
+            with mock.patch.object(chat, "_post_completion", return_value=raw):
                 with self.assertRaisesRegex(ProviderError, "4 MiB"):
                     chat.complete([{"role": "user", "content": "hi"}], None, "r1")
 
     def test_http_error_body_is_not_copied_into_the_exception(self):
-        import io
-        import urllib.error
-        import urllib.request
         from unittest import mock
-        from web_operation_agent.modeling.client import ChatModel, ProviderError
+        from web_operation_agent.modeling.client import ChatModel, ProviderError, _ProviderHTTPStatus
         with tempfile.TemporaryDirectory() as directory:
             chat = ChatModel(
                 SpendMeter(ledger=Path(directory) / "spend.jsonl"),
                 env=TheClientIsNotTiedToOneProvider.ENV)
-            error = urllib.error.HTTPError(
-                chat.base, 401, "unauthorized", {},
-                io.BytesIO(b"access_token=PROVIDER_SECRET"))
-            with mock.patch.object(urllib.request, "urlopen", side_effect=error):
+            with mock.patch.object(chat, "_post_completion", side_effect=_ProviderHTTPStatus(401)):
                 with self.assertRaises(ProviderError) as caught:
                     chat.complete([{"role": "user", "content": "hi"}], None, "r1")
         self.assertEqual(str(caught.exception), "provider returned HTTP 401")
@@ -576,7 +553,7 @@ class DailyAllowanceContract(unittest.TestCase):
             chat = ChatModel(meter, env={"AGENT_OPENAI_BASE_URL": "https://example.invalid/v1",
                                          "AGENT_OPENAI_API_KEY": "k",
                                          "AGENT_OPENAI_MODEL": "qwen3.8-flash"})
-            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("dispatched")):
+            with mock.patch.object(chat, "_post_completion", side_effect=AssertionError("dispatched")):
                 with self.assertRaises(ProviderError) as caught:
                     chat.complete([{"role": "user", "content": "hi"}], None, "r")
             self.assertEqual(caught.exception.code, "provider_allowance_spent")
