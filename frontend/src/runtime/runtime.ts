@@ -549,8 +549,10 @@ export class EmbeddedWebRuntime {
       this._raise(error, 'submit_failed')
       throw error
     }
+    const pendingOptimistic = this.panelHost?.snapshot().optimistic
+    const keepColdBusy = Boolean(pendingOptimistic && !pendingOptimistic.failed)
     this.panelHost?.setConnection({
-      busy: this.stored.taskInFlight,
+      busy: this.stored.taskInFlight || keepColdBusy,
       stopping: this.stored.cancellationPending,
       online: typeof navigator === 'undefined' || navigator.onLine !== false,
     })

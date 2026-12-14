@@ -537,6 +537,7 @@ export function autoBoot(win: Window = window): Supervisor | null {
   const shell = createShell({
     submit(text) {
       waiting = text
+      shell.host.setConnection({busy: true, stopping: false, state: 'observing'})
       shell.host.setOptimistic({turnId: '', text, failed: false})
       supervisor.connect()
     },
@@ -598,6 +599,7 @@ export function autoBoot(win: Window = window): Supervisor | null {
       // so the old session keeps its history under its own id rather than being resumed.
       // `waiting` goes with it: a message no conversation took belongs to the old one.
       waiting = ''
+      shell.host.setConnection({busy: false, stopping: false})
       engagement.clear()
       // Storage is freed before the epoch write it may be too full to take: under
       // quota pressure the stale epoch would silently rejoin the old conversation.

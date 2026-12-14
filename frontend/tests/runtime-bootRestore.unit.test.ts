@@ -97,8 +97,10 @@ describe('the first panel state depends on a locally saved session', () => {
     // Submit while cold-starting, then immediately click Stop/Cancel before runtime binds
     host.submit('不要发送的冷启动消息')
     expect(host.snapshot().optimistic?.text).toBe('不要发送的冷启动消息')
+    expect(host.snapshot().connection.busy).toBe(true)
     host.cancel()
     expect(host.snapshot().optimistic).toBeNull()
+    expect(host.snapshot().connection.busy).toBe(false)
     expect(host.snapshot().connection.state).toBe('ready')
 
     // When start completes, canceled waiting text is NOT sent
@@ -128,6 +130,7 @@ describe('the first panel state depends on a locally saved session', () => {
     await new Promise(resolve => setTimeout(resolve, 10))
     expect(sup2.state.kind).toBe('unavailable')
     expect(host2.snapshot().optimistic).toEqual({turnId: '', text: '失败的冷启动消息', failed: true})
+    expect(host2.snapshot().connection.busy).toBe(false)
 
     failBootstrap = false
     sup2.start()

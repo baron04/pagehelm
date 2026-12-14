@@ -52,7 +52,7 @@ export function panelStartStatus(host: PanelHost): StartStatus {
       host.setConnection({state: 'connecting'})
     },
     unavailable(failure, retry) {
-      host.setConnection({state: failure.retrying ? 'reconnecting' : 'error'})
+      host.setConnection({state: failure.retrying ? 'reconnecting' : 'error', busy: false, stopping: false})
       host.failOptimistic()
       host.setRetryStart(retry)
       host.raise(START_FAILED, {retryable: true, message: failureSentence(failure)})
