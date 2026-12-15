@@ -332,6 +332,9 @@
 /* Frosted translucent bar in conversation mode; transparent on the welcome canvas. */
 .woa-titlebar {
   position: relative;
+  /* Sit above .woa-body so title bar button tooltips paint over the transcript,
+     while staying below .woa-handle (z-index: 2) so top-edge resizing still hits. */
+  z-index: 1;
   flex: none;
   height: 54px;
   display: flex;

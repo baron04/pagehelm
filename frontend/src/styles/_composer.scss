@@ -119,6 +119,8 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  /* Contain thread/table z-indices so nothing in the body can paint over the title bar or handles. */
+  isolation: isolate;
 }
 .woa-window {
   container-type: inline-size;
